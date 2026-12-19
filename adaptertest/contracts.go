@@ -294,6 +294,10 @@ func testConditionalResults(t *testing.T, start Factory) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					if route.name == "WMTS REST" {
+						req.Header.Add("Accept", "text/html")
+						req.Header.Add("Accept", "image/png")
+					}
 					req.Header.Set("If-None-Match", test.match)
 					req.Header.Set("Accept-Encoding", "gzip")
 					reply, err := client.Do(req)

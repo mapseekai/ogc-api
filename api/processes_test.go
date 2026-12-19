@@ -18,6 +18,154 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 )
 
+func TestDismissPreconditions(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, process, accept string
+		want, calls               int
+	}{
+		{"unknown", "missing", "echo", "image/png", 404, 0},
+		{"hidden", "job-1", "private", "image/png", 404, 0},
+		{"unacceptable", "job-1", "echo", "image/png", 406, 0},
+		{"cancelled", "job-1", "echo", common.JSON, 408, 0},
+		{"valid", "job-1", "echo", common.JSON, 200, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			jobs := &dismissProbe{jobService: &jobService{status: processes.Status{JobID: "job-1", ProcessID: tc.process, Type: "process", Status: "running"}}}
+			if tc.name == "cancelled" {
+				jobs.cancel = cancel
+			}
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			c.Processes = []processes.Service{echoProcess()}
+			c.Jobs = &processes.Jobs{Reader: jobs, Dismisser: jobs}
+			plan, err := engine(t, c, 1).Handle(ctx, api.Input{Method: "DELETE", EscapedPath: "/ogc/jobs/" + tc.id, Accept: tc.accept})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := plan.Finish(0, nil); err != nil {
+				t.Fatal(err)
+			}
+			if plan.Status != tc.want || jobs.calls != tc.calls {
+				t.Fatalf("status %d, dismissals %d", plan.Status, jobs.calls)
+			}
+		})
+	}
+}
+
+func TestExecutionPreferenceDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, header, capability string
+		status                   int
+		applied                  string
+	}{
+		{"quoted", `example="alpha, respond-async, beta"`, "both", 200, ""},
+		{"escaped", `example="a\", respond-async, b"`, "both", 200, ""},
+		{"extension", `example-respond-async`, "async", 201, ""},
+		{"quoted only", `example="respond-async"`, "async", 201, ""},
+		{"requested", `wait=1, RESPOND-ASYNC; x="a,b"`, "both", 201, "respond-async"},
+		{"async only", "respond-async", "async", 201, "respond-async"},
+		{"sync only", "respond-async", "sync", 200, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobs := &jobService{}
+			service := echoProcess()
+			executor := service.Executor
+			calls := 0
+			service.Executor = processes.ExecutorFunc(func(ctx context.Context, request processes.Execute) (processes.Results, error) {
+				calls++
+				return executor.Execute(ctx, request)
+			})
+			if tc.capability == "async" {
+				service.Executor = nil
+			}
+			if tc.capability != "sync" {
+				service.Submitter = jobs
+			}
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			c.Processes = []processes.Service{service}
+			c.Jobs = &processes.Jobs{Reader: jobs}
+			status, _, headers := read(t, engine(t, c, 1), api.Input{Method: "POST", EscapedPath: "/ogc/processes/echo/execution", ContentType: common.JSON, Prefer: tc.header, Body: strings.NewReader(`{"inputs":{"message":"hello"}}`)})
+			if status != tc.status || headers["Preference-Applied"] != tc.applied || calls+jobs.submits != 1 {
+				t.Fatalf("status %d, headers %v, executions %d, submissions %d", status, headers, calls, jobs.submits)
+			}
+			if tc.status == 201 {
+				if jobs.submits != 1 || !strings.HasSuffix(headers["Location"], "/jobs/job-1") {
+					t.Fatal("missing asynchronous job", headers)
+				}
+			} else if calls != 1 || headers["Location"] != "" {
+				t.Fatal("expected synchronous execution", headers)
+			}
+		})
+	}
+}
+
+func TestStoredOutputSelectionError(t *testing.T) {
+	jobs := &staleJobReader{jobService: &jobService{status: processes.Status{JobID: "job-1", ProcessID: "echo", Type: "process", Status: "successful"}}}
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Processes = []processes.Service{echoProcess()}
+	c.Jobs = &processes.Jobs{Reader: jobs}
+	e := engine(t, c, 1)
+	plan, err := e.Handle(context.Background(), api.Input{Method: "GET", EscapedPath: "/ogc/jobs/job-1/results"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(plan.Body)
+	if err := plan.Finish(int64(len(body)), err); err != nil {
+		t.Fatal(err)
+	}
+	public := common.PublicError(plan.ProtocolError)
+	if plan.Status != 500 || !strings.Contains(string(body), "NoApplicableCode") || strings.Contains(string(body), "outputs") || jobs.closed != 1 {
+		t.Fatalf("status %d, body %s, closed %d", plan.Status, body, jobs.closed)
+	}
+	if public.Cause == nil || common.PublicError(public.Cause).Code != "InvalidParameterValue" {
+		t.Fatalf("missing diagnostic: %+v", public)
+	}
+	status, _, _ := read(t, e, api.Input{Method: "POST", EscapedPath: "/ogc/processes/echo/execution", ContentType: common.JSON, Body: strings.NewReader(`{"inputs":{"message":"hello"},"outputs":{"retired":{}}}`)})
+	if status != 400 {
+		t.Fatalf("invalid client selection returned %d", status)
+	}
+}
+
+func TestJobPageReplay(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Processes = []processes.Service{echoProcess()}
+	c.Jobs = &processes.Jobs{Reader: &jobService{}, Lister: pagedJobs{}}
+	e := engine(t, c, 1)
+	for _, cursor := range []string{"", "a+b%,", "2"} {
+		t.Run("cursor="+cursor, func(t *testing.T) {
+			input := api.Input{Method: "GET", EscapedPath: "/ogc/jobs", RawQuery: "limit=1&cursor=" + url.QueryEscape(cursor)}
+			status, body, _ := read(t, e, input)
+			var page struct {
+				Links []common.Link
+				Jobs  []processes.Status
+			}
+			if status != 200 || json.Unmarshal(body, &page) != nil || len(page.Links) != 2 || page.Links[0].Rel != "self" || page.Links[1].Rel != "next" || len(page.Jobs) != 1 {
+				t.Fatalf("page %d: %s", status, body)
+			}
+			for _, link := range page.Links {
+				u, err := url.Parse(link.Href)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := cursor
+				if link.Rel == "next" {
+					want = "next+%,"
+				}
+				if u.Query().Get("cursor") != want || u.Query().Get("limit") != "1" {
+					t.Fatalf("wrong parameters: %s", link.Href)
+				}
+				input.RawQuery = u.RawQuery
+				input.EscapedPath = u.EscapedPath()
+				code, replay, _ := read(t, e, input)
+				if code != 200 || link.Rel == "self" && string(replay) != string(body) {
+					t.Fatalf("%s replay: %d %s", link.Rel, code, replay)
+				}
+			}
+		})
+	}
+}
+
 func TestDismissPreservesVisibleProcessIdentity(t *testing.T) {
 	c := catalog(&memoryFeatures{}, tileReader("tile"))
 	c.Processes = []processes.Service{echoProcess()}
@@ -423,6 +571,52 @@ func TestExternalAsyncJobs(t *testing.T) {
 	if status != 404 || !strings.Contains(string(data), "/no-such-job") {
 		t.Fatal(status, string(data))
 	}
+}
+
+type dismissProbe struct {
+	*jobService
+	cancel context.CancelFunc
+	calls  int
+}
+
+func (p *dismissProbe) Status(ctx context.Context, id string) (processes.Status, error) {
+	status, err := p.jobService.Status(ctx, id)
+	if p.cancel != nil {
+		p.cancel()
+	}
+	return status, err
+}
+
+func (p *dismissProbe) Dismiss(ctx context.Context, id string) (processes.Status, error) {
+	p.calls++
+	return p.jobService.Dismiss(ctx, id)
+}
+
+type staleJobReader struct {
+	*jobService
+	closed int
+}
+
+func (j *staleJobReader) Results(context.Context, string) (processes.JobResults, error) {
+	stream := &closeCountingBody{Reader: strings.NewReader("x"), closed: &j.closed}
+	return processes.JobResults{
+		Request: processes.Execute{Outputs: map[string]processes.Output{"retired": {}}},
+		Results: processes.Results{"retired": {Content: response.Stream("text/plain", stream, 1)}},
+	}, nil
+}
+
+type pagedJobs struct{}
+
+func (pagedJobs) ListJobs(_ context.Context, q processes.JobQuery) (processes.JobPage, error) {
+	id := "first"
+	if q.Cursor != "" {
+		id = "second"
+	}
+	page := processes.JobPage{Jobs: []processes.Status{{JobID: id, ProcessID: "echo", Type: "process", Status: "running"}}}
+	if q.Cursor != "next+%," {
+		page.NextCursor = "next+%,"
+	}
+	return page, nil
 }
 
 type inconsistentProcessJobs struct{}

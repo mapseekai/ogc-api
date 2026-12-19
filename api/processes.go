@@ -8,10 +8,10 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/internal/jsonutil"
+	"github.com/mapseekai/ogc-api/internal/prefer"
 	"github.com/mapseekai/ogc-api/processes"
 	"github.com/mapseekai/ogc-api/response"
 )
@@ -94,7 +94,7 @@ func (e *Engine) executeProcess(ctx context.Context, input Input, snapshot *Snap
 	if err != nil {
 		return nil, operation, err
 	}
-	asynchronous := service.Async(input.Prefer)
+	asynchronous, applied := prefer.Execution(input.Prefer, service.Executor != nil, service.Submitter != nil)
 	if asynchronous || request.Response == "document" {
 		if _, err := common.Negotiate(input.Accept, "", []string{common.JSON}); err != nil {
 			return nil, operation, err
@@ -129,7 +129,7 @@ func (e *Engine) executeProcess(ctx context.Context, input Input, snapshot *Snap
 			return nil, operation, err
 		}
 		plan.Headers["Location"] = snapshot.baseURL + "/jobs/" + url.PathEscape(status.JobID)
-		if strings.Contains(strings.ToLower(input.Prefer), "respond-async") {
+		if applied {
 			plan.Headers["Preference-Applied"] = "respond-async"
 		}
 		return plan, operation, nil
@@ -176,7 +176,15 @@ func (e *Engine) jobResponse(ctx context.Context, input Input, snapshot *Snapsho
 	if _, visible := snapshot.processes[status.ProcessID]; !visible {
 		return nil, operation, processError(404, "no-such-job", "Job is not available")
 	}
+	if len(parts) == 2 {
+		if _, err := common.Negotiate(input.Accept, "", []string{common.JSON}); err != nil {
+			return nil, operation, err
+		}
+	}
 	if input.Method == "DELETE" {
+		if err := ctx.Err(); err != nil {
+			return nil, operation, err
+		}
 		processID := status.ProcessID
 		status, err = snapshot.jobs.Dismisser.Dismiss(ctx, parts[1])
 		if err != nil {
@@ -190,9 +198,6 @@ func (e *Engine) jobResponse(ctx context.Context, input Input, snapshot *Snapsho
 		}
 	}
 	if len(parts) == 2 {
-		if _, err := common.Negotiate(input.Accept, "", []string{common.JSON}); err != nil {
-			return nil, operation, err
-		}
 		plan, err := jsonPlan(200, statusLinks(snapshot, status), e.config.Limits.MaxDocumentBytes)
 		return plan, operation, err
 	}
@@ -219,7 +224,8 @@ func (e *Engine) jobResponse(ctx context.Context, input Input, snapshot *Snapsho
 	selectionService.Description = description
 	request, err = selectionService.Normalize(request)
 	if err != nil {
-		return nil, operation, errors.Join(fmt.Errorf("invalid stored job output selection: %w", err), result.Results.Close())
+		cause := fmt.Errorf("invalid stored job output selection: %w", err)
+		return nil, operation, invalidProviderResult(errors.Join(cause, result.Results.Close()))
 	}
 	plan, err := e.processResults(ctx, input.Accept, request, result.Results)
 	return plan, operation, err
@@ -262,13 +268,23 @@ func (e *Engine) jobList(ctx context.Context, input Input, snapshot *Snapshot, v
 		}
 		page.Jobs[i] = statusLinks(snapshot, status)
 	}
-	links := []common.Link{snapshot.link("/jobs", "self", common.JSON)}
+
+	params := url.Values{"limit": {strconv.FormatUint(limit, 10)}}
+	if cursor := values["cursor"]; cursor != "" {
+		params.Set("cursor", cursor)
+	}
+	self, err := e.config.Limits.pageLink(snapshot.baseURL+"/jobs", "self", common.JSON, params)
+	if err != nil {
+		return nil, operation, err
+	}
+	links := []common.Link{self}
 	if page.NextCursor != "" {
-		query := url.Values{"cursor": {page.NextCursor}, "limit": {fmt.Sprint(limit)}}.Encode()
-		if len(query) > e.config.Limits.MaxQueryBytes {
-			return nil, operation, fmt.Errorf("job cursor exceeds query limit")
+		params.Set("cursor", page.NextCursor)
+		next, err := e.config.Limits.pageLink(snapshot.baseURL+"/jobs", "next", common.JSON, params)
+		if err != nil {
+			return nil, operation, err
 		}
-		links = append(links, snapshot.link("/jobs?"+query, "next", common.JSON))
+		links = append(links, next)
 	}
 	plan, err := jsonPlan(200, struct {
 		Jobs  []processes.Status `json:"jobs"`

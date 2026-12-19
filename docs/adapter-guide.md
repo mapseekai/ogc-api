@@ -35,7 +35,7 @@ Set `server.Config.AllowHEAD` to accept HEAD on the WMS and WMTS endpoints. For 
 
 1. Pass the request context and method. Preserve `r.URL.RawQuery` and `r.URL.EscapedPath()`. Rebuilding a query can lose duplicate keys and escaped commas.
 2. Copy strings borrowed from pooled framework buffers. A literal plus in a path stays a plus. Let the engine decode each segment once.
-3. Forward `Accept`, `If-None-Match`, and `Accept-Encoding`. For process execution, pass the body, content type, and `Prefer` header.
+3. Join all field lines of `Accept`, `If-None-Match`, `Accept-Encoding`, and `Prefer` in arrival order with `, `. A second `Accept: application/json;q=0` can exclude JSON even after `Accept: */*`. For process execution, also pass the body and content type.
 4. Call `Handle`. Handle Go errors before committing headers. If you receive a plan, use its status even when `ProtocolError` contains a diagnostic.
 
 ## Send the response
@@ -60,9 +60,9 @@ func APIHandler(engine *api.Engine, scope string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		plan, err := engine.Handle(r.Context(), api.Input{
 			Method: r.Method, EscapedPath: r.URL.EscapedPath(), RawQuery: r.URL.RawQuery,
-			Accept: r.Header.Get("Accept"), IfNoneMatch: strings.Join(r.Header.Values("If-None-Match"), ", "),
+			Accept: strings.Join(r.Header.Values("Accept"), ", "), IfNoneMatch: strings.Join(r.Header.Values("If-None-Match"), ", "),
 			AcceptEncoding: strings.Join(r.Header.Values("Accept-Encoding"), ", "),
-			ContentType:    r.Header.Get("Content-Type"), Prefer: r.Header.Get("Prefer"),
+			ContentType:    r.Header.Get("Content-Type"), Prefer: strings.Join(r.Header.Values("Prefer"), ", "),
 			Body: r.Body, Scope: scope,
 		})
 		if err != nil {

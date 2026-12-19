@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/internal/xmlutil"
 	"github.com/mapseekai/ogc-api/owscore"
@@ -176,9 +177,12 @@ func scalarLiteral(typ cql2.Type, text string) (cql2.Literal, bool) {
 		date, err := time.Parse(time.DateOnly, value)
 		return cql2.Literal{Type: typ, Text: value}, err == nil && date.Year() > 0
 	case cql2.Timestamp:
-		stamp, err := time.Parse(time.RFC3339Nano, value)
-		stamp = stamp.UTC()
-		return cql2.Literal{Type: typ, Text: stamp.Format(time.RFC3339Nano)}, err == nil && stamp.Year() > 0 && stamp.Year() < 10000
+		instant, err := common.ParseDatetime(value)
+		if err != nil || !instant.Instant {
+			return cql2.Literal{}, false
+		}
+		stamp := instant.Start.UTC()
+		return cql2.Literal{Type: typ, Text: stamp.Format(time.RFC3339Nano)}, stamp.Year() > 0 && stamp.Year() < 10000
 	}
 	return cql2.Literal{}, false
 }

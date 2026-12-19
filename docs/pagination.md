@@ -9,8 +9,17 @@ Follow the response link with `rel="next"` until it disappears. A full page can 
 | `/collections/{id}/items` | Reader supplies a cursor or enables offsets | Opaque cursor or public offset | Cap at maximum |
 | `/collections` | Set `Catalog.CollectionPaging` | Public offset | Reject by default, cap with `ClampLimit` |
 | `/processes` | Automatic above 10 processes or with explicit parameters | Numeric cursor | Reject |
+| `/jobs` | Register a `JobLister` | Opaque cursor | Reject |
 
 Default page sizes are 10 with a maximum of 1,000. Collections and feature services can override them. Limits must be positive integers.
+
+## Replay a job page
+
+Follow `self` to fetch the same page with its effective limit. Follow `next` to advance. For example, if `JobLister` returns the cursor `a+b%,` for a page of one job, the next URL ends in `/jobs?cursor=a%2Bb%25%2C&limit=1`. Pass the URL unchanged. The lister receives `a+b%,`. Keep authorization and sort order stable across requests.
+
+## Set query limits
+
+Allow room for the longest encoded `self`, `next`, or `prev` query. The engine checks both `api.Limits.MaxParameters` and `MaxQueryBytes`. For example, a collection request with `f=json&limit=1` needs three parameters once the link includes `offset`. If a generated link exceeds either limit, the engine returns 500 and keeps the diagnostic in `Plan.ProtocolError`. Increase the limit or shorten provider cursors. Keep all filters when retrying.
 
 ## Read a feature page
 

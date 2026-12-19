@@ -13,6 +13,7 @@ import (
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/internal/jsonutil"
+	"github.com/mapseekai/ogc-api/internal/prefer"
 )
 
 // Prepare validates and copies a service declaration. Bindings are retained as interfaces;
@@ -44,9 +45,7 @@ func (s Service) Prepare(maxDescriptionBytes int) (Service, error) {
 			return Service{}, fmt.Errorf("invalid process output description")
 		}
 	}
-	if len(description.OutputTransmission) == 0 {
-		description.OutputTransmission = []string{"value"}
-	}
+	description.OutputTransmission = transmissionModes(description.OutputTransmission)
 	seen := make(map[string]bool)
 	for _, mode := range description.OutputTransmission {
 		if seen[mode] || mode != "value" && mode != "reference" {
@@ -115,6 +114,7 @@ func Decode(ctx context.Context, body io.Reader, maxBytes int64) (Execute, error
 }
 
 // Normalize enforces standard option semantics and declared input/output names.
+// An empty OutputTransmission defaults to value, even before Prepare.
 // It returns a request-owned value; the provided Execute must not be used concurrently.
 // Schema validation is deliberately performed separately by Service.Validate before dispatch.
 func (s Service) Normalize(request Execute) (Execute, error) {
@@ -141,14 +141,15 @@ func (s Service) Normalize(request Execute) (Execute, error) {
 			request.Outputs[name] = Output{}
 		}
 	}
+	modes := transmissionModes(s.Description.OutputTransmission)
 	for name, output := range request.Outputs {
 		if _, ok := s.Description.Outputs[name]; !ok {
 			return Execute{}, common.Invalid("outputs")
 		}
 		if output.TransmissionMode == "" {
-			output.TransmissionMode = s.Description.OutputTransmission[0]
+			output.TransmissionMode = modes[0]
 		}
-		if !slices.Contains(s.Description.OutputTransmission, output.TransmissionMode) {
+		if !slices.Contains(modes, output.TransmissionMode) {
 			return Execute{}, common.Invalid("transmissionMode")
 		}
 		if output.Format != nil && output.Format.MediaType != "" {
@@ -163,20 +164,9 @@ func (s Service) Normalize(request Execute) (Execute, error) {
 
 // Async determines execution mode from actual capabilities and the respond-async preference.
 // Unsupported preferences are ignored as required for HTTP Prefer; wait never creates a worker.
-func (s Service) Async(prefer string) bool {
-	if s.Submitter == nil {
-		return false
-	}
-	if s.Executor == nil {
-		return true
-	}
-	for _, preference := range strings.Split(prefer, ",") {
-		token, _, _ := strings.Cut(strings.TrimSpace(preference), ";")
-		if strings.EqualFold(strings.TrimSpace(token), "respond-async") {
-			return true
-		}
-	}
-	return false
+func (s Service) Async(header string) bool {
+	async, _ := prefer.Execution(header, s.Executor != nil, s.Submitter != nil)
+	return async
 }
 
 // CheckStatus validates a backend status before it is exposed over the protocol.
@@ -191,6 +181,13 @@ func CheckStatus(status Status) error {
 		return fmt.Errorf("invalid job progress")
 	}
 	return nil
+}
+
+func transmissionModes(modes []string) []string {
+	if len(modes) == 0 {
+		return []string{"value"}
+	}
+	return modes
 }
 
 func decodeOutput(raw json.RawMessage) (Output, error) {

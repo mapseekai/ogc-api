@@ -113,7 +113,7 @@ type Options struct {
 	// CRS enables Part 2 only for explicitly declared backend coordinate systems.
 	// Nil retains the Part 1-only parameter policy and legacy result contract.
 	CRS *CRSOptions
-	// Datetime opts into strict parsing. Nil preserves common.ParseDatetime.
+	// Datetime allows lowercase t and z and configures leap seconds. Nil uses common.ParseDatetime.
 	Datetime *common.DatetimeOptions
 }
 

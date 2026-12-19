@@ -2,6 +2,14 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
+## Unreleased
+
+- Check JSON negotiation and cancellation before dismissing a job. Honor `respond-async` only as a separate preference and acknowledge it only when applied.
+- Reject `datetime` values and WFS timestamps that would lose precision beyond nanoseconds. Reject malformed hours, offsets, and decimal separators.
+- Default an empty output transmission list to `value` in `Service.Normalize`. Return 500 for invalid stored output selections and keep 400 for invalid client selections.
+- Preserve the job cursor and limit in `self` links. Check parameter counts and encoded sizes on collection, feature, and job page links.
+- Forward repeated `Accept` and `Prefer` lines in the net/http, Gin, and Fiber examples.
+
 ## [v0.2.0](docs/release-v0.2.0.md), December 19, 2026
 
 - Add read-only WFS 2.0.0 and WCS 1.0.0 packages. Hosts provide authorized catalogs, execute vector queries, and read and encode rasters.

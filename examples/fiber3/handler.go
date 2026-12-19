@@ -20,7 +20,7 @@ func ogcHandler(engine *server.Engine, endpoint server.Endpoint) fiber.Handler {
 		// Copy the original URI before Fiber can reuse its request buffer.
 		path, query, _ := strings.Cut(string(c.Request().Header.RequestURI()), "?")
 		plan, err := engine.Handle(c.Context(), server.Input{
-			Method: strings.Clone(c.Method()), RawQuery: query, EscapedPath: path, Accept: strings.Clone(c.Get("Accept")),
+			Method: strings.Clone(c.Method()), RawQuery: query, EscapedPath: path, Accept: requestHeaderValues(c, "Accept"),
 			IfNoneMatch: requestHeaderValues(c, "If-None-Match"), AcceptEncoding: requestHeaderValues(c, "Accept-Encoding"),
 			Protocol: endpoint.Protocol, Binding: endpoint.Binding, Scope: endpoint.Scope,
 		})
@@ -37,9 +37,9 @@ func apiHandler(engine *api.Engine, scope string) fiber.Handler {
 		path, query, _ := strings.Cut(string(c.Request().Header.RequestURI()), "?")
 		plan, err := engine.Handle(c.Context(), api.Input{
 			Method: strings.Clone(c.Method()), EscapedPath: path, RawQuery: query,
-			Accept: strings.Clone(c.Get("Accept")), IfNoneMatch: requestHeaderValues(c, "If-None-Match"),
+			Accept: requestHeaderValues(c, "Accept"), IfNoneMatch: requestHeaderValues(c, "If-None-Match"),
 			AcceptEncoding: requestHeaderValues(c, "Accept-Encoding"),
-			ContentType:    strings.Clone(c.Get("Content-Type")), Prefer: strings.Clone(c.Get("Prefer")),
+			ContentType:    strings.Clone(c.Get("Content-Type")), Prefer: requestHeaderValues(c, "Prefer"),
 			Body: bytes.NewReader(c.Body()), Scope: scope,
 		})
 		if err != nil {

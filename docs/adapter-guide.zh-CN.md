@@ -48,6 +48,13 @@ mux.Handle("/tiles/", nethttp.Handler(engine, server.Endpoint{
 
 路径参数逐段解码，字面 `+` 保留为标识内容。提取池化框架的请求数据时，先取得本次请求自有的字符串，再交给引擎。
 
+`Accept`、`If-None-Match`、`Accept-Encoding` 和 `Prefer` 可以分多行发送。按接收顺序用逗号和空格拼接同名字段。第一行 `Accept: */*` 后若还有 `Accept: application/json;q=0`，客户端就排除了 JSON。执行过程时还要传入请求体和 `Content-Type`。
+
+```go
+accept := strings.Join(r.Header.Values("Accept"), ", ")
+prefer := strings.Join(r.Header.Values("Prefer"), ", ")
+```
+
 ## 响应写出
 
 接入层调用 `Engine.Handle` 获取 Plan，依次写出 `Status`、`Headers` 和 `Body`。内容读取或发送结束后执行 `Plan.Finish(bytesRead, sendErr)`。

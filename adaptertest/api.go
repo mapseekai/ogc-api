@@ -75,7 +75,7 @@ func RunAPI(t *testing.T, start APIFactory) {
 	}
 	base := start(t, engine)
 	client := &http.Client{Timeout: 5 * time.Second}
-	call := func(method, path, body string, headers map[string]string) (*http.Response, []byte) {
+	call := func(method, path, body string, headers http.Header) (*http.Response, []byte) {
 		t.Helper()
 		req, err := http.NewRequest(method, base+path, strings.NewReader(body))
 		if err != nil {
@@ -84,8 +84,8 @@ func RunAPI(t *testing.T, start APIFactory) {
 		if body != "" {
 			req.Header.Set("Content-Type", common.JSON)
 		}
-		for name, value := range headers {
-			req.Header.Set(name, value)
+		for name, values := range headers {
+			req.Header[name] = values
 		}
 		reply, err := client.Do(req)
 		if err != nil {
@@ -114,6 +114,9 @@ func RunAPI(t *testing.T, start APIFactory) {
 		{"map", "GET", "/ogc/collections/world/map?width=2&height=2", "", "map", 200},
 		{"dataset map", "GET", "/ogc/map", "", "map", 200},
 		{"invalid map suffix", "GET", "/ogc/collections/world/map/extra", "", "NotFound", 404},
+		{"items datetime", "GET", "/ogc/collections/world/items?datetime=2026-10-14T00:00:00.0000000001Z", "", "InvalidParameterValue", 400},
+		{"map datetime", "GET", "/ogc/map?datetime=2026-10-14T00:00:00.0000000001Z", "", "InvalidParameterValue", 400},
+		{"coverage datetime", "GET", "/ogc/collections/world/coverage?datetime=2026-10-14T00:00:00.0000000001Z", "", "InvalidParameterValue", 400},
 		{"map limits", "GET", "/ogc/collections/world/map?width=999999", "", "InvalidParameterValue", 400},
 		{"coverage", "GET", "/ogc/collections/world/coverage?subset=x(0:1)&properties=temperature", "", "coverage", 200},
 		{"schema", "GET", "/ogc/collections/world/schema", "", "object", 200},
@@ -151,7 +154,7 @@ func RunAPI(t *testing.T, start APIFactory) {
 			{"/ogc/%70rocesses?limit=1", page.Header.Get("ETag")},
 		} {
 			for _, method := range []string{"GET", "HEAD"} {
-				reply, data := call(method, test.path, "", map[string]string{"If-None-Match": test.match})
+				reply, data := call(method, test.path, "", http.Header{"If-None-Match": {test.match}})
 				if reply.StatusCode != 304 || len(data) != 0 || reply.Header.Get("Content-Type") != "" {
 					t.Fatalf("invalid conditional response: %d %v %s", reply.StatusCode, reply.Header, data)
 				}
@@ -159,17 +162,32 @@ func RunAPI(t *testing.T, start APIFactory) {
 		}
 	})
 	t.Run("negotiation", func(t *testing.T) {
-		reply, _ := call("GET", "/ogc/collections/world/items", "", map[string]string{"Accept": "text/html"})
+		reply, _ := call("GET", "/ogc/collections/world/items", "", http.Header{"Accept": {"text/html"}})
 		if reply.StatusCode != 406 {
 			t.Fatal(reply.StatusCode)
 		}
-		reply, _ = call("POST", "/ogc/processes/echo/execution", `{}`, map[string]string{"Content-Type": "text/plain"})
+		reply, _ = call("POST", "/ogc/processes/echo/execution", `{}`, http.Header{"Content-Type": {"text/plain"}})
 		if reply.StatusCode != 415 {
 			t.Fatal(reply.StatusCode)
 		}
 	})
+	t.Run("repeated header lines", func(t *testing.T) {
+		reply, _ := call("GET", "/ogc/collections", "", http.Header{"Accept": {"text/html", common.JSON}})
+		if reply.StatusCode != 200 {
+			t.Errorf("second acceptable type: %d", reply.StatusCode)
+		}
+		reply, _ = call("GET", "/ogc/collections", "", http.Header{"Accept": {"*/*", "application/json;q=0"}})
+		if reply.StatusCode != 406 {
+			t.Errorf("specific exclusion: %d", reply.StatusCode)
+		}
+		reply, _ = call("POST", "/ogc/processes/echo/execution", `{"inputs":{"message":"hello"}}`, http.Header{"Prefer": {"wait=1", "respond-async"}})
+		if reply.StatusCode != 201 || reply.Header.Get("Preference-Applied") != "respond-async" {
+			t.Errorf("second preference: %d %v", reply.StatusCode, reply.Header)
+		}
+	})
+
 	t.Run("async jobs", func(t *testing.T) {
-		reply, _ := call("POST", "/ogc/processes/echo/execution", `{"inputs":{"message":"hello"},"response":"document"}`, map[string]string{"Prefer": "respond-async"})
+		reply, _ := call("POST", "/ogc/processes/echo/execution", `{"inputs":{"message":"hello"},"response":"document"}`, http.Header{"Prefer": {"respond-async"}})
 		if reply.StatusCode != 201 || !strings.HasSuffix(reply.Header.Get("Location"), "/jobs/job-1") {
 			t.Fatal(reply.StatusCode, reply.Header)
 		}

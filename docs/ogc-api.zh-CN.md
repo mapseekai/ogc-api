@@ -89,6 +89,12 @@ Part 2 按集合显式配置 `features.Options.CRS`，将 `bbox-crs` / `crs` 分
 
 Part 3 的 `filter`、`filter-lang`、`filter-crs` 经类型检查后进入 `Query.Filter.Expression`，同一 AST 覆盖 CQL2 Text/JSON；它与既有谓词共同 AND，不执行 SQL 或几何计算。queryables 与过滤参数按集合显式启用，详见 [过滤 profile 与需求矩阵](features-filtering.zh-CN.md)。
 
+## 按时间筛选
+
+Features、Maps 和 Coverages 的 `datetime` 接受 RFC 3339 时间点或包含两端的区间。起点不限时可写 `../2026-10-14T00:00:00Z`。在 URL 中，正时区偏移 `+01:00` 应写成 `%2B01:00`。
+
+小时写两位，小数秒用英文句点分隔，默认使用大写 `T` 和 `Z`。引擎保留纳秒精度，`.1234567890Z` 和 `.123456789Z` 的小数部分等价。时间点或任一区间端点的小数秒在第 9 位后仍有非零数字，或时区偏移为 `+24:00` 等无效值时，引擎在调用 Reader 或 Renderer 前返回 400。
+
 ## 新旧协议复用
 
 `tiles.Reader.ReadTile` 接收字符串矩阵标识、uint64 行列、格式和资源标识。它返回 `response.Bytes` 或 `response.Stream`。WMTS 桥接保留样式和维度：
@@ -122,6 +128,10 @@ WMTS 目录和新 Tiles 目录各自处理标准语义，复用同一后端能�
 
 `Executor` 是同步能力，`Submitter` 是外部异步提交能力。二者可以分别实现。请求通过 `Prefer: respond-async` 选择已发布的异步能力；同步专用服务忽略不适用的偏好。异步提交返回 201、`Location` 和作业状态。异步执行必须脱离提交请求 Context，由外部系统负责持久化、并发限制和恢复。
 
+省略 `OutputTransmission` 或传入空列表时，`Service.Normalize` 在 `Prepare` 前后都默认使用 `value`。允许通过链接返回结果时，需显式声明 `reference`。
+
+同时支持同步和异步时，`Prefer: wait=1, respond-async` 会创建作业。扩展值 `Prefer: example="alpha, respond-async, beta"` 中的引号内容不会触发异步执行。仅支持异步的过程总会提交作业。引擎只在采纳异步偏好时返回 `Preference-Applied: respond-async`。
+
 | 返回选择 | 协议表示 |
 | --- | --- |
 | 单个 raw 值 | 原始 JSON 或内容流 |
@@ -133,6 +143,12 @@ WMTS 目录和新 Tiles 目录各自处理标准语义，复用同一后端能�
 默认 `response` 为 **raw**。文档结果上限默认 8 MiB；大栅格或大型结果优先使用 raw 流或外部 reference。带额外 Content-Encoding 的二进制内容应使用 raw 或 reference，避免协议层解压计算。
 
 协议库不自动获取输入/reference URL，不创建调度线程或作业数据库。外部实现应执行自己的 URL 访问策略、授权和资源配额。作业 Reader 必须先按当前调用者过滤资源；结果中的 ProcessID 还会与本次快照的可见 Process 集合核对。
+
+### 读取结果和撤销作业
+
+提交执行请求时指定未知输出，客户端会收到 400。读取 `/jobs/{id}/results` 时，若保存的输出已从过程声明中移除，引擎返回 500。可在服务端查看 `Plan.ProtocolError`，对照持久化的输出选择与当前过程声明。
+
+发送 `DELETE /jobs/{id}` 时请带上 `Accept: application/json`。作业不存在或不可见时返回 404。对可见作业，如果客户端不接受 JSON，引擎返回 406，不调用 `Dismiss`。引擎在调用前还会检查请求上下文。若请求发出后连接中断，重试前请先查询作业状态。
 
 ## 原子替换后端
 
@@ -195,5 +211,5 @@ Processes OpenAPI 的 JSON 原始结果允许标量、数组、对象及 null，
 
 - 启用 `api.Config.RequireAccept` 或调用 `common.NegotiateIntersection` 可同时校验 `f` 和 `Accept`。未知格式返回 400，客户端拒绝该表示时返回 406。默认仍以 `f` 为准。`Config.CustomizeProblem` 只接收公开问题字段的副本。返回 4xx 或 5xx 状态及公开字段后，引擎按 `application/problem+json` 编码。
 - 启用 `cql2.Options.QuotedPropertyNames` 或 `features.FilterOptions.QuotedPropertyNames` 后，`"道路 名称"` 与 `"a""b"` 可匹配已声明的查询字段。转义引号只解码一次。
-- 使用 `common.DatetimeOptions.Parse` 或设置 `features.Options.Datetime` 开启严格时间解析。`AllowLeapSecond` 只接受 UTC 6 月 30 日或 12 月 31 日的 23:59:60。它按时间窗口判断，不查历史闰秒表。
+- 使用 `common.DatetimeOptions.Parse` 或设置 `features.Options.Datetime`，还可接受小写 `t` 和 `z`。`AllowLeapSecond` 只接受 UTC 6 月 30 日或 12 月 31 日的 23:59:60。它按时间窗口判断，不查历史闰秒表。
 - 发送响应头前，调用 `features.EncodeCollection` 校验整页，并指定条数、单项字节和整页字节上限。三项都必须为正数。无论成功或失败，编码器都会关闭页面。逐项发送仍可使用 `features.Stream`。

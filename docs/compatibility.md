@@ -87,6 +87,8 @@ Build a separate endpoint for each authorized catalog. Both packages return a re
 
 WFS maps reserved and invalid field names with `wfs.XMLName`. Reverse the mapping with `wfs.OriginalName`. Reader callbacks use original names. Keep feature IDs stable across pages. WCS accepts a window with positive overlap. Fill cells outside the coverage with no-data.
 
+WFS `Timestamp` fields accept RFC 3339 instants with uppercase `T` and `Z` or a numeric UTC offset. Fractional digits beyond nanoseconds must be zero. An unrepresentable comparison literal returns 400. An unrepresentable Reader value returns 500 for both GML and GeoJSON. The engine writes valid instants in UTC.
+
 Run `OGC_TEST_GDAL=1 go test -count=1 ./wfs ./wcs` with `ogrinfo`, `gdal_create`, and `gdalinfo` installed to verify paged WFS reads over loopback HTTP and a GeoTIFF round trip.
 
 ## WMS and WMTS publication options

@@ -597,6 +597,28 @@ func TestFeatureFilter4096ByteBudgetControlsReaderAdmission(t *testing.T) {
 	}
 }
 
+func TestFeatureSelfLinkEncodedBudget(t *testing.T) {
+	c := directoryCatalog(nil, "a")
+	reader := &memoryFeatures{}
+	c.Collections[0].Features.Reader = reader
+	snapshot := mustDirectorySnapshot(t, c)
+	query := "bbox=0,0,1,1"
+	encoded := "bbox=0%2C0%2C1%2C1"
+	for i, budget := range []int{len(encoded) - 1, len(encoded)} {
+		e, err := api.New(api.Config{Catalog: api.Static(snapshot), Limits: api.Limits{MaxQueryBytes: budget}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/a/items", RawQuery: query})
+		if reader.closed.Load() != int64(i+1) {
+			t.Fatal("expected one close per page")
+		}
+		if budget < len(encoded) && status != 500 || budget == len(encoded) && status != 200 {
+			t.Fatalf("budget %d: %d %s", budget, status, data)
+		}
+	}
+}
+
 func TestFeatureOffsetContinuationsAreExplicitAndOwned(t *testing.T) {
 	zero, one, two, maximum := uint64(0), uint64(1), uint64(2), uint64(math.MaxUint64)
 	for _, tc := range []struct {
@@ -607,6 +629,7 @@ func TestFeatureOffsetContinuationsAreExplicitAndOwned(t *testing.T) {
 		{"unknown-total-next", "offset=0&limit=2", "", &one, nil, 200},
 		{"full-terminal", "offset=0&limit=1", "", nil, nil, 200},
 		{"legacy-cursor", "cursor=prior", "next-token", nil, nil, 200},
+		{"invalid UTF-8 cursor", "", "\xff", nil, nil, 500},
 		{"mixed-result", "offset=0", "next-token", nil, nil, 500},
 		{"unexpected-result-mode", "", "", &one, nil, 500},
 		{"nonadvancing", "offset=1", "", &one, nil, 500},

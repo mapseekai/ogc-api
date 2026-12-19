@@ -2,9 +2,11 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +19,69 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 	"github.com/mapseekai/ogc-api/tiles"
 )
+
+func TestPageLinkLimits(t *testing.T) {
+	c := directoryCatalog(nil, "a", "b", "c")
+	c.Collections[0].Features.Reader = &offsetMetadataReader{cursor: "next"}
+	c.Processes = []processes.Service{echoProcess()}
+	c.Jobs = &processes.Jobs{Reader: &jobService{}, Lister: pagedJobs{}}
+	snapshot := mustDirectorySnapshot(t, c)
+
+	for _, tc := range []struct {
+		name, path, query string
+		maxParams, status int
+	}{
+		{"collection overflow", "/ogc/collections", "f=json&limit=1", 2, 500},
+		{"collection boundary", "/ogc/collections", "f=json&limit=1", 3, 200},
+		{"collection middle", "/ogc/collections", "f=json&limit=1&offset=1", 3, 200},
+		{"feature overflow", "/ogc/collections/a/items", "limit=1", 1, 500},
+		{"feature boundary", "/ogc/collections/a/items", "limit=1", 2, 200},
+		{"job overflow", "/ogc/jobs", "limit=1", 1, 500},
+		{"job boundary", "/ogc/jobs", "limit=1", 2, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, err := api.New(api.Config{Catalog: api.Static(snapshot), Limits: api.Limits{MaxParameters: tc.maxParams}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: tc.path, RawQuery: tc.query})
+			if status != tc.status {
+				t.Fatalf("status %d, want %d: %s", status, tc.status, data)
+			}
+			if status == 500 {
+				if strings.Contains(string(data), `"rel":"next"`) {
+					t.Fatal("unusable link in error response")
+				}
+				return
+			}
+			var page struct{ Links []common.Link }
+			if err := json.Unmarshal(data, &page); err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]bool{}
+			for _, link := range page.Links {
+				if link.Rel != "self" && link.Rel != "next" && link.Rel != "prev" {
+					continue
+				}
+				seen[link.Rel] = true
+				u, err := url.Parse(link.Href)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.path == "/ogc/collections" && u.Query().Get("f") != "json" {
+					t.Fatal("lost format", link.Href)
+				}
+				status, body, _ := read(t, e, api.Input{Method: "GET", EscapedPath: u.EscapedPath(), RawQuery: u.RawQuery})
+				if status != 200 {
+					t.Fatalf("replay %s: %d %s", link.Href, status, body)
+				}
+			}
+			if !seen["self"] || !seen["next"] || seen["prev"] != strings.Contains(tc.query, "offset=1") {
+				t.Fatal("unexpected links", page.Links)
+			}
+		})
+	}
+}
 
 func TestReadRevalidationDoesNotRunAfterProcessExecution(t *testing.T) {
 	c := catalog(&memoryFeatures{}, tileReader("tile"))

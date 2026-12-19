@@ -27,6 +27,36 @@ const (
 	getRoadsQuery = `><wfs:Query typeNames="t:roads"`
 )
 
+func TestTimestampPropertyPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		value  string
+		status int
+	}{
+		{"2026-10-14T01:00:00.1234567890+01:00", 200},
+		{"2026-10-14T00:00:00.0000000009Z", 500},
+		{"2026-10-14T00:00:00Z/..", 500},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+				f := fixtureFeature()
+				f.Properties["stamp"] = json.RawMessage(`"` + tc.value + `"`)
+				return wfs.Page{NumberMatched: 1, Features: []wfs.Feature{f}}, nil
+			})
+			cfg.Collections[0].Fields = append(cfg.Collections[0].Fields, wfs.Field{Name: "stamp", Type: cql2.Timestamp})
+			e, err := wfs.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, format := range []string{"", "&OUTPUTFORMAT=application%2Fgeo%2Bjson"} {
+				data, _ := request(t, e, wfs.Input{Method: "GET", RawQuery: getRoads + format}, tc.status)
+				if tc.status == 200 && !strings.Contains(string(data), "2026-10-14T00:00:00.123456789Z") {
+					t.Errorf("lost timestamp: %s", data)
+				}
+			}
+		})
+	}
+}
+
 func TestDiscoveryAndSchema(t *testing.T) {
 	config := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
 		t.Fatal("discovery called the reader")
