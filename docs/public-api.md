@@ -19,7 +19,7 @@ Test packages belong in test code. The runtime has no dependency on web framewor
 
 Pin a version and review the [changelog](../CHANGELOG.md). Use keyed struct literals so new optional fields do not break builds. During v0 development, prefer separate capabilities over adding required methods to existing Reader and Renderer interfaces. Document replacements and migrations before removing a contract.
 
-Run `make tools` and `make apidiff`. The comparison checks all 17 public packages in `v0.1.0-rc.2`, including `adaptertest` and `providertest`. Missing packages or incompatible declarations fail the check. Update the baseline in [check_api.py](../scripts/check_api.py) after publication. New packages enter the comparison when the baseline includes them.
+Run `make tools` and `make apidiff`. The comparison checks all 17 public packages in `v0.1.0`, including `adaptertest` and `providertest`. Missing packages or incompatible declarations fail the check. Update the baseline in [check_api.py](../scripts/check_api.py) after publication. New packages enter the comparison when the baseline includes them.
 
 `make consumers` checks standalone modules and calls the current library from an external module. Request tests cover defaults, errors, validators, and resource ownership that declaration comparisons cannot detect.
 
