@@ -15,7 +15,7 @@
 
 核心模块使用 Go 标准库。Fiber/Gin 的依赖分别由示例模块管理，标准 HTTP 示例复用标准库接入实现。
 
-示例声明核心依赖 `v0.1.0-rc.2`，两个示例模块的 `go.sum` 均保留该版本源码和 `go.mod` 的校验和。根目录执行 `go run ./examples/fiber3` 或 `go run ./examples/gin` 时，`go.work` 将该版本映射到本地源码。进入示例目录执行 `GOWORK=off go build -mod=readonly .` 和 `GOWORK=off go test -mod=readonly ./...` 可验证已发布版本。整理依赖时不要临时替换为本地模块，以免丢失这些校验和。
+示例声明核心依赖 `v0.1.0`，两个示例模块的 `go.sum` 均保留该版本源码和 `go.mod` 的校验和。根目录执行 `go run ./examples/fiber3` 或 `go run ./examples/gin` 时，`go.work` 将该版本映射到本地源码。进入示例目录执行 `GOWORK=off go build -mod=readonly .` 和 `GOWORK=off go test -mod=readonly ./...` 可验证已发布版本。整理依赖时不要临时替换为本地模块，以免丢失这些校验和。
 
 CI 配置 Ubuntu 上的 Go 1.25.x / 1.26.x / 1.27.x 完整检查矩阵，各版本独立完成；根模块另以 Go 1.24.0、`GOWORK=off` 和 `CGO_ENABLED=0` 验证最低版本。定义见 [check.yml](../.github/workflows/check.yml)。
 

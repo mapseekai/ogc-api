@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 APIDIFF = ROOT / ".artifacts/tools/apidiff"
 MODULE = "github.com/mapseekai/ogc-api"
-BASELINE = MODULE + "@v0.1.0-rc.2"
+BASELINE = MODULE + "@v0.1.0"
 
 
 def main() -> None:

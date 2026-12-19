@@ -43,7 +43,7 @@ Inspect `.artifacts/check/report.json` for commands, exit codes, durations, and 
 
 ## Reproduce a consumer build
 
-The Gin and Fiber modules both require `github.com/mapseekai/ogc-api@v0.1.0-rc.2`. By default, `go.work` maps that version to the local checkout. To check the version a user downloads, run these commands from the repository root.
+The Gin and Fiber modules both require `github.com/mapseekai/ogc-api@v0.1.0`. By default, `go.work` maps that version to the local checkout. To check the version a user downloads, run these commands from the repository root.
 
 ```sh
 GOWORK=off CGO_ENABLED=0 go test -count=1 ./...
