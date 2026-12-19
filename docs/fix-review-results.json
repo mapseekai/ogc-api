@@ -211,50 +211,50 @@
   "rounds": [
     {
       "round": 1,
-      "focus": "架构、依赖方向、公共能力与发布边界",
-      "scope": "全 Go 文件依赖/声明扫描，18 个运行包的能力契约与调用链检查",
+      "focus": "Architecture, dependency direction, public capabilities, and release boundaries",
+      "scope": "Inspect dependencies and declarations across Go files and trace contracts through 18 runtime packages.",
       "evidence": [
         "ast-review.json",
         "round1.log"
       ],
-      "result": "通过"
+      "result": "Passed"
     },
     {
       "round": 2,
-      "focus": "内存预算、编码、资源所有权与异常清理",
-      "scope": "全运行包分配/读取/关闭调用点清单，关键路径 race 重复及三次分配基准",
+      "focus": "Memory budgets, encoding, ownership, and cleanup on failure",
+      "scope": "Review allocation, read, and close sites across runtime packages. Repeat focused race tests and run three allocation benchmarks.",
       "evidence": [
         "round2-inventory.txt",
         "round2.log",
         "round2-followup.log"
       ],
-      "result": "通过；补修要素失败页的关闭诊断"
+      "result": "Passed after preserving close diagnostics for failed feature pages"
     },
     {
       "round": 3,
-      "focus": "并发、取消、限流、原子发布与退役",
-      "scope": "全库共享状态清单，三模块各五次乱序 race，2,000 调用方重复20次、路由代际重复10次",
+      "focus": "Concurrency, cancellation, admission, atomic publication, and retirement",
+      "scope": "Inspect shared state. Run five shuffled race checks per module, 20 repetitions with 2,000 callers, and ten routing generation tests.",
       "evidence": [
         "round3-state-inventory.json",
         "round3-results.json",
         "http-load.json"
       ],
-      "result": "通过"
+      "result": "Passed"
     },
     {
       "round": 4,
-      "focus": "协议参数、JSON类型、OpenAPI、发现与真实 HTTP 一致性",
-      "scope": "所有协议包解析/返回语义交叉检查；三宿主同套契约、9种结果类型及10个10秒 fuzz目标",
+      "focus": "Protocol parameters, JSON types, OpenAPI, discovery, and HTTP results",
+      "scope": "Compare parsing and output across protocols. Run the shared contracts on three hosts, nine result cases, and ten fuzz targets for ten seconds each.",
       "evidence": [
         "round4-contract.log",
         "round4-fuzz-results.json"
       ],
-      "result": "通过"
+      "result": "Passed"
     },
     {
       "round": 5,
-      "focus": "Ponytail、Go规范、简洁性及最终全量回归",
-      "scope": "全文件复杂度/重复函数扫描；格式、GoDoc、Staticcheck、vet、三模块测试/race、XML、消费者和工具链构建",
+      "focus": "Reuse, Go conventions, complexity, and final regression tests",
+      "scope": "Inspect complexity and duplicate functions. Check formatting, declarations, and the full test suite.",
       "evidence": [
         "round5-final.log",
         "final-gates.json",
@@ -262,7 +262,7 @@
         "fiber-panic-before.log",
         "fiber-panic-after.log"
       ],
-      "result": "通过；补修 Fiber Reader panic 的失败诊断及清理并重跑最终门禁"
+      "result": "Passed after correcting Fiber Reader panic diagnostics"
     }
   ],
   "original_findings": [
@@ -307,10 +307,10 @@
     "fuzz_seconds_per_target": 10
   },
   "limits": [
-    "未执行完整 OGC CITE 认证",
-    "未执行真实GIS后端持续负载或多小时内存稳定性测试",
-    "Linux/Windows结果为交叉构建，不是目标系统实际运行",
-    "没有执行提交、推送、部署或发布；保留原有未提交工作"
+    "The team did not perform full OGC CITE certification.",
+    "The team did not run sustained GIS workloads or multi-hour memory tests.",
+    "The Linux and Windows results cover cross-builds only.",
+    "The review preserved existing changes and did not commit, push, deploy, or publish."
   ],
   "review_source_fingerprint": "dfdd6b48dcb2d559240a2963cdc509f366c8368e84f43bb3eb93de63d85f68b4",
   "completed_at": "2026-10-14T09:39:13.178190+00:00"

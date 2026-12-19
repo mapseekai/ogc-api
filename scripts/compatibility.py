@@ -14,20 +14,28 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args()
-    records = json.loads((ROOT / "docs/compatibility.json").read_text())
-    expected = [["范围", "版本 / 绑定", "状态"], *records["rows"]]
-    table = "| 范围 | 版本 / 绑定 | 状态 |\n| --- | --- | --- |\n"
+    for suffix, header in [
+        ("", ["Service", "Version", "Supported operations"]),
+        (".zh-CN", ["范围", "版本 / 绑定", "状态"]),
+    ]:
+        render(suffix, header, args.write)
+    print("Compatibility tables match both manifests.")
+
+
+def render(suffix: str, header: list[str], write: bool) -> None:
+    records = json.loads((ROOT / f"docs/compatibility{suffix}.json").read_text())
+    expected = [header, *records["rows"]]
+    table = "| " + " | ".join(header) + " |\n| --- | --- | --- |\n"
     table += "\n".join("| " + " | ".join(row) + " |" for row in records["rows"])
-    for name in ["README.md", "docs/compatibility.md"]:
+    for name in [f"README{suffix}.md", f"docs/compatibility{suffix}.md"]:
         path = ROOT / name
         text = path.read_text()
         before, middle = text.split(START, 1)
         block, after = middle.split(END, 1)
-        if args.write:
+        if write:
             path.write_text(before + START + "\n\n" + table + "\n\n" + END + after)
         elif rows(block) != expected:
             raise SystemExit(f"Compatibility table differs from manifest: {name}")
-    print("Compatibility tables match the manifest.")
 
 
 def rows(text):
