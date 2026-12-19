@@ -2,6 +2,8 @@
 
 English · [简体中文](compatibility.zh-CN.md) · [Documentation](README.md)
 
+The matrix describes implemented operations. Check [known issues](../KNOWN_ISSUES.md) for test coverage and deployment limits.
+
 The tables in this guide and the [project README](../README.md) use [compatibility.json](compatibility.json). See [conformance results](cite-results-2026-10-15.md) for independent test coverage.
 
 <!-- compatibility:start -->

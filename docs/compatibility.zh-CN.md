@@ -2,6 +2,8 @@
 
 [English](compatibility.md) · 简体中文 · [文档目录](README.zh-CN.md)
 
+下表列出已实现的操作。测试覆盖情况和部署限制见[已知问题](../KNOWN_ISSUES.zh-CN.md)。
+
 本页列出 WMS / WMTS 的版本、操作和访问方式。能力表由 [compatibility.json](compatibility.zh-CN.json) 维护，`scripts/compatibility.py` 同步检查本页与 README。
 
 <!-- compatibility:start -->

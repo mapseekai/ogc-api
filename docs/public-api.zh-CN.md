@@ -18,7 +18,7 @@
 ## 升级与验证
 
 - v0.x 仍在演进。升级时固定具体版本，并检查 [CHANGELOG](../CHANGELOG.zh-CN.md) 中的行为差异和迁移说明。调用方构建公开结构体时使用带字段名的字面量。
-- 优先以可选配置或独立小接口扩展能力，保留原有 Reader、Renderer 的方法集和零值含义。删除或替换公开能力前需注明受影响版本、迁移路径和对应测试。协议能力范围与 Go API 版本分开维护，见[协议矩阵](compatibility.zh-CN.md)和[候选验证记录](release-v0.1.0-rc.2.zh-CN.md)。
+- 优先以可选配置或独立小接口扩展能力，保留原有 Reader、Renderer 的方法集和零值含义。删除或替换公开能力前需注明受影响版本、迁移路径和对应测试。协议能力范围与 Go API 版本分开维护，见[协议矩阵](compatibility.zh-CN.md)和[发行说明](release-v0.1.0.zh-CN.md)。
 - 运行 `make tools` 后执行 `make apidiff`。脚本从已发布的 `v0.1.0-rc.2` 枚举 17 个公开包，包括 `adaptertest` 和 `providertest`，逐包与当前源码比较。删除包或发现不兼容声明会使检查失败。更新基线时在 `scripts/check_api.py` 中选择已发布的版本，新包随其首次发布纳入下一轮比较。
 - `make consumers` 独立验证三个模块及两个框架示例的已发布依赖，再从临时模块代理导入当前源码，发出请求并调用 `Finish`。导出声明比较无法覆盖默认值、状态码、缓存、错误身份和资源归还，这些行为由单元测试、可运行示例与 TCP 契约测试验证。
 
@@ -26,6 +26,6 @@
 
 [ExampleNew](../api/config_test.go) 从 Reader 构建快照并读取一页数据。[ExamplePlan_Finish](../response/plan_test.go) 演示 GET 和 HEAD。取得响应计划后，即使没有发送正文、客户端取消或写入失败，也应将实际字节数和读写错误传给 `Plan.Finish` 并检查返回值。完整的 HTTP 发送流程见 [net/http 示例](../examples/internal/nethttp/)。
 
-rc.2 候选版本提供 `features.ErrFeatureTooLarge`。用 `errors.Is` 检查 `EncodeFeature` 的返回错误、流读取错误或单要素请求的 `Plan.ProtocolError`。单要素超限保持通用 500 响应。流已开始发送时终止传输并传递错误给 `Finish`，避免再写一份错误文档。请勿按诊断文本分支。
+从 rc.2 起提供 `features.ErrFeatureTooLarge`。用 `errors.Is` 检查 `EncodeFeature` 的返回错误、流读取错误或单要素请求的 `Plan.ProtocolError`。单要素超限保持通用 500 响应。流已开始发送时终止传输并传递错误给 `Finish`，避免再写一份错误文档。请勿按诊断文本分支。
 
 [ExampleCheckFeatures](../providertest/features_test.go) 演示如何用已知结果验证 Reader。给 `features.ParseQuery` 传入实际支持的过滤条件，再将完整、有序的预期字符串 ID 列表交给 `providertest.CheckFeatures`。从首个游标页或 `offset=0` 开始，固定顺序和数据，确保非末页至少返回一条。检查包含逐条读取、分页、单条查询、提前关闭、预取消的 Next 和 CRS 回执。请另外用已知坐标验证投影精度，并为阻塞 I/O 设置测试期限。

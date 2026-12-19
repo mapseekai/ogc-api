@@ -2,6 +2,8 @@
 
 English · [简体中文](cite.zh-CN.md) · [Documentation](README.md)
 
+See the [release policy](release-policy.md) and [known issues](../KNOWN_ISSUES.md) before interpreting the historical results. Certification depends on the deployed service.
+
 Use a dedicated deployment with fixed public URLs and test data. The [OGC CITE platform](https://cite.opengeospatial.org/) must be able to reach the service. Record the product commit, suite version, runtime, data revision, enabled classes, and raw reports for every run.
 
 ## Check service discovery

@@ -3,6 +3,7 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -280,6 +281,42 @@ func TestAdmissionHeldUntilFinish(t *testing.T) {
 	status, _ := call(t, e, input)
 	if status != 200 {
 		t.Fatal("admission slot not released")
+	}
+}
+
+// WMTS 07-057r7 Table 26 distinguishes pixels outside a tile from an
+// unavailable tile. ETS 1.11 conflates the two in its KVP assertions.
+func TestWMTSFeatureInfoPixelBounds(t *testing.T) {
+	e := engine(t, makeConfig(t))
+	query := strings.Replace(adaptertest.TileQuery, "REQUEST=GetTile", "REQUEST=GetFeatureInfo", 1) + "&INFOFORMAT=application/json"
+	for _, tc := range []struct {
+		pixels, locator string
+	}{
+		{"I=255&J=255", ""},
+		{"I=256&J=255", "I"},
+		{"I=255&J=256", "J"},
+	} {
+		t.Run(tc.pixels, func(t *testing.T) {
+			status, body := call(t, e, server.Input{Method: "GET", Protocol: owscore.WMTS, RawQuery: query + "&" + tc.pixels})
+			if tc.locator == "" {
+				if status != 200 {
+					t.Fatalf("last pixel: %d %s", status, body)
+				}
+				return
+			}
+			var report struct {
+				Exception struct {
+					Code    string `xml:"exceptionCode,attr"`
+					Locator string `xml:"locator,attr"`
+				}
+			}
+			if err := xml.Unmarshal(body, &report); err != nil {
+				t.Fatal(err)
+			}
+			if status != 400 || report.Exception.Code != "PointIJOutOfRange" || report.Exception.Locator != tc.locator {
+				t.Fatalf("expected 400 PointIJOutOfRange for %s, got %d %s", tc.locator, status, body)
+			}
+		})
 	}
 }
 

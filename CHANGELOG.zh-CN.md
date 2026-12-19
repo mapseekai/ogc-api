@@ -2,6 +2,12 @@
 
 [English](CHANGELOG.md) · 简体中文
 
+## [v0.1.0](docs/release-v0.1.0.zh-CN.md) — 2026-12-19
+
+- 发布首个正式版 Go 模块，运行时代码和公开 API 与 rc.2 一致。
+- 增加 WMTS KVP 像素边界测试，分别核对两个方向越界时的异常码和参数名。
+- 明确[发布标准](docs/release-policy.zh-CN.md)与[已知符合性问题](KNOWN_ISSUES.zh-CN.md)。Gin 和 Fiber 独立示例依赖更新为 rc.2，API 比较覆盖 17 个公开包。
+
 ## [v0.1.0-rc.2](docs/release-v0.1.0-rc.2.zh-CN.md) — 2026-12-19
 
 - 过程分页链接保留显式指定的格式。配置的查询限制无法容纳生成的链接时返回 500。

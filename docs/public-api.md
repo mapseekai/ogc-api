@@ -31,4 +31,4 @@ The helper checks paging, item lookup, EOF, early close, a pre-canceled `Next`, 
 
 ## Diagnose feature limits
 
-In the rc.2 candidate, use `errors.Is(err, features.ErrFeatureTooLarge)` with `EncodeFeature`, stream read errors, or `Plan.ProtocolError`. An oversized single feature returns a generic 500. If streaming has started, abort the transfer and call [Finish](../response/plan_test.go) with the transfer error.
+Starting with rc.2, use `errors.Is(err, features.ErrFeatureTooLarge)` with `EncodeFeature`, stream read errors, or `Plan.ProtocolError`. An oversized single feature returns a generic 500. If streaming has started, abort the transfer and call [Finish](../response/plan_test.go) with the transfer error.

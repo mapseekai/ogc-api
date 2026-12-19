@@ -4,20 +4,14 @@
 
 本页说明如何将由 `ogc-api`、业务 Provider 和宿主接入层组成的服务接入 OGC 测试套件。测试环境使用与目录声明一致的数据、地图内容和瓦片内容。
 
-2026-10-14 至15已实际执行正式与开发套件，尚未全部通过。具体版本、失败、跳过及原始证据见 [官方测试记录](cite-results-2026-10-15.zh-CN.md)，发布前以最终候选源码复验。
+## 历史测试的适用范围
 
-Features后续的Part2多坐标系与独立本地ETS整合见[本页对应章节](#features-part1part2与本地整合验证)；不得把早期记录、本地修正版或纯解析能力当作官方认证。
+v0.1.0 按 [Go 模块发布标准](release-policy.zh-CN.md)发布。该版本未重跑官方 ETS。部署前请检查[已知问题](../KNOWN_ISSUES.zh-CN.md)，并按实际服务、后端与数据验证所声明的符合性类别。以下计数和路径对应历史测试批次。
 
-## v0.1.0-rc.1 的证据边界
-
-本次是核心 Go 库的有限范围技术预览，**不是正式 v0.1.0 或认证发布**。[候选发行说明](release-v0.1.0-rc.1.zh-CN.md)将候选工程/安装验证与历史符合性结果分开记录。本页的“实际执行”“本次”及下方批次路径均指对应历史执行，不表示 2026-11-02 已对候选重跑 ETS。
-
-- 2026-10-14—15 的[官方结果记录](cite-results-2026-10-15.zh-CN.md)使用 `8a8ff6146747b928a93accab61d1c2c3c250f6ee` 加当时本地改动，而非当前候选提交。WMTS ETS 1.11 的 2 个直接失败、13 个跳过、3 个继承失败和 9 个 CONTINUE 均保留；Maps/Coverages 是开发套件，不是正式认证套件。
+- 2026-10-14—15 的[官方结果记录](cite-results-2026-10-15.zh-CN.md)使用 `8a8ff6146747b928a93accab61d1c2c3c250f6ee` 加当时本地改动，早于 v0.1.0。WMTS ETS 1.11 的 2 个直接失败、13 个跳过、3 个继承失败和 9 个 CONTINUE 均保留；Maps/Coverages 是开发套件，不是正式认证套件。
 - 后续 Features Part 1/Part 2 运行须区别官方 ETS 1.9（tag commit `e7c8a96deff936f7ae9c4cbbafb900ce65371d2c`）、官方普通 classpath/TEAM Engine、PR 候选与独立仓库的非官方本地修订。官方原版 FAIL 不能被本地修正版 PASS 抵消。`1.9-local-crs3d-integrated-r6` 不是官方发行版。
-- 另行恢复的历史证据包保留 2026-10-30—31 的 Features 官方/本地原始 XML 与冻结锁；本次读取这些报告核对计数，并非对候选重新执行。精确产品/ETS 提交、结果与证据索引见[候选说明的后续 Features 记录](release-v0.1.0-rc.1.zh-CN.md#2026-10-3031-features-历史对照)。历史本地 ETS JAR、官方 AIO 和 fixture 二进制按包省略清单另备，不能仅从 runner 或报告存在推导本次复验成功。
-- Features Part 3/CQL2 是有限解析/发现 profile；现有 Features ETS 1.9 结果不能作为 Part 3 官方验证。本候选没有 Part 3 官方 ETS 通过证据，也不声明该服务符合性已获认证。
-
-[2026-10-15 正式发布门禁](release-readiness-2026-10-15.zh-CN.md#正式发布前仍需完成)未修改：技术预览不把原版失败改成通过，不把 SKIP/CONTINUE 改成覆盖，也不替代最终源码、宿主和 Provider 的正式复验及认证流程。
+- 另行恢复的历史证据包保留 2026-10-30—31 的 Features 官方/本地原始 XML 与冻结锁；精确产品/ETS 提交、结果与证据索引见[候选说明的后续 Features 记录](release-v0.1.0-rc.1.zh-CN.md#2026-10-3031-features-历史对照)。历史本地 ETS JAR、官方 AIO 和 fixture 二进制按包省略清单另备，不能仅从 runner 或报告存在推导本次复验成功。
+- Features Part 3/CQL2 是有限解析/发现 profile；现有 Features ETS 1.9 结果不能作为 Part 3 官方验证。本版本没有 Part 3 官方 ETS 通过证据，也不声明该服务符合性已获认证。
 
 ## 官方套件
 

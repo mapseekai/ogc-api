@@ -2,6 +2,8 @@
 
 English · [简体中文](release-readiness-2026-10-15.zh-CN.md) · [Documentation](README.md)
 
+> Historical assessment. The [Go module release policy](release-policy.md) applies from v0.1.0. See [known issues](../KNOWN_ISSUES.md) for unresolved results.
+
 The service still had two direct WMTS failures after the [October suite run](cite-results-2026-10-15.md). Maps and Coverages cleared 14 earlier failures against development definitions. The team kept skips, inherited failures, and CONTINUE outcomes separate.
 
 ## Engineering checks
