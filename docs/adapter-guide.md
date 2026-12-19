@@ -1,20 +1,18 @@
-# Web 框架接入指南
+# Connect an HTTP server
 
-标准 HTTP、Fiber v3 和 Gin 示例将原始请求交给同一个 `server.Engine`，再按响应计划写出内容。应用可参考这些示例，把引擎挂载到已有路由与中间件之后。
+English · [简体中文](adapter-guide.zh-CN.md) · [Documentation](README.md)
 
-## 示例入口
+| Server | Entry point | Handler |
+| --- | --- | --- |
+| Standard library | [net/http](../examples/nethttp/main.go) | [Handler and APIHandler](../examples/internal/nethttp/handler.go) |
+| Gin | [Gin](../examples/gin/main.go) | `gin.WrapH` around the standard handler |
+| Fiber v3 | [Fiber](../examples/fiber3/main.go) | [Private handler](../examples/fiber3/handler.go) |
 
-| 宿主      | 入口                                                    | 请求与响应实现                                                                  |
-| --------- | ------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| 标准 HTTP | [examples/nethttp/main.go](../examples/nethttp/main.go) | [examples/internal/nethttp/handler.go](../examples/internal/nethttp/handler.go) |
-| Fiber v3  | [examples/fiber3/main.go](../examples/fiber3/main.go)   | [examples/fiber3/handler.go](../examples/fiber3/handler.go)                     |
-| Gin       | [examples/gin/main.go](../examples/gin/main.go)         | 通过 `gin.WrapH` 复用示例内部 HTTP Handler                                      |
+The shared handler lives under `examples/internal`. Implement the equivalent in your own module. See [the combined router](../examples/ogcapi/main.go) for both API families.
 
-标准 HTTP 与 Gin 共享的辅助包位于 `examples/internal/`。Fiber 在示例 `main` 包内使用私有函数 `ogcHandler`。宿主应用采用对应示例的接入方式，直接调用公共引擎与响应接口。
+## Bind the routes
 
-## 路由配置
-
-以下片段用于仓库标准 HTTP 示例，`nethttp` 指示例内部辅助包：
+The standard library example selects the protocol at the route boundary.
 
 ```go
 mux.Handle("/wms", nethttp.Handler(engine, server.Endpoint{
@@ -31,58 +29,86 @@ mux.Handle("/tiles/", nethttp.Handler(engine, server.Endpoint{
 }))
 ```
 
-共享 `/ows` 端点使用 `server.Endpoint{}`，由请求中的 `SERVICE` 选择协议。可信的 `Scope` 由 Endpoint 传入，供目录 Provider 选择资源视图。
+Set `server.Config.AllowHEAD` to accept HEAD on the WMS and WMTS endpoints. For a shared `/ows` endpoint, use `server.Endpoint{}` and let `SERVICE` select the protocol. Set `Scope` from a trusted route or authenticated identity.
 
-## 接入层数据约定
+## Pass a request to the engine
 
-| 字段                         | 取值方式                                         |
-| ---------------------------- | ------------------------------------------------ |
-| `Input.Method`               | 原始 HTTP 方法                                   |
-| `Input.RawQuery`             | 保留空值、重复项和转义信息的原始 Query           |
-| `Input.EscapedPath`          | 保留转义的请求路径                               |
-| `Input.Protocol` / `Binding` | 宿主路由指定的协议与访问方式                     |
-| `Input.Scope`                | 宿主确定的服务范围                               |
-| Context                      | 生命周期覆盖业务回调与后续内容读取的标准 Context |
+1. Pass the request context and method. Preserve `r.URL.RawQuery` and `r.URL.EscapedPath()`. Rebuilding a query can lose duplicate keys and escaped commas.
+2. Copy strings borrowed from pooled framework buffers. A literal plus in a path stays a plus. Let the engine decode each segment once.
+3. Forward `Accept`, `If-None-Match`, and `Accept-Encoding`. For process execution, pass the body, content type, and `Prefer` header.
+4. Call `Handle`. Handle Go errors before committing headers. If you receive a plan, use its status even when `ProtocolError` contains a diagnostic.
 
-路径参数逐段解码，字面 `+` 保留为标识内容。提取池化框架的请求数据时，先取得本次请求自有的字符串，再交给引擎。
+## Send the response
 
-## 响应写出
+The following package adapts a resource engine to `net/http`. Register `APIHandler(engine, "public")` at `/ogc/` for a public snapshot with that prefix. For protected collections, derive the scope from authenticated middleware on each request.
 
-接入层调用 `Engine.Handle` 获取 Plan，依次写出 `Status`、`Headers` 和 `Body`。内容读取或发送结束后执行 `Plan.Finish(bytesRead, sendErr)`。
+```go
+package integration
 
-标准 HTTP 示例在 Handler 内使用 `io.Copy` 同步发送。流传输中断后通过 `http.ErrAbortHandler` 终止本次响应；兜底清理覆盖 Reader panic 路径。
+import (
+	"errors"
+	"io"
+	"net/http"
+	"strings"
 
-启用 `AllowHEAD` 后，HEAD 返回对应响应元信息，并执行内容关闭。Provider 可以沿用同一内容回调。
+	"github.com/mapseekai/ogc-api/api"
+	"github.com/mapseekai/ogc-api/response"
+)
 
-## Fiber 延迟流
+// APIHandler connects a resource-oriented engine to net/http. Use a trusted scope.
+func APIHandler(engine *api.Engine, scope string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		plan, err := engine.Handle(r.Context(), api.Input{
+			Method: r.Method, EscapedPath: r.URL.EscapedPath(), RawQuery: r.URL.RawQuery,
+			Accept: r.Header.Get("Accept"), IfNoneMatch: strings.Join(r.Header.Values("If-None-Match"), ", "),
+			AcceptEncoding: strings.Join(r.Header.Values("Accept-Encoding"), ", "),
+			ContentType:    r.Header.Get("Content-Type"), Prefer: r.Header.Get("Prefer"),
+			Body: r.Body, Scope: scope,
+		})
+		if err != nil {
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
+			return
+		}
+		writePlan(w, r, plan)
+	}
+}
 
-Fiber 示例通过 `SendStream` 移交 Reader，框架在 Handler 返回后读取内容。`asyncBody` 统计读取字节与错误，使用 fasthttp 的 `CloseWithError` 完成 `Plan.Finish`。
+func writePlan(w http.ResponseWriter, r *http.Request, plan *response.Plan) {
+	defer func() {
+		// A second Finish is harmless. This also covers a panic during Read.
+		_ = plan.Finish(0, errors.New("transport interrupted before completion"))
+	}()
+	for key, value := range plan.Headers {
+		if strings.EqualFold(key, "Vary") {
+			value = response.MergeVary(append(w.Header().Values("Vary"), value)...)
+		}
+		w.Header().Set(key, value)
+	}
+	w.WriteHeader(plan.Status)
+	if r.Method == http.MethodHead || plan.Status == http.StatusNoContent || plan.Status == http.StatusNotModified {
+		_ = plan.Finish(0, nil) // Cleanup errors are delivered to the observer.
+		return
+	}
+	n, sendErr := io.Copy(w, plan.Body)
+	if err := plan.Finish(n, sendErr); err != nil {
+		// The client already received the headers. Abort the transfer.
+		panic(http.ErrAbortHandler)
+	}
+}
+```
 
-Body 和请求 Context 的有效期覆盖实际发送过程，关闭责任随 Reader 一起移交给框架。升级 Fiber/fasthttp 后，运行 [延迟读取测试](../examples/fiber3/handler_test.go) 与共享 TCP 契约测试核对该生命周期。
+If a stream fails after headers go out, abort the transfer. A second error document corrupts the first response. See [writePlan](../examples/internal/nethttp/handler.go) for the complete failure path.
 
-## 宿主配置
+## Adapt the lifecycle to Fiber
 
-认证、CORS、限流、追踪、恢复中间件和连接期限由应用配置。应用将协议响应交给专用接入层发送，并使用数据源的 Context 支持和连接写超时管理阻塞操作。
+Fiber can read after the handler returns. The [Fiber example](../examples/fiber3/handler.go) tracks bytes in `asyncBody` and receives the final error through `CloseWithError`. Transfer ownership to the stream wrapper and call `Finish` when transmission ends. If setup fails before transfer, finish the plan in the handler. Configure read, write, and idle deadlines.
 
-压缩中间件根据 Payload 的 `ContentEncoding` 协调输出编码。公开服务地址从可信配置传入 `WMSURL`、`WMTSURL` 和 `RESTBaseURL`。
+## Test your adapter
 
-Observer 的完成事件记录服务端传输结果，`BytesRead` 记录内容读取量。客户端确认逻辑可以由上层业务协议记录。
-
-## 共享测试
-
-接入测试通过 `adaptertest.Run(t, factory)` 执行。Factory 创建本地 TCP 服务，并登记关闭动作。共享用例覆盖版本、路由、元数据、像素查询、长度、HEAD、超时、客户端断开和资源释放。
+Start a loopback listener and register cleanup with `t.Cleanup`. Pass the factory to `adaptertest.Run` for WMS and WMTS or `adaptertest.RunAPI` for resource routes. The tests exercise errors, cancellation, validators, HEAD, and streaming over TCP.
 
 ```bash
 go test -race ./examples/internal/nethttp
 (cd examples/fiber3 && go test -race ./...)
 (cd examples/gin && go test -race ./...)
 ```
-
-以标准 `http.Handler` 为接口的宿主，可采用标准 HTTP 示例的请求提取与同步发送流程，并接入同一测试集。
-
-
-## 资源式 API 的共享契约
-
-`adaptertest.RunAPI` 在 net/http、Gin 和 Fiber 的真实 TCP 服务上运行同一套发现、要素、瓦片、地图、覆盖数据、同步/异步过程、作业、HEAD、304、204、大小限制和错误协商测试。
-
-net/http 使用示例内部 `APIHandler`，Gin 通过 `gin.WrapH` 复用该实现。Fiber 使用示例私有 `apiHandler` 并与传统协议共用 `sendPlan`：请求字符串复制后使用，请求体只在 Handle 期间解码；响应流在发送完成后调用 Finish。204/304 不由框架补入默认 Content-Type，也不发送正文。

@@ -10,12 +10,12 @@
     {
       "id": "R1",
       "priority": "P1",
-      "title": "业务超时后，错误响应也被已过期的 Context 阻断",
+      "title": "An expired business context also blocked the error response",
       "locations": ["server/engine.go:21-45", "server/engine.go:131-145", "response/plan.go:84-90"],
       "evidence": "TestReviewTimeoutExceptionRemainsReadable; TestReviewBusinessTimeoutReturnsXMLOverTCP",
       "status": "fixed and verified",
       "review_status": "reproduced; not fixed",
-      "resolution": "错误内容在父请求下使用独立 1 秒读取窗口，正常流继续使用业务期限；保留父请求取消。",
+      "resolution": "Read error content under a separate one-second timeout derived from the parent. Preserve parent cancellation and the existing deadline for normal streams.",
       "regression_evidence": [
         "TestReviewTimeoutExceptionRemainsReadable",
         "TestReviewBusinessTimeoutReturnsXMLOverTCP",
@@ -27,12 +27,12 @@
     {
       "id": "R2",
       "priority": "P1",
-      "title": "Observer panic 时，已接管的 Body 和部分 Context 没有释放",
+      "title": "Observer panic leaked the transferred body and some contexts",
       "locations": ["server/engine.go:34-45", "server/engine.go:131-145"],
       "evidence": "TestReviewObserverPanicReleasesTransferredBody/business and /handoff",
       "status": "fixed and verified",
       "review_status": "reproduced; not fixed",
-      "resolution": "任何外部钩子之前建立资源清理责任；未成功移交的 Payload/Plan 关闭并取消 Context，原 panic 继续传播。",
+      "resolution": "Set up cleanup before external hooks. Close untransferred payloads and plans, cancel the context, and propagate the original panic.",
       "regression_evidence": [
         "TestReviewObserverPanicReleasesTransferredBody",
         "TestFinishObserverPanicStillCancelsAndCloses",
@@ -42,12 +42,12 @@
     {
       "id": "R3",
       "priority": "P2",
-      "title": "Capabilities 会宣告固定矩阵不存在的 REST 资源",
+      "title": "Capabilities advertised a REST resource with a missing fixed matrix",
       "locations": ["wmts/rest.go:233-267", "wmts/rest.go:278-303", "wmts/capabilities.go:183-194"],
       "evidence": "TestReviewUnknownFixedMatrixIsNotAdvertised",
       "status": "fixed and verified",
       "review_status": "reproduced; not fixed",
-      "resolution": "Resources 接收完整 Catalog，共用矩阵可用范围、图层 Limits、行列及像素边界；过滤不可能成功的固定资源。",
+      "resolution": "Pass the full catalog to Resources and check grids, layer limits, rows, columns, and pixels before advertising resources.",
       "regression_evidence": [
         "TestReviewUnknownFixedMatrixIsNotAdvertised",
         "TestFixedResourcesUseCatalogMatrixLimits",
@@ -58,12 +58,12 @@
     {
       "id": "R4",
       "priority": "P2",
-      "title": "目录与 REST 模板使用不一致的维度保留字规则",
+      "title": "Catalogs and REST templates disagreed on reserved dimension names",
       "locations": ["wmts/catalog.go:114-129", "wmts/rest.go:65-73"],
       "evidence": "TestReviewDimensionPolicyMatchesREST",
       "status": "fixed and verified",
       "review_status": "reproduced; not fixed",
-      "resolution": "目录与 REST 编译使用同一个 reservedParameter 判断，包含 Capabilities 参数并折叠 ASCII 名称。",
+      "resolution": "Use the same reserved-name check in both compilers.",
       "regression_evidence": [
         "TestReviewDimensionPolicyMatchesREST",
         "TestDimensionReservedNamesAgreeAcrossCatalogAndREST"
@@ -72,12 +72,12 @@
     {
       "id": "R5",
       "priority": "P2",
-      "title": "超限 LAYERS 在拒绝前已完成大列表分配",
+      "title": "Oversized LAYERS lists allocated all entries before rejection",
       "locations": ["kvp/params.go:102-116", "wms/request.go:238-252"],
       "evidence": "BenchmarkReviewLayerLimitAllocations/30000; 60,113 query bytes, 1,034,607 B/op",
       "status": "fixed and verified",
       "review_status": "measured; not fixed",
-      "resolution": "ListLimit 先按原始逗号计数再分配，WMS 超限立即返回；BBOX 也使用有界拆分。",
+      "resolution": "Count raw separators in ListLimit before splitting. Preserve escaped commas and empty entries.",
       "regression_evidence": [
         "TestListLimitPreservesWireSemantics",
         "TestOversizedListsStopBeforeFurtherMapWork",
@@ -87,12 +87,12 @@
     {
       "id": "R6",
       "priority": "P2 conditional",
-      "title": "REST 每个候选路由匹配前都复制固定字段 Map",
+      "title": "REST matching copied fixed fields for each candidate",
       "locations": ["wmts/rest.go:192-218"],
       "evidence": "BenchmarkReviewRESTRouteScale; 256 routes, median 90,870 B/op and 552 allocs/op",
       "status": "fixed and verified",
       "review_status": "measured; relevant when many templates; not fixed",
-      "resolution": "完整候选路径匹配后才复制字段 Map，单段占位符以固定前后缀匹配，无正则捕获分配。",
+      "resolution": "Copy fields only after a full path match. Match each placeholder with its prefix and suffix.",
       "regression_evidence": [
         "TestRESTCandidateCountDoesNotIncreaseAllocations",
         "FuzzRESTMatch",
@@ -102,7 +102,7 @@
     {
       "id": "R7",
       "priority": "P3",
-      "title": "公共 API 缺少足够的 GoDoc 契约说明",
+      "title": "Exported declarations lacked contract documentation",
       "locations": [
         "server/config.go:19-92",
         "wms/catalog.go:106-169",
@@ -112,18 +112,18 @@
       "evidence": "AST inventory: 101 of 126 exported types/functions/methods have no attached doc comment",
       "status": "fixed and verified",
       "review_status": "verified; not fixed",
-      "resolution": "128 项导出类型、函数和方法具备 GoDoc，注明默认值、输入修改、并发与所有权；新增 AST 注释检查。",
+      "resolution": "Document defaults, ownership, mutation, and concurrency on all 128 exported types, functions, and methods.",
       "regression_evidence": ["go run scripts/check_api_docs.go", "api-doc-guard-selftest.log"]
     },
     {
       "id": "R8",
       "priority": "P3",
-      "title": "gofmt 通过，但导入分组与少量注释规范仍不一致",
+      "title": "Import groups and some comments remained inconsistent after gofmt",
       "locations": ["wmts/request.go:3-8", "wmts/catalog.go:26-27", "scripts/format.py"],
       "evidence": "goimports -l reports 7 files; rebuilt staticcheck reports ST1021 once",
       "status": "fixed and verified",
       "review_status": "verified; not fixed",
-      "resolution": "完整 Go 源码使用 goimports，全部模块接入固定 Staticcheck；工具隔离在 .artifacts/tools。",
+      "resolution": "Run goimports across Go sources and Staticcheck across all modules.",
       "regression_evidence": [
         "format gate",
         "staticcheck-core",

@@ -1,10 +1,34 @@
-# 业务接入指南
+# Connect a WMS or WMTS backend
 
-业务方通过目录描述可访问的资源，通过 `server.Handlers` 提供地图、瓦片和查询内容。协议引擎把客户端参数转换为经过目录校验的请求对象。
+English · [简体中文](provider-guide.zh-CN.md) · [Documentation](README.md)
 
-## 构造一个 WMTS 引擎
+Register resources in a catalog and supply callbacks in `server.Handlers`. The engine checks each request against the catalog before it calls your code.
 
-下面的完整 Go 包构造 `world` 图层、`local` 矩阵集和 `L00` 矩阵。`readTile` 由调用方注入，可连接文件、缓存或对象存储读取逻辑。
+## Try the demo endpoints
+
+Start [the combined server](../README.md#run-the-sample-service). Fetch the capabilities document first. Look for the layer named `world`.
+
+```bash
+curl --fail 'http://127.0.0.1:8080/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities' -o wms.xml
+```
+
+Request the same geographic extent as the README map. WMS 1.3.0 uses latitude first for EPSG:4326, so the first coordinate here is the southern latitude.
+
+```bash
+curl --fail 'http://127.0.0.1:8080/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=world&STYLES=&CRS=EPSG:4326&BBOX=-5,-10,5,10&WIDTH=400&HEIGHT=200&FORMAT=image/png' -o wms-map.png
+```
+
+For a 256 by 256 tile, request row 1 and column 2 from the `L00` matrix. Quote the URL so the shell passes every parameter to curl.
+
+```bash
+curl --fail 'http://127.0.0.1:8080/wmts?SERVICE=WMTS&VERSION=1.0.0&REQUEST=GetTile&LAYER=world&STYLE=default&FORMAT=image/png&TILEMATRIXSET=local&TILEMATRIX=L00&TILEROW=1&TILECOL=2' -o wmts.png
+```
+
+If an image viewer rejects the file, inspect the response headers and body. WMS can return an XML exception with a successful HTTP status. Compare the requested CRS and format with the capabilities document.
+
+## Build a WMTS engine
+
+This package publishes layer `world` with style `default`. Matrix `L00` has three columns and two rows. Replace the example URL with your public endpoint.
 
 ```go
 package integration
@@ -65,22 +89,22 @@ func NewTileEngine(
 }
 ```
 
-调用时传入实际的 `readTile` 函数，`WMTSURL` 使用部署服务的公开地址。WMS 服务采用相同接入流程，目录类型为 `wms.Catalog`，基础内容回调为 `GetMap`。同时发布两种服务时，把两份目录交给同一个 `NewSnapshot`。
+Supply a callback that returns a PNG. Test column 2 and row 1 first. Column 3 falls outside the grid.
 
-仓库中的 [demo.Config](../examples/demo/demo.go) 展示双协议、REST 模板和四个内容回调的组合。
+For WMS, pass a `wms.Catalog` as the first argument of `server.NewSnapshot` and supply `GetMap`. To publish both protocols, pass both catalogs. [demo.Config](../examples/demo/demo.go) includes REST templates and all four callbacks.
 
-## 内容回调
+## Choose a callback
 
-| 回调                 | 请求类型                   | 主要请求内容                            |
-| -------------------- | -------------------------- | --------------------------------------- |
-| `GetMap`             | `*wms.MapRequest`          | 图层、样式、CRS、范围、宽高、格式与维度 |
-| `GetWMSFeatureInfo`  | `*wms.FeatureInfoRequest`  | 地图请求、查询图层、像素位置、结果格式  |
-| `GetTile`            | `*wmts.TileRequest`        | 图层、样式、矩阵集、矩阵、行列与维度    |
-| `GetWMTSFeatureInfo` | `*wmts.FeatureInfoRequest` | 瓦片选择、像素位置与结果格式            |
+| Handler | Request | Inputs |
+| --- | --- | --- |
+| `GetMap` | `*wms.MapRequest` | Ordered layers, styles, CRS, extent, dimensions, size, format |
+| `GetWMSFeatureInfo` | `*wms.FeatureInfoRequest` | Map, query layers, pixel, output format |
+| `GetTile` | `*wmts.TileRequest` | Layer, style, matrix set, matrix, row, column, dimensions |
+| `GetWMTSFeatureInfo` | `*wmts.FeatureInfoRequest` | Tile, pixel, information format |
 
-各回调接收标准 `context.Context`，返回 `(response.Payload, error)`。按服务用途注册对应回调，Managed Capabilities 结合目录与回调配置声明可用操作。
+Preserve the requested order. Check [axis and matrix rules](compatibility.md) before querying storage. Declare values, defaults, and units for each dimension. Use `Dimension.Validate` when the backend resolves intervals or nearest values.
 
-## 字节和流内容
+## Return bytes or a stream
 
 ```go
 package integration
@@ -103,61 +127,12 @@ func PNGStream(body io.ReadCloser, size int64) response.Payload {
 }
 ```
 
-长度为实际字节数时，Plan 输出 `Content-Length`。`response.UnknownLength`（`-1`）表示动态长度流；`0` 表示空内容。`Cache` 还可以携带 `LastModified`，Payload 可以携带 `ContentEncoding`。
+Use the exact byte count when known. Use `response.UnknownLength` for a stream of unknown size. A length of zero means zero bytes. Return the negotiated media type. Keep slices immutable until the plan finishes. After handing off a stream, leave it open for the transport.
 
-媒体类型和响应头字段在引擎中校验，宿主按 Plan 输出。缓存策略、连接管理和业务数据读取可复用应用现有组件。
+Pass the context to blocking calls so the storage client can stop on cancellation. Keep internal diagnostics out of public errors. See [conditional responses](conditional-responses.md) for 204 and 304.
 
-## 所有权与关闭顺序
+## Publish changes
 
-Provider 在返回 Payload 时移交内容所有权，随后由引擎与接入层负责读取和关闭。接入层在正常完成、HEAD、发送错误等结束路径调用 `Plan.Finish`，由它完成关闭、观察事件和 Context 取消。
+Build a snapshot for the caller's authorized view. Provide public service URLs for capabilities documents. Check that every advertised layer, style, grid, and format has a working backend. Register `server.Static` for a fixed catalog. For multiple scopes, select a snapshot using the trusted scope passed to the provider.
 
-`response.Bytes` 直接引用传入切片。字节内容在响应完成前保持只读；缓冲池中的内存于完成后归还。静态嵌入资源可按只读方式共享。
-
-Plan 含同步状态，始终通过指针传递。先完成内容读取，再执行 Finish。`OnFinish` 承担结果观察或业务清理，Finish 的调用由接入层统一管理。
-
-Reader 遵循 Go 的读取约定，数据源使用 Context 感知实现配合取消；宿主配置 `WriteTimeout` 等连接期限。
-
-## 目录与授权
-
-`CatalogProvider(ctx, scope)` 返回按调用者权限选择的 Snapshot。路由或宿主提供可信的 Scope；用户身份可通过 Context 中的应用类型传递。
-
-`server.Static` 用于向调用者提供同一份目录。动态目录可通过 `atomic.Pointer[server.Snapshot]` 或已有业务缓存切换快照。更新时先构造并验证新 Snapshot，再替换当前引用。
-
-业务方将图层名、矩阵名等标识映射为已授权的数据源，以存储组件的接口执行读取。
-
-## 维度与请求状态
-
-`owscore.Dimension` 描述单位、默认值、可选值以及 `Current`、`MultipleValues`、`NearestValue` 等规则。自定义时间区间和近邻选择通过 `Validate(context.Context, string)` 实现。
-
-WMS 校验把结果写入 `MapRequest.LayerDimensions`，按图层分别保存默认值；WMTS 写入 `TileRequest.Dimensions`。WMS 查询校验还会按目录补充默认 `InfoFormat`。请求对象在单次调用中独占，校验成功后交给业务处理；校验失败时释放该次请求状态。
-
-共享维度验证闭包使用并发安全的业务数据。
-
-## 能力文档
-
-`server.Managed` 是默认模式，从目录与已注册操作生成 Capabilities。`server.Encoded` 模式配合 `EncodedCapabilities` 回调，接收业务提供的预编码 XML。
-
-Encoded 回调获得 `server.CapabilitiesRequest`，包括协议、选定版本和协议专属参数。引擎验证内容类型、字节上限、XML 根节点、命名空间与版本。业务方维护预编码文档中的目录、公开链接和 Schema 内容。
-
-配置中的公开 URL 使用可信的服务地址。目录声明 `UpdateSequence` 时，通过 `CompareUpdateSequence(requested, current)` 提供修订顺序，返回负数、零、正数或错误。
-
-## 错误、超时与观察事件
-
-业务错误通过 `owscore.Fail(kind, locator, safeMessage)` 提供面向客户端的消息。内部错误由引擎转换为受控异常文档，完整诊断由观察接口处理。
-
-`Config.Timeout` 覆盖目录、回调和正常内容读取。错误文档在父请求下获得独立的 1 秒读取窗口，同时继承父请求取消。连接写期限由宿主维护。
-
-| 事件       | 记录内容                 |
-| ---------- | ------------------------ |
-| `start`    | 请求进入引擎             |
-| `business` | 内容处理阶段完成         |
-| `handoff`  | 响应计划交付接入层       |
-| `finish`   | 服务端传输结束与资源清理 |
-
-Observer 使用并发安全、及时返回的实现。`ProtocolError` 保存协议结果，`Error` 记录处理和传输结果，`BytesRead` 表示服务端内容读取字节数。日志中使用请求标识与受控元信息。
-
-外部钩子发生 panic 时，引擎先释放仍由自己持有的内容，再把异常交给宿主。已交付响应的清理由接入层完成。
-
-## 资源式集合目录与要素分页
-
-`api.Catalog.CollectionPaging` 和 `features.Options.OffsetPagination` 是独立、默认关闭的扩展。惰性目录 Provider 只读取公开元数据，不能改变 Snapshot 的授权 ID/能力集合；已授权但不在当前页的 ID 仍可按 ID 访问。要素 offset 的实际筛选/跳过由 Reader 执行。完整接入契约及责任分工见[分页指南](pagination.md)。
+Use [adapter tests](adapter-guide.md#test-your-adapter) to verify the HTTP result. For resource APIs, see [Features and collection paging](pagination.md).
