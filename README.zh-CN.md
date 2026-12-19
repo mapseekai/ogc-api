@@ -20,7 +20,7 @@
 GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0-rc.1
 ```
 
-该标签可独立安装。当前分支的未发布修复、`providertest` 和 `features.ErrFeatureTooLarge` 见[变更记录](CHANGELOG.zh-CN.md)。源码工作区和示例需要 Go 1.25.0+。`examples/internal/nethttp`、Fiber 私有 handler 和示例 main 包是接入参考，**不是对外可 import 的稳定适配器 SDK**；宿主需在自己的模块实现 HTTP 胶水和 `Plan.Finish` 生命周期。
+该标签可独立安装。当前分支正在准备 rc.2，分页修复和新增测试工具见 [rc.2 升级指南](docs/release-v0.1.0-rc.2.zh-CN.md)。源码工作区和示例需要 Go 1.25.0+。`examples/internal/nethttp`、Fiber 私有 handler 和示例 main 包是接入参考，**不是对外可 import 的稳定适配器 SDK**；宿主需在自己的模块实现 HTTP 胶水和 `Plan.Finish` 生命周期。
 
 范围、兼容注意事项、历史 CITE 结果及候选验证状态见[候选发行说明](docs/release-v0.1.0-rc.1.zh-CN.md)。不包含 Features CRUD、WFS、WCS，也不实现存储、缓存、压缩器、重投影或业务授权系统。
 
@@ -306,6 +306,7 @@ go test -run '^$' \
 | [代码规范](docs/code-style.zh-CN.md) | 全局与 Go 规范、文件布局和同名测试约定 |
 | [开发环境](docs/dependency-baseline.zh-CN.md) | 工具版本、工作区与检查命令 |
 | [标准来源](docs/standards-decisions.zh-CN.md) | 协议语义、标准文档与固定 Schema |
+| [候选版本 v0.1.0-rc.2](docs/release-v0.1.0-rc.2.zh-CN.md) | 升级步骤、分页示例、[第三方声明](THIRD_PARTY_NOTICES.md) |
 | [技术预览 v0.1.0-rc.1](docs/release-v0.1.0-rc.1.zh-CN.md) | 核心库候选范围、限制与验证状态 |
 | [CITE 验证边界](docs/cite.zh-CN.md) | 历史官方结果、非官方本地修订与正式发布门禁 |
 | [变更记录](CHANGELOG.zh-CN.md) | 版本变更与公共接口更新 |

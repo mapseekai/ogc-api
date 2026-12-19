@@ -6,20 +6,56 @@ third-party materials. Preserve those notices when redistributing the materials.
 
 ## Bundled validation schemas and DTDs
 
-`testdata/schemas/` contains third-party validation resources, not project-authored
-MIT-licensed schemas. [docs/schemas.lock.json](docs/schemas.lock.json) records the
-original source URL, local path, and SHA-256 of each of the 62 pinned files.
-The files are retained with their original notices and references to terms.
+The Go module includes 62 unmodified files under `testdata/schemas/` for
+offline XML tests. The library does not load them at runtime. Keep this file,
+the [source URLs and SHA-256 hashes](docs/schemas.lock.json), the original
+headers and the [full notices](LICENSES/) together when redistributing them.
+The counts below refer to the files checked on December 19, 2026. All matched
+the upstream downloads byte for byte.
 
-| Paths under `testdata/schemas/` | Source and notices |
+| Files | Attribution and redistribution terms |
 | --- | --- |
-| `schemas.opengis.net/wms/`, `schemas.opengis.net/wmts/`, `schemas.opengis.net/ows/`, `schemas.opengis.net/gml/3.1.1/base/` | Open Geospatial Consortium (OGC) schemas/DTDs. Retain the notices in each file and consult the terms referenced there, including `http://www.opengeospatial.org/legal/`. Historical DTDs do not all contain an inline license notice; their absence is not an MIT grant. |
-| `schemas.opengis.net/gml/3.1.1/smil/` | W3C SMIL schemas distributed from the OGC schema server. Their notices identify “1998-2001 W3C (MIT, INRIA, Keio)” and refer to `http://www.w3.org/Consortium/Legal/`. The hosting domain does not change the identified rights holder. |
-| `www.w3.org/1999/xlink.xsd`, `www.w3.org/2001/xml.xsd` | W3C XML/XLink schemas. Preserve the original files and consult the source documents and applicable W3C terms; the project MIT license does not relicense them. |
+| 53 OGC XSDs under `schemas.opengis.net/` (GML base, OWS, WMS and WMTS) | Copyright Open Geospatial Consortium, with dates in each file. Retain the source URLs, notices and status information. The [OGC Document Notice](LICENSES/OGC.txt) permits copying and distribution with attribution. This distribution makes no changes to the schemas. |
+| 5 WMS DTDs under `schemas.opengis.net/wms/` | The original DTD files have no inline copyright. The [WMS copyright lists and notices](LICENSES/WMS.txt) accompany these copies. See the software terms below. |
+| 2 SMIL XSDs under `schemas.opengis.net/gml/3.1.1/smil/` | Copyright 1998-2001 W3C (MIT, INRIA, Keio). All Rights Reserved. The files retain their original authorship, public URIs and upstream GML adaptation notes from 2002. Preserve those notes and the [W3C notices](LICENSES/W3C.txt). |
+| 2 XSDs from `www.w3.org/` | The short notices below supply attribution for the two files without inline copyright. Include the [W3C notices](LICENSES/W3C.txt). |
 
-The checksum lock is evidence of source identity and byte preservation, not a
-substitute for the applicable licenses. No OGC or W3C endorsement or certification
-is implied by including these validation resources.
+### WMS DTDs
+
+The [OGC Document Notice](https://www.ogc.org/about/policies/document-notice/)
+directs DTDs to the [software terms](https://www.ogc.org/about/policies/software-licenses/).
+The five files carry no individual license identifier. We include the
+[historical OGC Software License 1.0](LICENSES/OGC.txt) and the copyright
+lists and complete notices from the corresponding [WMS specifications](https://www.ogc.org/standards/wms/).
+Those specifications allow unmodified redistribution with those lists and
+notices. The license index alone does not establish an Apache 2.0 grant for
+these files.
+
+- WMS 1.0.0 capabilities, [00-028](https://docs.ogc.org/is/00-028/00-028.pdf). Copyright © 2000 Open Geospatial Consortium, Inc. All Rights Reserved.
+- WMS 1.1.0 capabilities and exceptions, [01-047r2](https://docs.ogc.org/is/01-047r2/01-047r2.pdf). Copyright © 2001 Open Geospatial Consortium, Inc. All Rights Reserved.
+- WMS 1.1.1 capabilities and exceptions, [01-068r3](https://docs.ogc.org/is/01-068r3/01-068r3.pdf). Copyright © 2002 Open Geospatial Consortium, Inc. All Rights Reserved.
+
+These are deprecated implementation specifications. See the [OGC copyright notice and disclaimers](https://www.ogc.org/about/copyright-notice-and-disclaimers/).
+Keep the contributor lists in `LICENSES/WMS.txt` with these short notices.
+Check the relevant rights separately before distributing modified versions.
+
+### W3C schemas
+
+- [XLink schema](https://www.w3.org/1999/xlink.xsd). Copyright © 2008 World Wide Web Consortium (MIT, ERCIM, Keio, Beihang).
+- [XML namespace schema](https://www.w3.org/2001/xml.xsd). Copyright © 2009 World Wide Web Consortium (MIT, ERCIM, Keio, Beihang).
+
+The years follow the upstream Last-Modified dates. These works are distributed
+under the [W3C Software and Document License](https://www.w3.org/Consortium/Legal/copyright-software)
+in the hope that they will be useful, but WITHOUT ANY WARRANTY, without even
+the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See also the [W3C Document License](https://www.w3.org/copyright/document-license-2015/)
+and the [historical software terms](https://www.w3.org/copyright/software-license-2002/).
+
+Copyright © 2015 W3C® (MIT, ERCIM, Keio, Beihang). This software or document
+includes material copied from or derived from the [SMIL 2.0 schema](https://www.w3.org/2001/SMIL20/smil20.xsd)
+and [SMIL 2.0 language schema](https://www.w3.org/2001/SMIL20/smil20-language.xsd).
+The GML adaptations predate this project. No OGC or W3C endorsement or
+certification is implied.
 
 ## Test fixtures and reference projects
 

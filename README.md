@@ -69,7 +69,7 @@ The core uses the Go standard library and requires Go 1.24 or later. In an exist
 GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0-rc.1
 ```
 
-Import a package such as `github.com/mapseekai/ogc-api/api`. The module root has no Go package. The preview predates the [unreleased fixes and test helpers](CHANGELOG.md#unreleased).
+Import a package such as `github.com/mapseekai/ogc-api/api`. The module root has no Go package. The [rc.2 upgrade guide](docs/release-v0.1.0-rc.2.md) covers the paging fixes and test helpers in this checkout. The rc.2 tag is pending.
 
 This program reads a landing page without opening a socket. Save it as `main.go` and run `go run main.go`. It prints `200 Roads`.
 

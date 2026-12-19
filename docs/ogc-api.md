@@ -113,6 +113,10 @@ curl --fail \
 
 The read subset follows draft 19-087, version 1.0.0rc4. Declare axes and fields first. The Reader handles `bbox`, `bbox-crs`, `datetime`, `subset`, `subset-crs`, `properties`, and `crs`. Use `f` for format selection. Combine a range and a slice with `subset=x(1:10),time("2026-10-14T00:00:00Z")`. The backend decodes and resamples data. Supply `DomainSet` and `RangeType` together as nonempty CIS JSON objects.
 
+## Page through processes
+
+Request `/processes?limit=1&f=json` and follow the supplied `next` link until it disappears. Both `self` and `next` preserve the format override. The default page size is 10 and the maximum is 1000. Use the same authorization scope on each request. See the [page replay example](release-v0.1.0-rc.2.md#replay-a-page).
+
 ## Execute a process
 
 Register a validator for each process. The engine checks structure, duplicate keys, names, required inputs, output selection, and transmission modes. Your validator checks schema instances, cardinality, and formats.

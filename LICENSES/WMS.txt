@@ -1,0 +1,100 @@
+WMS 1.0.0 (OGC 00-028)
+https://docs.ogc.org/is/00-028/00-028.pdf
+
+Copyright 1999, 2000 BBN Technologies
+Copyright 1999, 2000 Cadcorp Ltd.
+Copyright 1999, 2000 CubeWerx Inc.
+Copyright 1999, 2000 IONIC Software s.a.
+Copyright 1999, 2000 Laser-Scan Limited
+Copyright 1999, 2000 SICAD Geomatics GmbH & Co. oHG
+Copyright 1999, 2000 Social Change Online Pty Ltd
+Copyright 1999, 2000 US Army Engineer Research and Development Center
+
+
+The companies listed above have granted the Open Geospatial Consortium, Inc. (OGC) a nonexclusive, royalty-free, paid up,
+worldwide license to copy and distribute this document and to modify this document and distribute copies of the modified version.
+
+This document does not represent a commitment to implement any portion of this specification in any company’s products.
+
+OGC’s Legal, IPR and Copyright Statements are found at http://www.opengeospatial.org/about/?page=ipr&view=ipr
+
+NOTICE
+
+Permission to use, copy, and distribute this document in any medium for any purpose and without fee or royalty is hereby granted,
+provided that you include the above list of copyright holders and the entire text of this NOTICE.
+
+We request that authorship attribution be provided in any software, documents, or other items or products that you create pursuant to
+the implementation of the contents of this document, or any portion thereof.
+
+No right to create modifications or derivatives of OGC documents is granted pursuant to this license. However, if additional
+requirements (as documented in the Copyright FAQ at http://www.opengeospatial.org/about/?page=ipr&view=ipr_faq) are satisfied,
+the right to create modifications or derivatives is sometimes granted by the OGC to individuals complying with those requirements.
+
+THIS DOCUMENT IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS OR
+WARRANTIES, EXPRESS OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, NON-INFRINGEMENT, OR TITLE; THAT THE CONTENTS OF THE
+DOCUMENT ARE SUITABLE FOR ANY PURPOSE; NOR THAT THE IMPLEMENTATION OF SUCH CONTENTS WILL
+NOT INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR CONSEQUENTIAL
+DAMAGES ARISING OUT OF ANY USE OF THE DOCUMENT OR THE PERFORMANCE OR IMPLEMENTATION OF THE
+CONTENTS THEREOF.
+
+The name and trademarks of copyright holders may NOT be used in advertising or publicity pertaining to this document or its contents
+without specific, written prior permission. Title to copyright in this document will at all times remain with copyright holders.
+
+RESTRICTED RIGHTS LEGEND. Use, duplication, or disclosure by government is subject to restrictions as set forth in subdivision
+(c)(1)(ii) of the Right in Technical Data and Computer Software Clause at DFARS 252.227.7013
+
+OpenGIS®, OGC™, OpenGeospatial™, OpenLS™, and Open GIS Consortium, Inc.™ are trademarks or registered trademarks of
+Open Geospatial Consortium, Inc. in the United States and in other countries.
+
+WMS 1.1.0 (OGC 01-047r2) and 1.1.1 (OGC 01-068r3)
+https://docs.ogc.org/is/01-047r2/01-047r2.pdf
+https://docs.ogc.org/is/01-068r3/01-068r3.pdf
+
+Copyright 1999, 2000, 2001 BBN Technologies
+Copyright 1999, 2000, 2001 Cadcorp Ltd.
+Copyright 1999, 2000, 2001 CubeWerx Inc.
+Copyright 1999, 2000, 2001 IONIC Software s.a.
+Copyright 1999, 2000, 2001 Laser-Scan Limited
+Copyright 1999, 2000, 2001 SICAD Geomatics GmbH & Co. oHG
+Copyright 1999, 2000, 2001 Social Change Online Pty Ltd
+Copyright 1999, 2000, 2001 US Army Engineer Research and Development Center
+
+The companies listed above have granted the Open GIS Consortium, Inc. (OGC) a nonexclusive, royalty-free, paid up, worldwide
+license to copy and distribute this document and to modify this document and distribute copies of the modified version.
+
+This document does not represent a commitment to implement any portion of this specification in any company’s products.
+
+OGC’s Legal, IPR and Copyright Statements are found at http://www.opengis.org/legal/ipr.htm
+
+                                                              NOTICE
+
+Permission to use, copy, and distribute this document in any medium for any purpose and without fee or royalty is hereby granted,
+provided that you include the above list of copyright holders and the entire text of this NOTICE.
+
+We request that authorship attribution be provided in any software, documents, or other items or products that you create pursuant to
+the implementation of the contents of this document, or any portion thereof.
+
+No right to create modifications or derivatives of OGC documents is granted pursuant to this license. However, if additional
+requirements (as documented in the Copyright FAQ at http://www.opengis.org/legal/ipr_faq.htm) are satisfied, the right to create
+modifications or derivatives is sometimes granted by the OGC to individuals complying with those requirements.
+
+THIS DOCUMENT IS PROVIDED "AS IS," AND COPYRIGHT HOLDERS MAKE NO REPRESENTATIONS OR
+WARRANTIES, EXPRESS OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, NON-INFRINGEMENT, OR TITLE; THAT THE CONTENTS OF THE
+DOCUMENT ARE SUITABLE FOR ANY PURPOSE; NOR THAT THE IMPLEMENTATION OF SUCH CONTENTS WILL
+NOT INFRINGE ANY THIRD PARTY PATENTS, COPYRIGHTS, TRADEMARKS OR OTHER RIGHTS.
+
+COPYRIGHT HOLDERS WILL NOT BE LIABLE FOR ANY DIRECT, INDIRECT, SPECIAL OR CONSEQUENTIAL
+DAMAGES ARISING OUT OF ANY USE OF THE DOCUMENT OR THE PERFORMANCE OR IMPLEMENTATION OF THE
+CONTENTS THEREOF.
+
+The name and trademarks of copyright holders may NOT be used in advertising or publicity pertaining to this document or its contents
+without specific, written prior permission. Title to copyright in this document will at all times remain with copyright holders.
+
+RESTRICTED RIGHTS LEGEND. Use, duplication, or disclosure by government is subject to restrictions as set forth in subdivision
+(c)(1)(ii) of the Right in Technical Data and Computer Software Clause at DFARS 252.227.7013
+
+OpenGIS® is a trademark or registered trademark of Open GIS Consortium, Inc. in the United States and in other countries.

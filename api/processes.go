@@ -41,18 +41,29 @@ func (e *Engine) processList(input Input, snapshot *Snapshot, values common.Quer
 		}
 	}
 	end := min(start+limit, uint64(len(snapshot.processIDs)))
+	// Keep the explicit format override when a client follows a link with
+	// the same Accept header. Encode the shared fields only once per page.
+	suffix := "&limit=" + strconv.FormatUint(limit, 10)
+	parameters := 2 // cursor and limit
+	if format := values["f"]; format != "" {
+		suffix = "&f=" + url.QueryEscape(format) + suffix
+		parameters++
+	}
+	links := make([]common.Link, 0, 2)
+	for _, page := range []struct {
+		rel      string
+		position uint64
+	}{{"self", start}, {"next", end}} {
+		if page.rel == "next" && end == uint64(len(snapshot.processIDs)) {
+			break
+		}
+		query := "cursor=" + strconv.FormatUint(page.position, 10) + suffix
+		if len(query) > e.config.Limits.MaxQueryBytes || parameters > e.config.Limits.MaxParameters {
+			return nil, operation, errors.New("process page link exceeds query limits")
+		}
+		links = append(links, snapshot.link("/processes?"+query, page.rel, common.JSON))
+	}
 	summaries := snapshot.processSummaries(snapshot.processIDs[start:end])
-	// Both fields are decimal integers. Keep the canonical query order without
-	// building and sorting a separate url.Values map for each link.
-	pageLink := func(position uint64, rel string) common.Link {
-		path := "/processes?cursor=" + strconv.FormatUint(position, 10) + "&limit=" + strconv.FormatUint(limit, 10)
-		return snapshot.link(path, rel, common.JSON)
-	}
-	links := make([]common.Link, 1, 2)
-	links[0] = pageLink(start, "self")
-	if end < uint64(len(snapshot.processIDs)) {
-		links = append(links, pageLink(end, "next"))
-	}
 	// Percent-encoded aliases identify the same page and share a validator.
 	input.EscapedPath = snapshot.basePath + "/processes"
 	plan, err := e.scopedMetadata(input, values, processDirectory{Processes: summaries, Links: links})

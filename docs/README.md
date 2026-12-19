@@ -34,6 +34,7 @@ English · [简体中文](README.zh-CN.md)
 
 ## Release and conformance records
 
+- [v0.1.0-rc.2 upgrade guide (in preparation)](release-v0.1.0-rc.2.md)
 - [v0.1.0-rc.1 technical preview](release-v0.1.0-rc.1.md)
 - [Release assessment, October 15, 2026](release-readiness-2026-10-15.md)
 - [OGC suite results, October 15, 2026](cite-results-2026-10-15.md)
