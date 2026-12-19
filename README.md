@@ -12,13 +12,13 @@
 
 本候选只发布核心 Go 库 `github.com/mapseekai/ogc-api`，用于评估已记录的有限协议 profile；**不是正式 v0.1.0，也不是完整 OGC 符合性或 CITE 认证声明**。正式发布仍受[原发布门禁](docs/release-readiness-2026-10-15.md#正式发布前仍需完成)约束，历史官方失败与跳过未被本预览抹除。
 
-核心消费者需要 Go 1.24.0+。标签发布且安装验证完成后，可在已有 Go module 中固定候选版本：
+核心消费者需要 Go 1.24.0+。在已有 Go module 中可固定候选版本。
 
 ```bash
 GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0-rc.1
 ```
 
-此命令是候选安装目标，不代表标签已经存在或远端安装已通过。源码工作区和示例需要 Go 1.25.0+。`examples/internal/nethttp`、Fiber 私有 handler 和示例 main 包是接入参考，**不是对外可 import 的稳定适配器 SDK**；宿主需在自己的模块实现 HTTP 胶水和 `Plan.Finish` 生命周期。
+该标签可独立安装。当前分支的未发布修复、`providertest` 和 `features.ErrFeatureTooLarge` 见[变更记录](CHANGELOG.md)。源码工作区和示例需要 Go 1.25.0+。`examples/internal/nethttp`、Fiber 私有 handler 和示例 main 包是接入参考，**不是对外可 import 的稳定适配器 SDK**；宿主需在自己的模块实现 HTTP 胶水和 `Plan.Finish` 生命周期。
 
 范围、兼容注意事项、历史 CITE 结果及候选验证状态见[候选发行说明](docs/release-v0.1.0-rc.1.md)。不包含 Features CRUD、WFS、WCS，也不实现存储、缓存、压缩器、重投影或业务授权系统。
 
@@ -237,13 +237,16 @@ response.Payload → response.Plan → 宿主发送 → Plan.Finish
 | 包或目录 | 职责 |
 | --- | --- |
 | `api`、`server` | 资源式 API 与传统协议的执行编排 |
-| `common`、`owscore`、`kvp` | 公共模型、协议元信息、错误类型和参数解析 |
+| `common`、`cql2`、`owscore`、`kvp` | 公共模型、过滤表达式、协议元信息、错误类型和参数解析 |
 | `features`、`tiles`、`maps`、`coverages`、`processes` | 能力接口、请求语义与结果组织 |
 | `wms`、`wmts` | 版本化请求、服务目录和能力文档 |
 | `response`、`exception` | 响应所有权、流读取、完成回调和异常编码 |
 | `internal` | 共享准入、JSON/XML 编码及内部协议桥接辅助逻辑 |
-| `examples`、`adaptertest` | 宿主接入、演示后端与共享 TCP 契约测试 |
+| `adaptertest`、`providertest` | 宿主 TCP 契约和 Features Reader 契约测试 |
+| `examples` | 宿主接入与演示后端 |
 | `docs`、`scripts`、`testdata` | 接入文档、开发检查和固定测试夹具 |
+
+参见[公共包与兼容策略](docs/public-api.md)。可运行示例覆盖[构造引擎并读取要素](api/config_test.go)、[结束响应](response/plan_test.go)和[校验 Reader](providertest/features_test.go)。
 
 ### 目录与资源可见性
 
@@ -273,15 +276,16 @@ export PATH="$PWD/.artifacts/tools-venv/bin:$PATH"
 make tools
 make test
 ./scripts/check.sh --consumers
+make apidiff
 ```
 
 `make test` 遍历源码工作区中的三个模块。完整检查覆盖 GoDoc、goimports、Staticcheck、`go vet`、普通测试、race、fuzz、纯 Go 构建、XML Schema/DTD、微基准与独立消费者，日志和汇总写入 `.artifacts/check/`。
 
-net/http、Fiber 和 Gin 共用真实 TCP 契约测试。并发测试覆盖 2,000 个调用方的响应持有与名额回收，以及目录替换和路由排空。微基准分别测量元数据访问、瓦片读取与要素编码的耗时和内存分配。
+net/http、Fiber 和 Gin 共用真实 TCP 契约测试。并发测试覆盖 2,000 个调用方的响应持有与名额回收，以及目录替换和路由排空。微基准分别测量元数据访问、过程目录分页、瓦片读取与要素编码的耗时和内存分配。
 
 ```bash
 go test -run '^$' \
-  -bench 'Benchmark(MetadataParallel|TileParallel|CollectionStream)$' \
+  -bench 'Benchmark(MetadataParallel|ProcessPage|TileParallel|CollectionStream)$' \
   -benchmem ./api ./features
 ```
 

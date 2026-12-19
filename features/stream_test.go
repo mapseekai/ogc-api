@@ -33,8 +33,8 @@ func TestFeatureBudgetMatchesWireEncoding(t *testing.T) {
 				if err != nil || !bytes.Equal(got, want) {
 					t.Fatalf("id=%v linked=%t: exact budget failed: %v\ngot %s\nwant %s", id, linked, err, got, want)
 				}
-				if _, err := features.EncodeFeature(feature, len(want)-1); err == nil {
-					t.Fatal("undersized feature budget accepted")
+				if _, err := features.EncodeFeature(feature, len(want)-1); !errors.Is(err, features.ErrFeatureTooLarge) {
+					t.Fatalf("undersized feature budget: %v", err)
 				}
 			}
 
@@ -42,11 +42,32 @@ func TestFeatureBudgetMatchesWireEncoding(t *testing.T) {
 	}
 }
 
+func TestFeatureTooLarge(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		feature  features.Feature
+		maxBytes int
+	}{
+		{"zero budget", features.Feature{}, 0},
+		{"geometry", features.Feature{Geometry: json.RawMessage(`{"type":"Point","coordinates":[1,2]}`)}, 16},
+		{"properties", features.Feature{Properties: json.RawMessage(`{"name":"example"}`)}, 16},
+		{"links", features.Feature{Links: make([]common.Link, 10)}, 128},
+		{"escaped id", features.Feature{ID: strings.Repeat("<", 20)}, 128},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := features.EncodeFeature(tt.feature, tt.maxBytes)
+			if data != nil || !errors.Is(err, features.ErrFeatureTooLarge) {
+				t.Fatalf("got %q, %v", data, err)
+			}
+		})
+	}
+}
+
 func TestFeatureRejectsInvalidIDRepresentations(t *testing.T) {
 	for _, id := range []any{true, []string{"id"}, map[string]string{"id": "x"}, math.NaN(), math.Inf(1), "\xff"} {
 		t.Run(fmt.Sprintf("%T_%v", id, id), func(t *testing.T) {
-			if _, err := features.EncodeFeature(features.Feature{ID: id}, 4096); err == nil {
-				t.Fatalf("accepted invalid ID %T: %v", id, id)
+			if _, err := features.EncodeFeature(features.Feature{ID: id}, 4096); err == nil || errors.Is(err, features.ErrFeatureTooLarge) {
+				t.Fatalf("invalid ID %T: %v", id, err)
 			}
 
 		})
@@ -140,7 +161,7 @@ func TestCollectionStreamErrors(t *testing.T) {
 		{"late backend error", &cursor{count: 1, failure: cause}, 10, 1024, cause},
 		{"provider limit violation", &cursor{count: 2}, 1, 1024, nil},
 		{"invalid properties", &cursor{count: 1, malformed: true}, 1, 1024, nil},
-		{"oversized feature", &cursor{count: 1}, 1, 10, nil},
+		{"oversized feature", &cursor{count: 1}, 1, 10, features.ErrFeatureTooLarge},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

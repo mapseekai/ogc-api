@@ -61,6 +61,7 @@ type Catalog struct {
 type Snapshot struct {
 	metadataCacheControl   string
 	processes              map[string]processes.Service
+	processIDs             []string // Sorted once at publication for paging and discovery.
 	jobs                   *processes.Jobs
 	baseURL                string
 	basePath               string
@@ -554,8 +555,8 @@ func checkCollection(info common.Collection) error {
 	return nil
 }
 
-func copyMetadata[T any](input T, maxBytes int) (T, error) {
-	var out T
+func copyMetadata(input common.Collection, maxBytes int) (common.Collection, error) {
+	var out common.Collection
 	data, err := jsonutil.Marshal(input, maxBytes)
 	if err != nil {
 		return out, err

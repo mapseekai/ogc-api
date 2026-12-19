@@ -6,7 +6,7 @@ import (
 	"github.com/mapseekai/ogc-api/common"
 )
 
-func (s *Snapshot) addCapabilityPaths(paths map[string]any) {
+func (s *Snapshot) addCapabilityPaths(paths openPaths) {
 	mapIDs, coverageIDs, schemaIDs := []string{}, []string{}, []string{}
 	domainIDs := []string{}
 	mapFormats, coverageFormats := []string{}, []string{}
@@ -42,13 +42,11 @@ func (s *Snapshot) addCapabilityPaths(paths map[string]any) {
 			queryParameter("transparent", "Transparent map background", map[string]any{"type": "boolean"}),
 			queryParameter("bgcolor", "Background color as 0xRRGGBB", map[string]any{"type": "string", "pattern": "^0x[0-9A-Fa-f]{6}$"})}
 		operation := openOperation("map", "Render a collection map (bbox/scaling profile)", mapFormats, parameters, "binary")
-		operation["responses"].(map[string]any)["304"] = map[string]any{"description": "Authorized conditional request: representation not modified; no response body"}
 		operation["x-ogc-profile"] = "OGC API Maps 1.0 bbox/scaling retrieval profile"
 		paths["/collections/{collectionId}/map"] = map[string]any{"get": operation}
 		if s.portrayal != nil {
 			parameters = append([]any{queryParameter("collections", "Ordered collection identifiers or local collection URLs; omitted selects all collection maps", map[string]any{"type": "array", "items": text})}, parameters[1:]...)
 			dataset := openOperation("datasetMap", "Render selected dataset collections", s.portrayal.Formats, parameters, "binary")
-			dataset["responses"].(map[string]any)["304"] = map[string]any{"description": "Authorized conditional request: representation not modified; no response body"}
 			paths["/map"] = map[string]any{"get": dataset}
 		}
 	}
@@ -78,25 +76,23 @@ func (s *Snapshot) addCapabilityPaths(paths map[string]any) {
 	}
 }
 
-func (s *Snapshot) addProcessPaths(paths map[string]any) {
-	ids := make([]string, 0, len(s.processes))
-	for id := range s.processes {
-		ids = append(ids, id)
+func (s *Snapshot) addProcessPaths(paths openPaths) {
+	processID := pathParameter("processId", s.processIDs)
+	listParams := []any{
+		queryParameter("limit", "Maximum number of process summaries", map[string]any{"type": "integer", "minimum": 1, "maximum": 1000, "default": defaultProcessLimit}),
+		queryParameter("cursor", "Publication-relative process pagination cursor", map[string]any{"type": "string"}),
 	}
-	slices.Sort(ids)
-	paths["/processes"] = map[string]any{"get": openOperation("processes", "Published process descriptions", []string{common.JSON}, []any{queryParameter("limit", "Maximum number of process summaries", map[string]any{"type": "integer", "minimum": 1, "maximum": 1000, "default": 10}), queryParameter("cursor", "Publication-relative process pagination cursor", map[string]any{"type": "string"})}, "")}
-	paths["/processes/{processId}"] = map[string]any{"get": openOperation("process", "Process inputs, outputs and execution capabilities", []string{common.JSON}, []any{pathParameter("processId", ids)}, "")}
-	execution := resultOperation("execute", "Validate and execute or submit a process", []any{pathParameter("processId", ids)})
-	execution["parameters"] = []any{pathParameter("processId", ids), map[string]any{"name": "Prefer", "in": "header", "schema": map[string]any{"type": "string"}, "description": "respond-async requests external asynchronous submission when available"}}
-	execution["requestBody"] = map[string]any{"required": true, "content": map[string]any{common.JSON: map[string]any{"schema": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
-		"inputs": map[string]any{"type": "object", "additionalProperties": true},
-		"outputs": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
-			"transmissionMode": map[string]any{"type": "string", "enum": []string{"value", "reference"}}, "format": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
-				"mediaType": map[string]any{"type": "string"}, "encoding": map[string]any{"type": "string"},
-				"schema": map[string]any{"oneOf": []any{map[string]any{"type": "string", "format": "uri"}, map[string]any{"type": "object"}}},
-			}}}}},
-		"response": map[string]any{"type": "string", "enum": []string{"raw", "document"}, "default": "raw"},
-	}}}}}
+	paths["/processes"] = map[string]any{"get": openOperation("processes", "Published process descriptions", []string{common.JSON}, listParams, "")}
+	paths["/processes/{processId}"] = map[string]any{"get": openOperation("process", "Process inputs, outputs and execution capabilities", []string{common.JSON}, []any{processID}, "")}
+	prefer := map[string]any{
+		"name": "Prefer", "in": "header", "schema": map[string]any{"type": "string"},
+		"description": "respond-async requests external asynchronous submission when available",
+	}
+	execution := resultOperation("execute", "Validate and execute or submit a process", []any{processID, prefer})
+	execution["requestBody"] = map[string]any{
+		"required": true,
+		"content":  map[string]any{common.JSON: map[string]any{"schema": executionSchema()}},
+	}
 	responses := execution["responses"].(map[string]any)
 	asynchronous := false
 	for _, service := range s.processes {
@@ -127,6 +123,29 @@ func (s *Snapshot) addProcessPaths(paths map[string]any) {
 		listing["parameters"] = []any{queryParameter("limit", "Maximum returned jobs", map[string]any{"type": "integer", "minimum": 1, "maximum": 1000, "default": 10}), queryParameter("cursor", "Opaque next-page token", map[string]any{"type": "string"})}
 		paths["/jobs"] = map[string]any{"get": listing}
 	}
+}
+
+func executionSchema() map[string]any {
+	object := func(properties map[string]any) map[string]any {
+		return map[string]any{"type": "object", "additionalProperties": false, "properties": properties}
+	}
+	format := object(map[string]any{
+		"mediaType": map[string]any{"type": "string"},
+		"encoding":  map[string]any{"type": "string"},
+		"schema": map[string]any{"oneOf": []any{
+			map[string]any{"type": "string", "format": "uri"},
+			map[string]any{"type": "object"},
+		}},
+	})
+	output := object(map[string]any{
+		"transmissionMode": map[string]any{"type": "string", "enum": []string{"value", "reference"}},
+		"format":           format,
+	})
+	return object(map[string]any{
+		"inputs":   map[string]any{"type": "object", "additionalProperties": true},
+		"outputs":  map[string]any{"type": "object", "additionalProperties": output},
+		"response": map[string]any{"type": "string", "enum": []string{"raw", "document"}, "default": "raw"},
+	})
 }
 
 // Raw JSON can be a scalar, array or object. The wildcard covers provider-defined

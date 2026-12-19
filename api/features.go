@@ -12,13 +12,12 @@ import (
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/features"
-	"github.com/mapseekai/ogc-api/internal/jsonutil"
 	"github.com/mapseekai/ogc-api/response"
 )
 
 func (e *Engine) featureResponse(ctx context.Context, input Input, snapshot *Snapshot, collection collectionBinding, parts []string, values common.Query) (plan *response.Plan, operation string, resultErr error) {
 	operation = "features.items"
-	if collection.features == nil || len(parts) < 3 || len(parts) > 4 {
+	if collection.features == nil {
 		return nil, operation, common.ErrNotFound
 	}
 	if _, err := common.Negotiate(input.Accept, values["f"], []string{common.GeoJSON}); err != nil {
@@ -41,7 +40,7 @@ func (e *Engine) featureResponse(ctx context.Context, input Input, snapshot *Sna
 			return nil, operation, errors.New("feature reader did not acknowledge the actual requested output CRS")
 		}
 		if len(feature.Links) > e.config.Limits.MaxFeatureBytes/len(`{"href":"","rel":""}`) {
-			return nil, operation, jsonutil.ErrTooLarge
+			return nil, operation, features.ErrFeatureTooLarge
 		}
 		feature.Links = append(feature.Links, common.Link{Href: featureSelfURL(snapshot, parts, values), Rel: "self", Type: common.GeoJSON}, snapshot.link(canonicalPath(parts[:2]), "collection", common.JSON))
 		data, err := features.EncodeFeature(feature, e.config.Limits.MaxFeatureBytes)

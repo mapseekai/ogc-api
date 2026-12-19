@@ -13,7 +13,7 @@
 
 核心模块使用 Go 标准库。Fiber/Gin 的依赖分别由示例模块管理，标准 HTTP 示例复用标准库接入实现。
 
-示例声明核心候选依赖 `v0.1.0-rc.1`；`go.work` 以仅工作区有效的版本定向 replace 将该候选映射到当前根目录，避免标签发布前拉取尚不存在的版本；各模块 go.mod 不含本地 replace，也不伪造 `v0.0.0` 发行版。根目录 `go run ./examples/fiber3` / `go run ./examples/gin` 使用工作区。标签发布后，示例子目录可用 `GOWORK=off go run -mod=mod .` 从公网解析核心候选并生成其 go.sum 记录；示例模块本身不是对外承诺的可导入适配器。
+示例声明核心依赖 `v0.1.0-rc.1`，两个示例模块的 `go.sum` 均保留该版本源码和 `go.mod` 的校验和。根目录执行 `go run ./examples/fiber3` 或 `go run ./examples/gin` 时，`go.work` 将该版本映射到本地源码。进入示例目录执行 `GOWORK=off go build -mod=readonly .` 和 `GOWORK=off go test -mod=readonly ./...` 可验证已发布版本。整理依赖时不要临时替换为本地模块，以免丢失这些校验和。
 
 CI 配置 Ubuntu 上的 Go 1.25.x / 1.26.x / 1.27.x 完整检查矩阵，各版本独立完成；根模块另以 Go 1.24.0、`GOWORK=off` 和 `CGO_ENABLED=0` 验证最低版本。定义见 [check.yml](../.github/workflows/check.yml)。
 
@@ -26,6 +26,7 @@ CI 配置 Ubuntu 上的 Go 1.25.x / 1.26.x / 1.27.x 完整检查矩阵，各版�
 | Gin | `github.com/gin-gonic/gin v1.12.0` | Gin 示例 |
 | goimports | `golang.org/x/tools v0.51.0` | Go 源码格式与导入分组 |
 | Staticcheck | `honnef.co/go/tools v0.8.2` | Go 静态分析 |
+| apidiff | `golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9` | 比较 Go 导出声明 |
 | Ruff | 0.9.10 | Python 脚本格式 |
 | Python 3 | `scripts/` | 检查编排、XML 与兼容表校验 |
 | xmllint | 系统工具 | 本地 DTD/XSD 校验 |
@@ -44,7 +45,7 @@ export PATH="$PWD/.artifacts/tools-venv/bin:$PATH"
 make tools
 ```
 
-`make tools` 使用 Go 1.27.2 构建 goimports 和 Staticcheck，安装到 `.artifacts/tools`。工具构建通过 `GOWORK=off` 隔离工作区，并通过 `GOTOOLCHAIN` 选择构建工具链；两项工具的模块最低要求均为 Go 1.26.0，开发工作区仍保持 Go 1.25.0。
+`make tools` 使用 Go 1.27.2 构建 goimports、Staticcheck 和 apidiff，安装到 `.artifacts/tools`。工具构建通过 `GOWORK=off` 隔离工作区，并通过 `GOTOOLCHAIN` 选择构建工具链。开发工作区最低 Go 1.25.0。
 
 [Staticcheck 2026.2.2（v0.8.2）](https://github.com/dominikh/go-tools/releases/tag/2026.2.2) 支持 Go 1.27.2 的新版导出数据。goimports 使用与该版本 Staticcheck 一致的 x/tools v0.51.0 正式标签。工具源码版本决定其解析能力，构建工具链版本与被分析代码的语言版本分别管理。
 
@@ -66,9 +67,10 @@ Markdown、JSON 和 YAML 的文本样式由 `.editorconfig` 约定：UTF-8、LF 
 | `make test`                      | 遍历工作区全部模块运行测试                  |
 | `make check`                     | 全部模块的代码、格式、fuzz、XML 与基准检查  |
 | `./scripts/check.sh --consumers` | 完整检查并运行独立消费者测试                |
-| `make consumers`                 | 用临时模块代理验证外部项目引用              |
+| `make consumers`                 | 独立检查模块清单、构建和测试示例，再验证外部调用 |
+| `make apidiff` | 比较[公开包](public-api.md)与已发布基线的 Go API，CI 在 Go 1.27.x 执行 |
 | `make schema`                    | 校验版本化 XML 夹具                         |
-| `make tidy`                      | 在临时 modfile 中整理各模块依赖，再写回清单 |
+| `make tidy`                      | 关闭工作区，按声明的真实依赖逐个执行 go mod tidy |
 
 示例监听地址通过 `OGC_ADDR` 设置，默认 `127.0.0.1:8080`。格式检查可通过 `GOIMPORTS` 指定工具绝对路径，静态检查可通过 `STATICCHECK` 指定工具绝对路径。
 

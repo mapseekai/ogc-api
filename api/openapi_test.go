@@ -13,6 +13,80 @@ import (
 	"github.com/mapseekai/ogc-api/processes"
 )
 
+func TestOpenAPIConditionalReads(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Processes = []processes.Service{echoProcess()}
+	jobs := &jobService{}
+	c.Jobs = &processes.Jobs{Reader: jobs, Lister: jobs, Dismisser: jobs}
+	e := engine(t, c, 1)
+	_, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/api"})
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Parameters []struct {
+				Name, In string
+				Required bool
+				Schema   struct{ Type string }
+			}
+			Responses map[string]struct {
+				Headers map[string]struct{ Schema struct{ Type string } }
+				Content json.RawMessage
+			}
+		}
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, template string }{
+		{"/", "/"},
+		{"/api", "/api"},
+		{"/conformance", "/conformance"},
+		{"/collections", "/collections"},
+		{"/processes/echo", "/processes/{processId}"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			input := api.Input{Method: "GET", EscapedPath: "/ogc" + tc.path}
+			status, body, headers := read(t, e, input)
+			if status != 200 || len(body) == 0 || headers["ETag"] == "" {
+				t.Fatalf("expected tagged representation, got %d %v", status, headers)
+			}
+			input.IfNoneMatch = headers["ETag"]
+			status, body, headers = read(t, e, input)
+			if status != 304 || len(body) != 0 || headers["ETag"] != input.IfNoneMatch {
+				t.Fatalf("expected bodyless 304 with retained ETag, got %d %v", status, headers)
+			}
+			responses := doc.Paths[tc.template]["get"].Responses
+			if len(responses["200"].Content) == 0 || responses["304"].Content != nil || responses["304"].Headers["ETag"].Schema.Type != "string" {
+				t.Fatal("incomplete conditional response definition", tc.template)
+			}
+		})
+	}
+	if doc.Paths["/processes/{processId}/execution"]["post"].Responses == nil || doc.Paths["/jobs/{jobId}"]["delete"].Responses == nil {
+		t.Fatal("missing write operations")
+	}
+	for path, methods := range doc.Paths {
+		for method, op := range methods {
+			count := 0
+			for _, p := range op.Parameters {
+				if p.In == "header" && p.Name == "If-None-Match" {
+					count++
+					if p.Required || p.Schema.Type != "string" {
+						t.Fatalf("%s %s: invalid conditional parameter", method, path)
+					}
+				}
+			}
+			_, has304 := op.Responses["304"]
+			_, hasTag := op.Responses["200"].Headers["ETag"]
+			if method == "get" {
+				if count != 1 || !has304 || !hasTag {
+					t.Errorf("GET %s: incomplete conditional read contract", path)
+				}
+			} else if count != 0 || has304 || hasTag {
+				t.Errorf("%s %s: incorrectly advertises conditional reads", method, path)
+			}
+		}
+	}
+}
+
 func TestTileOpenAPIConditionalAndEmptyResponses(t *testing.T) {
 	for _, mode := range []string{"disabled", "enabled", "mixed"} {
 		t.Run(mode, func(t *testing.T) {

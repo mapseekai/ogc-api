@@ -4,7 +4,15 @@
 
 `ogc-api` 以协议请求、服务目录和内容响应为中心组织代码。业务应用提供数据读取与处理能力，宿主负责 HTTP 接入和连接管理，协议核心负责解释请求与组织响应。
 
-## 执行流程
+## 资源式 API 的请求分派
+
+`api.Engine` 在一次请求中只取一次目录快照。去除部署前缀后按斜杠切分，再对每段解码一次。转义的斜杠属于标识符。动态目录先于预编码文档匹配，过程分页和惰性集合元数据都使用同一组解码结果。
+
+集合的动态资源在检查方法前先匹配完整路径。`/map` 使用数据集渲染器，`/collections/{id}/map` 只选择该集合的渲染器。追加路径段会得到 404，合法地图路径请求不支持的方法会得到 405。两种情况都不会调用后端。
+
+`api.NewSnapshot` 将过程标识符排序一次，供 OpenAPI 和过程分页共用。页请求只复制当页摘要。详情、静态目录和动态目录的缓存规则见[条件读取](conditional-responses.md)。公开包、可运行示例和兼容性检查见[公共 API](public-api.md)。
+
+## WMS 与 WMTS 执行流程
 
 ```text
 宿主路由与认证中间件
@@ -35,7 +43,9 @@ response.Plan：状态、响应头、Body、完成回调
 | `response`    | 字节与流内容、响应头、长度及关闭       | Go 标准库                                 |
 | `exception`   | 版本化异常文档与 HTTP 状态映射         | `owscore`、`response`、`internal/xmlutil` |
 | `server`      | 目录获取、请求编排、业务回调与观察事件 | 上述公共协议包                            |
-| `adaptertest` | 三种宿主共用的真实 TCP 契约测试        | 协议核心与示例夹具                        |
+| `api` | 资源目录、能力分派与 OpenAPI | `common`、资源能力包、`response` |
+| `adaptertest` | 三种宿主共用的真实 TCP 契约测试 | 协议核心与示例夹具 |
+| `providertest` | 固定数据集上的 Reader 契约测试 | `common`、`features` |
 
 `internal/xmlutil` 集中处理 XML 转义、元素配对和输出字节限额。各协议编码器保留自己的版本结构。
 

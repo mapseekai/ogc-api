@@ -28,6 +28,128 @@ func TestDismissPreservesVisibleProcessIdentity(t *testing.T) {
 	}
 }
 
+func TestProcessDirectoryAliases(t *testing.T) {
+	for _, count := range []int{0, 1, 10, 11, 12} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			for i := count - 1; i >= 0; i-- {
+				s := echoProcess()
+				s.Description.ID = fmt.Sprintf("p%02d", i)
+				c.Processes = append(c.Processes, s)
+			}
+			e := engine(t, c, 1)
+			for _, q := range []string{"", "limit=1", "limit=2&cursor=1", "limit=0", "cursor="} {
+				t.Run("query="+q, func(t *testing.T) {
+					in := api.Input{Method: "GET", EscapedPath: "/ogc/processes", RawQuery: q, Scope: "one"}
+					status, body, h := read(t, e, in)
+					switch {
+					case count == 0:
+						if status != 404 {
+							t.Fatal(status)
+						}
+					case q == "limit=0" || q == "cursor=":
+						if status != 400 {
+							t.Fatal(status)
+						}
+					default:
+						var p struct {
+							Processes []processes.Description
+							Links     []common.Link
+						}
+						if status != 200 || json.Unmarshal(body, &p) != nil || h["ETag"] == "" || h["Cache-Control"] != "private, no-cache" {
+							t.Fatal(status, h)
+						}
+						start, limit := 0, 10
+						if q == "limit=1" {
+							limit = 1
+						}
+						if q == "limit=2&cursor=1" {
+							start, limit = 1, 2
+						}
+						if len(p.Processes) != min(limit, count-start) {
+							t.Fatal(len(p.Processes))
+						}
+						for j, proc := range p.Processes {
+							if proc.ID != fmt.Sprintf("p%02d", start+j) {
+								t.Fatal(proc.ID)
+							}
+						}
+						if len(p.Links) == 0 || p.Links[0].Rel != "self" || (len(p.Links) > 1) != (start+limit < count) {
+							t.Fatal(p.Links)
+						}
+					}
+					for _, method := range []string{"GET", "HEAD"} {
+						in.Method = method
+						in.EscapedPath = "/ogc/%70rocesses"
+						got, data, headers := read(t, e, in)
+						if got != status || string(data) != string(body) || headers["Cache-Control"] != h["Cache-Control"] || headers["ETag"] != h["ETag"] {
+							t.Fatalf("%s alias differs: status=%d want=%d headers=%v", method, got, status, headers)
+						}
+						if status == 200 {
+							in.IfNoneMatch = h["ETag"]
+							code, b, _ := read(t, e, in)
+							if code != 304 || len(b) != 0 {
+								t.Fatal(code, len(b))
+							}
+							in.IfNoneMatch = ""
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestProcessPageCacheScope(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Processes = []processes.Service{echoProcess()}
+	c.MetadataCacheControl = "public, max-age=60"
+	e := engine(t, c, 1)
+	in := api.Input{Method: "GET", EscapedPath: "/ogc/%70rocesses", Scope: "one"}
+	if code, _, h := read(t, e, in); code != 200 || h["Cache-Control"] != c.MetadataCacheControl {
+		t.Fatal(code, h)
+	}
+	in.RawQuery = "limit=1"
+	status, _, headers := read(t, e, in)
+	if status != 200 || headers["Cache-Control"] != "private, no-cache" || headers["ETag"] == "" {
+		t.Fatal(status, headers)
+	}
+	in.Scope, in.IfNoneMatch = "two", headers["ETag"]
+	if code, _, h := read(t, e, in); code != 200 || h["ETag"] == in.IfNoneMatch {
+		t.Fatal(code, h)
+	}
+	in.Method = "POST"
+	if code, _, h := read(t, e, in); code != 405 || h["Allow"] != "GET, HEAD" {
+		t.Fatal(code, h)
+	}
+}
+
+func BenchmarkProcessPage(b *testing.B) {
+	for _, count := range []int{12, 1000, 10000} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			c := api.Catalog{Title: "Benchmark", BaseURL: "https://example.org/ogc"}
+			for i := range count {
+				s := echoProcess()
+				s.Description.ID = fmt.Sprintf("p%05d", i)
+				c.Processes = append(c.Processes, s)
+			}
+			e := engine(b, c, 1)
+			input := api.Input{Method: "GET", EscapedPath: "/ogc/processes", RawQuery: "limit=1"}
+			b.ReportAllocs()
+			for b.Loop() {
+				p, err := e.Handle(context.Background(), input)
+				if err != nil {
+					b.Fatal(err)
+				}
+				n, err := io.Copy(io.Discard, p.Body)
+				if err = p.Finish(n, err); err != nil || p.Status != 200 {
+					b.Fatal(p.Status, err)
+				}
+			}
+		})
+	}
+}
+
 func TestProcessListPagination(t *testing.T) {
 	c := catalog(&memoryFeatures{}, tileReader("tile"))
 	for i := range 12 {
@@ -58,7 +180,9 @@ func TestProcessListPagination(t *testing.T) {
 			if len(page.Processes) != tc.count {
 				t.Fatalf("wrong page size: %s", data)
 			}
-			if tc.query == "limit=1" && (len(page.Links) != 2 || !strings.Contains(page.Links[1].Href, "cursor=1") || page.Processes[0].ID != "process-00") {
+			if tc.query == "limit=1" && (len(page.Links) != 2 ||
+				page.Links[0].Href != c.BaseURL+"/processes?cursor=0&limit=1" ||
+				page.Links[1].Href != c.BaseURL+"/processes?cursor=1&limit=1" || page.Processes[0].ID != "process-00") {
 				t.Fatalf("unstable pagination: %s", data)
 			}
 		})

@@ -12,6 +12,29 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 )
 
+func ExamplePlan_Finish() {
+	// A transport must finish even when it suppresses a body, for example on HEAD.
+	for _, method := range []string{"GET", "HEAD"} {
+		payload := response.Bytes("text/plain", []byte("roads"))
+		if err := payload.Validate("text/plain"); err != nil {
+			panic(errors.Join(err, payload.Close()))
+		}
+		plan := response.New(200, payload)
+		var n int64
+		var sendErr error
+		if method != "HEAD" {
+			n, sendErr = io.Copy(io.Discard, plan.Body)
+		}
+		if err := plan.Finish(n, sendErr); err != nil {
+			panic(err)
+		}
+		fmt.Println(method, n)
+	}
+	// Output:
+	// GET 5
+	// HEAD 0
+}
+
 func TestResultPlans(t *testing.T) {
 	for _, tt := range []struct {
 		name      string

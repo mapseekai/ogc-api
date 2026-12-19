@@ -138,11 +138,13 @@ func TestMetadataAndProcessDescriptionBudgets(t *testing.T) {
 func TestMetadataConditionalAndIsolation(t *testing.T) {
 	p := &memoryFeatures{}
 	c := catalog(p, tileReader("tile"))
+	c.Collections[0].Metadata.Links = []common.Link{{Rel: "about", Href: "https://example.test/original"}}
 	e := engine(t, c, 1)
 	c.Collections[0].Metadata.Title = "mutated"
+	c.Collections[0].Metadata.Links[0].Href = "https://example.test/mutated"
 	c.MatrixSets[0].Matrices[0].ID = "wrong"
 	_, data, headers := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads"})
-	if strings.Contains(string(data), "mutated") {
+	if strings.Contains(string(data), "mutated") || !strings.Contains(string(data), "https://example.test/original") {
 		t.Fatal("metadata alias")
 	}
 	status, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads", IfNoneMatch: "W/" + headers["ETag"]})

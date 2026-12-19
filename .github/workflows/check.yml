@@ -37,6 +37,9 @@ jobs:
           .artifacts/tools/staticcheck -version
       - name: Check every module and independent consumers
         run: ./scripts/check.sh --consumers
+      - name: Check exported Go API against the published release
+        if: matrix.go == '1.27.x'
+        run: make apidiff
 
   minimum-core:
     runs-on: ubuntu-latest
