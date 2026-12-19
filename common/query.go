@@ -169,12 +169,42 @@ type DatetimeOptions struct {
 	AllowLeapSecond bool
 }
 
-var strictTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+var strictTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9}0*)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 // Parse accepts instants and inclusive intervals with at most one open end.
-// Leap seconds map to the following second, retaining fractional precision up to nanoseconds.
+// Fractional digits beyond nanoseconds must be zero. Leap seconds map to
+// the following second without changing the fractional part.
 func (o DatetimeOptions) Parse(value string) (Interval, error) {
-	return parseDatetime(value, o.timestamp)
+	var interval Interval
+	start, end, bounded := strings.Cut(value, "/")
+	if !bounded {
+		t, err := o.timestamp(value)
+		if err != nil {
+			return interval, Invalid("datetime")
+		}
+		return Interval{Start: &t, End: &t, Instant: true}, nil
+	}
+	parse := func(value string) (*time.Time, error) {
+		if value == ".." || value == "" {
+			return nil, nil
+		}
+		t, err := o.timestamp(value)
+		return &t, err
+	}
+	var err error
+	if interval.Start, err = parse(start); err != nil {
+		return Interval{}, Invalid("datetime")
+	}
+	if interval.End, err = parse(end); err != nil {
+		return Interval{}, Invalid("datetime")
+	}
+	if interval.Start == nil && interval.End == nil {
+		return Interval{}, Invalid("datetime")
+	}
+	if interval.Start != nil && interval.End != nil && interval.Start.After(*interval.End) {
+		return Interval{}, Invalid("datetime")
+	}
+	return interval, nil
 }
 
 func (o DatetimeOptions) timestamp(raw string) (time.Time, error) {
@@ -196,40 +226,12 @@ func (o DatetimeOptions) timestamp(raw string) (time.Time, error) {
 	return utc.Add(time.Second), nil
 }
 
-// ParseDatetime accepts RFC3339 instants and open/closed intervals from OGC API Features.
+// ParseDatetime accepts RFC 3339 instants and inclusive intervals with uppercase
+// T and Z. It rejects fractions that cannot be represented in nanoseconds.
+// Use DatetimeOptions.Parse to allow lowercase separators or opt into leap seconds.
 func ParseDatetime(value string) (Interval, error) {
-	return parseDatetime(value, func(raw string) (time.Time, error) { return time.Parse(time.RFC3339Nano, raw) })
-}
-
-func parseDatetime(value string, timestamp func(string) (time.Time, error)) (Interval, error) {
-	var interval Interval
-	start, end, bounded := strings.Cut(value, "/")
-	if !bounded {
-		t, err := timestamp(value)
-		if err != nil {
-			return interval, Invalid("datetime")
-		}
-		return Interval{Start: &t, End: &t, Instant: true}, nil
-	}
-	parse := func(value string) (*time.Time, error) {
-		if value == ".." || value == "" {
-			return nil, nil
-		}
-		t, err := timestamp(value)
-		return &t, err
-	}
-	var err error
-	if interval.Start, err = parse(start); err != nil {
+	if strings.ContainsAny(value, "tz") {
 		return Interval{}, Invalid("datetime")
 	}
-	if interval.End, err = parse(end); err != nil {
-		return Interval{}, Invalid("datetime")
-	}
-	if interval.Start == nil && interval.End == nil {
-		return Interval{}, Invalid("datetime")
-	}
-	if interval.Start != nil && interval.End != nil && interval.Start.After(*interval.End) {
-		return Interval{}, Invalid("datetime")
-	}
-	return interval, nil
+	return DatetimeOptions{}.Parse(value)
 }

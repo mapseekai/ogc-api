@@ -15,6 +15,36 @@ import (
 
 const fesPrefix = ` xmlns:f="http://www.opengis.net/fes/2.0"`
 
+func TestTimestampFilterPrecision(t *testing.T) {
+	var calls int
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		calls++
+		if q.Filter == nil || q.Filter.Args[1].Literal.Text != "2026-10-14T00:00:00.000000001Z" {
+			t.Errorf("unexpected filter: %+v", q.Filter)
+		}
+		return wfs.Page{}, nil
+	})
+	cfg.Collections[0].Fields = append(cfg.Collections[0].Fields, wfs.Field{Name: "stamp", Type: cql2.Timestamp})
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		stamp  string
+		status int
+	}{
+		{"2026-10-14T00:00:00.0000000001Z", 400},
+		{"2026-10-14T00:00:00+24:00", 400},
+		{"2026-10-14T01:00:00.0000000010+01:00", 200},
+	} {
+		filter := `<f:Filter><f:PropertyIsEqualTo><f:ValueReference>stamp</f:ValueReference><f:Literal>` + tc.stamp + `</f:Literal></f:PropertyIsEqualTo></f:Filter>`
+		request(t, engine, post(getRoadsXML+fesPrefix+getRoadsQuery+`>`+filter+`</wfs:Query></wfs:GetFeature>`), tc.status)
+	}
+	if calls != 1 {
+		t.Fatalf("Reader called %d times, want 1", calls)
+	}
+}
+
 func TestFESQueriesAndXMLContinuation(t *testing.T) {
 	filter := `<f:Filter>
   <f:And>` +

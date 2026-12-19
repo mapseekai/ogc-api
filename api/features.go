@@ -71,9 +71,6 @@ func (e *Engine) featureResponse(ctx context.Context, input Input, snapshot *Sna
 	if collection.features.Options.CRS != nil && page.CRS != query.OutputCRS {
 		return nil, operation, errors.New("feature reader did not acknowledge the actual requested output CRS")
 	}
-	if len(page.NextCursor) > e.config.Limits.MaxQueryBytes/2 {
-		return nil, operation, errors.New("provider cursor exceeds query limit")
-	}
 	if query.Offset != nil {
 		if page.NextCursor != "" || page.NextOffset != nil && *page.NextOffset <= *query.Offset {
 			return nil, operation, errors.New("feature reader returned an invalid offset continuation")
@@ -84,38 +81,39 @@ func (e *Engine) featureResponse(ctx context.Context, input Input, snapshot *Sna
 	} else if page.NextOffset != nil {
 		return nil, operation, errors.New("feature reader returned offset continuation for a cursor request")
 	}
-	self := snapshot.baseURL + canonicalPath(parts)
-	encoded := make(url.Values, len(values))
+
+	base := snapshot.baseURL + canonicalPath(parts)
+	params := make(url.Values, len(values))
 	for key, value := range values {
-		encoded.Set(key, value)
+		params.Set(key, value)
 	}
-	if query := encoded.Encode(); query != "" {
-		self += "?" + query
+	self, err := e.config.Limits.pageLink(base, "self", common.GeoJSON, params)
+	if err != nil {
+		return nil, operation, err
 	}
-	links := []common.Link{{Href: self, Rel: "self", Type: common.GeoJSON}, snapshot.link(canonicalPath(parts[:2]), "collection", common.JSON)}
+	links := []common.Link{self, snapshot.link(canonicalPath(parts[:2]), "collection", common.JSON)}
 	if collection.features.Options.Filter != nil {
 		links = append(links, snapshot.link(canonicalPath(parts[:2])+"/queryables", "http://www.opengis.net/def/rel/ogc/1.0/queryables", "application/schema+json"))
 	}
-	if page.NextCursor != "" {
-		encoded.Set("cursor", page.NextCursor)
-		query := encoded.Encode()
-		if len(query) > e.config.Limits.MaxQueryBytes {
-			return nil, operation, errors.New("provider next link exceeds query limit")
+	if query.Offset != nil && *query.Offset > 0 {
+		params.Set("offset", strconv.FormatUint(*query.Offset-min(*query.Offset, query.Limit), 10))
+		prev, err := e.config.Limits.pageLink(base, "prev", common.GeoJSON, params)
+		if err != nil {
+			return nil, operation, err
 		}
-		links = append(links, common.Link{Href: snapshot.baseURL + canonicalPath(parts) + "?" + query, Rel: "next", Type: common.GeoJSON})
+		links = append(links, prev)
 	}
-	if query.Offset != nil {
-		if *query.Offset > 0 {
-			encoded.Set("offset", strconv.FormatUint(*query.Offset-min(*query.Offset, query.Limit), 10))
-			links = append(links, common.Link{Href: snapshot.baseURL + canonicalPath(parts) + "?" + encoded.Encode(), Rel: "prev", Type: common.GeoJSON})
-		}
+	if page.NextCursor != "" || page.NextOffset != nil {
 		if page.NextOffset != nil {
-			encoded.Set("offset", strconv.FormatUint(*page.NextOffset, 10))
-			if len(encoded.Encode()) > e.config.Limits.MaxQueryBytes {
-				return nil, operation, errors.New("provider next link exceeds query limit")
-			}
-			links = append(links, common.Link{Href: snapshot.baseURL + canonicalPath(parts) + "?" + encoded.Encode(), Rel: "next", Type: common.GeoJSON})
+			params.Set("offset", strconv.FormatUint(*page.NextOffset, 10))
+		} else {
+			params.Set("cursor", page.NextCursor)
 		}
+		next, err := e.config.Limits.pageLink(base, "next", common.GeoJSON, params)
+		if err != nil {
+			return nil, operation, err
+		}
+		links = append(links, next)
 	}
 	payload, err := features.Stream(ctx, page, links, query.Limit, e.config.Limits.MaxFeatureBytes)
 	if err != nil {

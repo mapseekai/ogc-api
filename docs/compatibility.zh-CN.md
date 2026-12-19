@@ -130,6 +130,8 @@ Processes 原始多输出由执行文档选择各输出格式，并按 Part 1 �
 
 WFS 使用 `wfs.XMLName` 映射保留字段和非法 XML 名称，调用 `wfs.OriginalName` 可还原。Reader 使用原始字段名。跨页查询应保持要素 ID 稳定。WCS 接受与覆盖有正面积交集的窗口。覆盖之外的像元由宿主填入无数据值。
 
+WFS 的 `Timestamp` 字段接受 RFC 3339 时间点，使用大写 `T`，时区用大写 `Z` 或数字偏移。小数秒第 9 位以后的数字必须全为零。比较条件中的时间无法精确表示时返回 400。Reader 提供的时间无法精确表示时，GML 和 GeoJSON 均返回 500。有效时间统一按 UTC 输出。
+
 安装 `ogrinfo`、`gdal_create` 和 `gdalinfo` 后，运行 `OGC_TEST_GDAL=1 go test -count=1 ./wfs ./wcs`，可验证通过本地 HTTP 分页读取 WFS 以及 GeoTIFF 往返读写。
 
 ## WMS 和 WMTS 发布选项

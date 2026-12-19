@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/internal/jsonutil"
@@ -382,4 +383,29 @@ func (e *Engine) observe(event Event) {
 type contextBody struct {
 	response.Reader
 	io.Closer
+}
+
+func invalidProviderResult(cause error) error {
+	// These are provider-output failures, not invalid URL parameters. Preserve
+	// the diagnostic chain but do not expose its nested client-error category.
+	return &common.Error{Status: 500, Code: "NoApplicableCode", Description: "Internal Server Error", Cause: cause}
+}
+
+// pageLink checks the final query against the same limits as incoming requests.
+// All parameters are single-valued. Only cursors can come directly from a provider.
+func (l Limits) pageLink(base, rel, media string, params url.Values) (common.Link, error) {
+	if len(params) > l.MaxParameters || len(params.Get("cursor")) > l.MaxQueryBytes {
+		return common.Link{}, errors.New("page link exceeds query limits")
+	}
+	if !utf8.ValidString(params.Get("cursor")) {
+		return common.Link{}, errors.New("invalid provider cursor")
+	}
+	query := params.Encode()
+	if len(query) > l.MaxQueryBytes {
+		return common.Link{}, errors.New("page link exceeds query limits")
+	}
+	if query != "" {
+		base += "?" + query
+	}
+	return common.Link{Href: base, Rel: rel, Type: media}, nil
 }

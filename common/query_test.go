@@ -6,6 +6,43 @@ import (
 	"github.com/mapseekai/ogc-api/common"
 )
 
+func TestDatetimeSeparatorCase(t *testing.T) {
+	const raw = "2026-10-14t00:00:00.000000001z"
+	if _, err := common.ParseDatetime(raw); err == nil {
+		t.Fatal("default parser accepted lowercase separators")
+	}
+	got, err := (common.DatetimeOptions{}).Parse(raw)
+	if err != nil || !got.Instant || got.Start.Nanosecond() != 1 {
+		t.Fatalf("explicit options: %+v, %v", got, err)
+	}
+}
+
+func TestDatetimeNanosecondPrecision(t *testing.T) {
+	for name, parse := range map[string]func(string) (common.Interval, error){
+		"default": common.ParseDatetime, "strict": common.DatetimeOptions{}.Parse, "leap": common.DatetimeOptions{AllowLeapSecond: true}.Parse,
+	} {
+		t.Run(name, func(t *testing.T) {
+			const prefix = "2026-10-14T00:00:00"
+			for _, suffix := range []string{".0000000001Z", ".12345678901Z", ".0000000009Z/" + prefix + ".0000000001Z", "+24:00", "+00:60", ",5Z"} {
+				if _, err := parse(prefix + suffix); err == nil {
+					t.Errorf("accepted %s", prefix+suffix)
+				}
+			}
+			for _, raw := range []string{"2026-10-14T0:00:00Z", "../" + prefix + ".0000000001Z", "2016-12-31T23:59:60.0000000001Z"} {
+				if _, err := parse(raw); err == nil {
+					t.Errorf("accepted %s", raw)
+				}
+			}
+			for _, suffix := range []string{".123456789Z", ".123456789000Z/..", ".123456789Z/2026-10-13T23:00:00.1234567890-01:00"} {
+				got, err := parse(prefix + suffix)
+				if err != nil || got.Start == nil || got.Start.Nanosecond() != 123456789 {
+					t.Errorf("%s: %+v, %v", suffix, got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestQueryValidation(t *testing.T) {
 	for _, raw := range []string{"limit=1&limit=2", "%6cimit=1&limit=2", "bbox=%zz", "a=%FF", "=x", "a=1;b=2"} {
 		t.Run(raw, func(t *testing.T) {

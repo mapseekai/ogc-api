@@ -4,6 +4,14 @@
 
 这是默认关闭的协议扩展，不是新的 OGC 符合性类或数据库分页引擎。核心只解析、校验、路由并生成链接；Reader / Provider 执行实际读取、授权与排序。
 
+## 回放作业列表
+
+注册 `JobLister` 后，`/jobs` 每页默认返回 10 条，最多 1000 条。沿 `self` 使用当前游标和生效的 `limit` 读取同一页，沿 `next` 前进。例如每页 1 条时，若 `JobLister` 返回游标 `a+b%,`，下一页地址以 `/jobs?cursor=a%2Bb%25%2C&limit=1` 结尾。原样访问链接即可，后端收到的游标仍为 `a+b%,`。翻页时请保持授权范围和排序稳定。
+
+## 设置查询上限
+
+按最长的 `self`、`next` 或 `prev` 链接配置 `api.Limits.MaxParameters` 和 `MaxQueryBytes`。字节数按 URL 编码后的查询串计算。例如集合请求 `f=json&limit=1` 加入 `offset` 后需要 3 个参数。生成的链接超过任一限制时，引擎返回 500，服务端可查看 `Plan.ProtocolError`。请调高相应上限或缩短后端游标，重试时保留所有筛选条件。
+
 ## Features offset
 
 在每个实际支持 offset 的集合上设置 `features.Options.OffsetPagination = true`。原有 `features.Reader.Items/Item` 方法不变：

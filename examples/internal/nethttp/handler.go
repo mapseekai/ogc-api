@@ -15,7 +15,7 @@ import (
 func Handler(engine *server.Engine, endpoint server.Endpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		plan, err := engine.Handle(r.Context(), server.Input{
-			Method: r.Method, RawQuery: r.URL.RawQuery, EscapedPath: r.URL.EscapedPath(), Accept: r.Header.Get("Accept"),
+			Method: r.Method, RawQuery: r.URL.RawQuery, EscapedPath: r.URL.EscapedPath(), Accept: strings.Join(r.Header.Values("Accept"), ", "),
 			IfNoneMatch: strings.Join(r.Header.Values("If-None-Match"), ", "), AcceptEncoding: strings.Join(r.Header.Values("Accept-Encoding"), ", "),
 			Protocol: endpoint.Protocol, Binding: endpoint.Binding, Scope: endpoint.Scope,
 		})
@@ -32,9 +32,9 @@ func APIHandler(engine *api.Engine, scope string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		plan, err := engine.Handle(r.Context(), api.Input{
 			Method: r.Method, EscapedPath: r.URL.EscapedPath(), RawQuery: r.URL.RawQuery,
-			Accept: r.Header.Get("Accept"), IfNoneMatch: strings.Join(r.Header.Values("If-None-Match"), ", "),
+			Accept: strings.Join(r.Header.Values("Accept"), ", "), IfNoneMatch: strings.Join(r.Header.Values("If-None-Match"), ", "),
 			AcceptEncoding: strings.Join(r.Header.Values("Accept-Encoding"), ", "),
-			ContentType:    r.Header.Get("Content-Type"), Prefer: r.Header.Get("Prefer"),
+			ContentType:    r.Header.Get("Content-Type"), Prefer: strings.Join(r.Header.Values("Prefer"), ", "),
 			Body: r.Body, Scope: scope,
 		})
 		if err != nil {

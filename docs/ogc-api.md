@@ -50,6 +50,12 @@ func NewFeatureAPI(publicURL string, reader features.Reader) (*api.Engine, error
 
 Return one owned feature per `Next(ctx)` and `io.EOF` at the end. Use string or numeric IDs and JSON geometry and properties. The engine encodes one feature at a time and closes the iterator. See [a working Reader](../api/config_test.go), [paging](pagination.md), and [coordinate systems](features-crs.md).
 
+## Filter by time
+
+Features, Maps, and Coverages accept an RFC 3339 instant or an inclusive interval in `datetime`. Use `../2026-10-14T00:00:00Z` for an open start. Encode a positive offset as `%2B01:00` in a URL.
+
+Use two digits for the hour, a decimal point for fractional seconds, and uppercase `T` and `Z` by default. The engine preserves nanosecond precision. For example, `.1234567890Z` and `.123456789Z` denote the same fraction. A nonzero digit after the ninth place, even on one interval endpoint, returns 400 before the reader or renderer runs. Invalid offsets such as `+24:00` also return 400.
+
 ## Find a route
 
 Paths are relative to `BaseURL`. Reads accept GET and HEAD. Inspect `/api` for the OpenAPI 3.0.3 description of your snapshot.
@@ -123,6 +129,10 @@ Register a validator for each process. The engine checks structure, duplicate ke
 
 Use `Executor` for synchronous work. For `Prefer: respond-async`, register a `Submitter` and an external job reader. Successful submission returns 201, `Location`, and job status. Give jobs a lifetime independent of the submission context. The job system owns persistence, recovery, and concurrency limits.
 
+If you omit `OutputTransmission` or leave it empty, `Service.Normalize` defaults to `value` before and after `Prepare`. Declare `reference` explicitly to allow links.
+
+With both execution modes available, `Prefer: wait=1, respond-async` selects a job. A quoted extension such as `Prefer: example="alpha, respond-async, beta"` leaves the request synchronous. An async-only process always submits a job. The engine sends `Preference-Applied: respond-async` only when it honors that preference.
+
 | Selection | Result |
 | --- | --- |
 | One raw value, the default | JSON value or stream |
@@ -132,6 +142,12 @@ Use `Executor` for synchronous work. For `Prefer: respond-async`, register a `Su
 | Unfinished job results | 404 with `result-not-ready` |
 
 Use streams or references for large binary results. The library never fetches reference URLs. Check job visibility on every request. Dismissal must preserve job and process IDs.
+
+### Read results and dismiss a job
+
+A client that requests an unknown output at execution gets 400. If a saved output no longer exists when the client reads `/jobs/{id}/results`, the engine returns 500. Inspect `Plan.ProtocolError` on the server and compare the saved selection with the current process description.
+
+Send `Accept: application/json` with `DELETE /jobs/{id}`. Unknown or hidden jobs return 404. For a visible job, an incompatible `Accept` returns 406 before dismissal. The engine checks the request context immediately before calling `Dismiss`. If the connection drops after dispatch, check the job status before retrying.
 
 ## Replace a catalog
 
@@ -159,5 +175,5 @@ Keep previous providers alive until [in-flight responses finish](high-concurrenc
 
 - Set `api.Config.RequireAccept` or call `common.NegotiateIntersection` to require both `f` and `Accept`. An unknown format returns 400. An excluded representation returns 406. By default, `f` takes precedence. `Config.CustomizeProblem` receives a copy of the public problem. Return a 4xx or 5xx status and public fields for an `application/problem+json` response.
 - Set `cql2.Options.QuotedPropertyNames` or `features.FilterOptions.QuotedPropertyNames` to match `"road name"` and `"a""b"` against declared queryables. Escaped quotes decode once.
-- Use `common.DatetimeOptions.Parse` or set `features.Options.Datetime` for strict timestamps. `AllowLeapSecond` accepts second 60 only at 23:59 UTC on June 30 or December 31. It checks the time window without consulting a historical leap table.
+- Use `common.DatetimeOptions.Parse` or set `features.Options.Datetime` to accept lowercase `t` and `z` as well. `AllowLeapSecond` accepts second 60 only at 23:59 UTC on June 30 or December 31. It checks the time window without consulting a historical leap table.
 - Call `features.EncodeCollection` before sending headers to validate a full page. Supply positive limits for count, bytes per feature, and total bytes. The encoder closes the page on success and failure. Keep `features.Stream` for incremental delivery.

@@ -133,7 +133,7 @@ func (e *Engine) collectionList(ctx context.Context, input Input, snapshot *Snap
 		} else if policy.Provider != nil {
 			metadata, err = snapshot.pageMetadata(metadata, e.config.Limits.MaxDocumentBytes)
 			if err != nil {
-				return nil, operation, invalidCollectionMetadata(err)
+				return nil, operation, invalidProviderResult(err)
 			}
 		}
 		items = append(items, metadata)
@@ -143,24 +143,23 @@ func (e *Engine) collectionList(ctx context.Context, input Input, snapshot *Snap
 		parameters.Set("f", value)
 	}
 	parameters.Set("limit", strconv.FormatUint(limit, 10))
-	parameters.Set("offset", strconv.FormatUint(offset, 10))
-	encoded := parameters.Encode()
-	if len(encoded) > e.config.Limits.MaxQueryBytes {
-		return nil, operation, errors.New("directory self link exceeds query limit")
-	}
-	links := []common.Link{{Href: snapshot.baseURL + "/collections?" + encoded, Rel: "self", Type: common.JSON}}
-	for _, continuation := range []struct {
+
+	links := make([]common.Link, 0, 3)
+	for _, p := range []struct {
 		rel    string
 		offset *uint64
-	}{{"next", page.NextOffset}, {"prev", page.PreviousOffset}} {
-		if continuation.offset != nil {
-			parameters.Set("offset", strconv.FormatUint(*continuation.offset, 10))
-			encoded := parameters.Encode()
-			if len(encoded) > e.config.Limits.MaxQueryBytes {
-				return nil, operation, errors.New("directory continuation link exceeds query limit")
-			}
-			links = append(links, common.Link{Href: snapshot.baseURL + "/collections?" + encoded, Rel: continuation.rel, Type: common.JSON})
+	}{
+		{"self", &offset}, {"next", page.NextOffset}, {"prev", page.PreviousOffset},
+	} {
+		if p.offset == nil {
+			continue
 		}
+		parameters.Set("offset", strconv.FormatUint(*p.offset, 10))
+		link, err := e.config.Limits.pageLink(snapshot.baseURL+"/collections", p.rel, common.JSON, parameters)
+		if err != nil {
+			return nil, operation, err
+		}
+		links = append(links, link)
 	}
 	body := struct {
 		Collections    any           `json:"collections"`
@@ -195,7 +194,7 @@ func (e *Engine) collectionDescription(ctx context.Context, input Input, snapsho
 	}
 	metadata, err = snapshot.pageMetadata(metadata, e.config.Limits.MaxDocumentBytes)
 	if err != nil {
-		return nil, operation, invalidCollectionMetadata(err)
+		return nil, operation, invalidProviderResult(err)
 	}
 	plan, err := e.scopedMetadata(input, values, snapshot.collectionDocument(metadata))
 	return plan, operation, err
@@ -276,12 +275,6 @@ func scopedETag(input Input, values common.Query, data []byte) string {
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
-func invalidCollectionMetadata(cause error) error {
-	// These are provider-output failures, not invalid URL parameters. Preserve
-	// the diagnostic chain but do not expose its nested client-error category.
-	return &common.Error{Status: 500, Code: "NoApplicableCode", Description: "Internal Server Error", Cause: cause}
-}
-
 type explicitCollection struct {
 	ID                        string         `json:"id"`
 	Title                     string         `json:"title"`
@@ -327,7 +320,7 @@ func (s *Snapshot) resolveCollection(ctx context.Context, scope, id string, budg
 	view := &Snapshot{baseURL: s.baseURL, basePath: s.basePath, grids: s.grids, preserveEmptyText: s.preserveEmptyText, metadataCacheControl: "private, no-cache", documents: make(map[string]document)}
 	binding, err := view.prepareCollection(resource, budget, view.documentWriter(&budget))
 	if err != nil {
-		return nil, invalidCollectionMetadata(err)
+		return nil, invalidProviderResult(err)
 	}
 	view.collections = map[string]collectionBinding{id: binding}
 	return view, nil

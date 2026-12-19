@@ -10,6 +10,57 @@ import (
 	"github.com/mapseekai/ogc-api/processes"
 )
 
+func TestNormalizeDefaultTransmission(t *testing.T) {
+	for _, modes := range [][]string{nil, {}} {
+		s := processes.Service{
+			Description: processes.Description{ID: "echo", Version: "1", OutputTransmission: modes, Outputs: map[string]processes.OutputDescription{"result": {Schema: json.RawMessage(`{}`)}}},
+			Validate:    func(context.Context, processes.Execute) error { return nil },
+			Executor:    processes.ExecutorFunc(func(context.Context, processes.Execute) (processes.Results, error) { return nil, nil }),
+		}
+		prepared, err := s.Prepare(4096)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, service := range map[string]processes.Service{"direct": s, "prepared": prepared} {
+			t.Run(name, func(t *testing.T) {
+				for _, outputs := range []map[string]processes.Output{nil, {"result": {}}, {"result": {TransmissionMode: "value"}}} {
+					got, err := service.Normalize(processes.Execute{Outputs: outputs})
+					if err != nil || got.Outputs["result"].TransmissionMode != "value" {
+						t.Fatalf("Normalize = %+v, %v", got, err)
+					}
+				}
+				if _, err := service.Normalize(processes.Execute{Outputs: map[string]processes.Output{"result": {TransmissionMode: "reference"}}}); err == nil {
+					t.Fatal("undeclared reference mode accepted")
+				}
+			})
+		}
+		if len(s.Description.OutputTransmission) != 0 {
+			t.Fatal("modified service declaration")
+		}
+	}
+}
+
+func TestAsyncPreference(t *testing.T) {
+	s := processes.Service{
+		Executor:  processes.ExecutorFunc(func(context.Context, processes.Execute) (processes.Results, error) { return nil, nil }),
+		Submitter: processes.SubmitterFunc(func(context.Context, processes.Execute) (processes.Status, error) { return processes.Status{}, nil }),
+	}
+	for _, tc := range []struct {
+		header string
+		want   bool
+	}{
+		{`example="alpha, respond-async, beta"`, false},
+		{`example="a\", respond-async, b"`, false},
+		{`example="open, respond-async`, false},
+		{`wait=3; respond-async`, false},
+		{`example="a,b", Respond-Async; x="1,2"`, true},
+	} {
+		if s.Async(tc.header) != tc.want {
+			t.Errorf("Async(%q) want %v", tc.header, tc.want)
+		}
+	}
+}
+
 func TestMetadataEncodingCannotMutateProcessCardinality(t *testing.T) {
 	service := processes.Service{
 		Description: processes.Description{ID: "cardinality", Version: "1.0.0", Inputs: map[string]processes.Input{"message": {Schema: json.RawMessage(`{"type":"string"}`)}}},
