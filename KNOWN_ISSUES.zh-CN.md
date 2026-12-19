@@ -1,8 +1,12 @@
-# v0.1.0 已知问题
+# v0.2.0 已知问题
 
-[English](KNOWN_ISSUES.md) · 简体中文 · [发行说明](docs/release-v0.1.0.zh-CN.md)
+[English](KNOWN_ISSUES.md) · 简体中文 · [发行说明](docs/release-v0.2.0.zh-CN.md)
 
 请按[协议支持表](docs/compatibility.zh-CN.md)选择操作。下列套件计数来自历史运行。本次发布检查覆盖 Go 库与示例，未对具体部署进行 OGC 认证。
+
+## WFS 与 WCS 互操作
+
+GDAL 样例覆盖 WFS 分页读取和 GeoTIFF 往返。接入时请用实际客户端核对字段名映射、要素 ID 和坐标维度。WCS 还需用自己的栅格读取器核对原生网格、像元对齐和无数据值。这两个协议的支持范围暂无官方 ETS 结果。
 
 ## WMTS 要素信息查询
 
