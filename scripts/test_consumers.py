@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the released dependencies of examples and consume the candidate core in isolation."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -122,6 +123,13 @@ func TestLandingPage(t *testing.T) {
             expected = {f"example.test/ogc-{name}-consumer", *modules}
             if set(module_paths) != expected:
                 raise SystemExit(f"Unexpected core dependencies: {module_paths}")
+            module_dir = subprocess.check_output(
+                ["go", "list", "-m", "-f", "{{.Dir}}", modules[0]],
+                cwd=consumer,
+                env=env,
+                text=True,
+            ).strip()
+            check_distribution(Path(module_dir))
             denied = consumer / "example_import_test.go"
             denied.write_text(
                 'package consumer\n\nimport _ "github.com/mapseekai/ogc-api/examples/internal/nethttp"\n'
@@ -149,6 +157,38 @@ func TestLandingPage(t *testing.T) {
                 f"PASS independent {name} consumer (GOWORK=off, no replace directives)",
                 flush=True,
             )
+
+
+def check_distribution(module: Path) -> None:
+    """Check the files that reached the consumer, including offline test data."""
+    for name in (
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.md",
+        "LICENSES/OGC.txt",
+        "LICENSES/WMS.txt",
+        "LICENSES/W3C.txt",
+        "docs/schemas.lock.json",
+    ):
+        path = module / name
+        if (
+            not path.is_file()
+            or not path.stat().st_size
+            or path.read_bytes() != (ROOT / name).read_bytes()
+        ):
+            raise SystemExit(f"Missing or changed distribution file: {name}")
+
+    entries = json.loads((module / "docs/schemas.lock.json").read_text())["files"]
+    pinned = {entry["path"]: entry["sha256"] for entry in entries}
+    shipped = {
+        path.relative_to(module).as_posix(): hashlib.sha256(
+            path.read_bytes()
+        ).hexdigest()
+        for path in (module / "testdata/schemas").rglob("*")
+        if path.is_file()
+    }
+    if len(pinned) != len(entries) or pinned != shipped:
+        raise SystemExit("Module schemas differ from docs/schemas.lock.json")
+    print(f"PASS distribution notices and {len(shipped)} pinned schemas", flush=True)
 
 
 def check_standalone_modules(temp: Path) -> None:

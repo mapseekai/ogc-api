@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -100,6 +101,90 @@ func TestProcessDirectoryAliases(t *testing.T) {
 	}
 }
 
+func TestProcessPageFormatLinks(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	for _, id := range []string{"first", "second"} {
+		s := echoProcess()
+		s.Description.ID = id
+		c.Processes = append(c.Processes, s)
+	}
+	e := engine(t, c, 1)
+	for _, format := range []string{"json", "application/json", ""} {
+		t.Run("f="+format, func(t *testing.T) {
+			in := api.Input{Method: "GET", EscapedPath: "/ogc/processes", RawQuery: "limit=1", Accept: "application/json"}
+			if format != "" {
+				in.RawQuery += "&f=" + url.QueryEscape(format)
+				in.Accept = "text/html"
+			}
+			status, body, _ := read(t, e, in)
+			var page struct{ Links []common.Link }
+			if status != 200 || json.Unmarshal(body, &page) != nil {
+				t.Fatal(status, string(body))
+			}
+			want := map[string]string{"self": "first", "next": "second"}
+			for _, link := range page.Links {
+				id, ok := want[link.Rel]
+				if !ok {
+					continue
+				}
+				delete(want, link.Rel)
+				u, err := url.Parse(link.Href)
+				if err != nil {
+					t.Fatal(err)
+				}
+				q := u.Query()
+				if u.EscapedPath() != "/ogc/processes" || q.Get("f") != format || q.Has("f") != (format != "") || q.Get("limit") != "1" {
+					t.Errorf("unexpected %s link: %s", link.Rel, link.Href)
+				}
+				in.EscapedPath = u.EscapedPath()
+				in.RawQuery = u.RawQuery
+				status, body, _ = read(t, e, in)
+				var got struct{ Processes []processes.Description }
+				if status != 200 || json.Unmarshal(body, &got) != nil || len(got.Processes) != 1 || got.Processes[0].ID != id {
+					t.Errorf("%s %s: status %d, want 200 with %s", link.Rel, link.Href, status, id)
+				}
+			}
+			if len(want) > 0 {
+				t.Fatal("missing links", want)
+			}
+		})
+	}
+}
+
+func TestProcessPageLinkLimits(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	for i := range 11 {
+		service := echoProcess()
+		service.Description.ID = fmt.Sprintf("p%02d", i)
+		c.Processes = append(c.Processes, service)
+	}
+	snapshot, err := api.NewSnapshot(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, query string
+		limits      api.Limits
+		want        int
+	}{
+		{"self too long", "f=json&limit=1", api.Limits{MaxQueryBytes: len("f=json&limit=1")}, 500},
+		{"next too long", "f=json&limit=1&cursor=9", api.Limits{MaxQueryBytes: len("cursor=9&f=json&limit=1")}, 500},
+		{"too many parameters", "f=json&limit=1", api.Limits{MaxParameters: 2}, 500},
+		{"exact fit", "f=json&limit=1&cursor=9", api.Limits{MaxQueryBytes: len("cursor=10&f=json&limit=1"), MaxParameters: 3}, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, err := api.New(api.Config{Catalog: api.Static(snapshot), Limits: tc.limits})
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/processes", RawQuery: tc.query})
+			if status != tc.want || status != 200 && strings.Contains(string(data), `"rel":"next"`) {
+				t.Fatal(status, string(data))
+			}
+		})
+	}
+}
+
 func TestProcessPageCacheScope(t *testing.T) {
 	c := catalog(&memoryFeatures{}, tileReader("tile"))
 	c.Processes = []processes.Service{echoProcess()}
@@ -161,7 +246,7 @@ func TestProcessListPagination(t *testing.T) {
 	for _, tc := range []struct {
 		query         string
 		count, status int
-	}{{"", 10, 200}, {"limit=1", 1, 200}, {"limit=2&cursor=10", 2, 200}, {"limit=2&cursor=12", 0, 200}, {"limit=0", 0, 400}, {"limit=", 0, 400}, {"limit=2&cursor=18446744073709551615", 0, 400}, {"limit=2&cursor=-1", 0, 400}, {"limit=2&unknown=1", 0, 400}} {
+	}{{"", 10, 200}, {"limit=1", 1, 200}, {"limit=2&cursor=10", 2, 200}, {"limit=2&cursor=12", 0, 200}, {"limit=0", 0, 400}, {"limit=", 0, 400}, {"limit=2&cursor=18446744073709551615", 0, 400}, {"limit=2&cursor=-1", 0, 400}, {"limit=2&unknown=1", 0, 400}, {"limit=1&f=", 0, 400}, {"limit=1&f=xml", 0, 400}} {
 		t.Run(tc.query, func(t *testing.T) {
 			status, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/processes", RawQuery: tc.query})
 			if status != tc.status {
