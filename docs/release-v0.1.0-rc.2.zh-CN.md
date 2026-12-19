@@ -2,11 +2,11 @@
 
 [English](release-v0.1.0-rc.2.md) · 简体中文 · [文档目录](README.zh-CN.md)
 
-**候选版本正在准备，尚未发布标签。** 当前可安装的预览版是 [v0.1.0-rc.1](release-v0.1.0-rc.1.zh-CN.md)。可用本分支源码试用下列改动。核心模块需要 Go 1.24.0 或更高版本，工作区、Gin 和 Fiber 示例需要 Go 1.25.0 或更高版本。
+本次预览修复了 [v0.1.0-rc.1](release-v0.1.0-rc.1.zh-CN.md) 中的分页、地图路由和条件请求问题。核心模块需要 Go 1.24.0 或更高版本，工作区、Gin 和 Fiber 示例需要 Go 1.25.0 或更高版本。
 
 ## 从 rc.1 升级
 
-标签发布后，在已有 Go 模块中执行以下命令。
+在已有 Go 模块中执行以下命令。
 
 ```bash
 GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0-rc.2

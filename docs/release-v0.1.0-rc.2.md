@@ -2,11 +2,11 @@
 
 English · [简体中文](release-v0.1.0-rc.2.zh-CN.md) · [Documentation](README.md)
 
-**Release candidate in preparation.** The published preview is [v0.1.0-rc.1](release-v0.1.0-rc.1.md). Use this checkout to try the changes below. The core requires Go 1.24.0 or later. Use Go 1.25.0 or later for the workspace, Gin and Fiber examples.
+This preview updates [v0.1.0-rc.1](release-v0.1.0-rc.1.md) with fixes for paging, map routing and conditional requests. The core requires Go 1.24.0 or later. Use Go 1.25.0 or later for the workspace, Gin and Fiber examples.
 
 ## Upgrade from rc.1
 
-After the tag is published, run these commands in an existing consumer module.
+Run these commands in an existing consumer module.
 
 ```bash
 GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0-rc.2

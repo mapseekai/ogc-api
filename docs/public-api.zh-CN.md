@@ -11,7 +11,7 @@
 | `tiles`、`maps`、`coverages`、`processes` | 读取、渲染和执行接口。Coverages 仅覆盖 19-087 / 1.0.0rc4 草案的部分读取操作。作业存储由宿主负责 | v0.1.0-rc.1 |
 | `kvp`、`owscore`、`wms`、`wmts`、`exception` | 传统协议参数、目录、操作和异常文档 | v0.1.0-rc.1 |
 | `adaptertest` | 公开测试工具。维护真实 HTTP 契约和基于 `examples/demo` 构造的夹具，仅在宿主测试中导入 | v0.1.0-rc.1 |
-| `providertest` | 公开测试工具。使用调用方提供的固定数据检查 Features Reader | [v0.1.0-rc.2（准备中）](release-v0.1.0-rc.2.zh-CN.md) |
+| `providertest` | 公开测试工具。使用调用方提供的固定数据检查 Features Reader | [v0.1.0-rc.2](release-v0.1.0-rc.2.zh-CN.md) |
 
 `internal/` 仅供仓库实现使用。`examples/` 下可编译的包、私有 handler、演示数据、脚本与测试夹具不承诺导入兼容。应用自行持有 HTTP 适配层，用 `adaptertest.RunAPI` 或 `adaptertest.Run` 校验。核心运行包不依赖这两个测试工具、框架或演示后端。
 

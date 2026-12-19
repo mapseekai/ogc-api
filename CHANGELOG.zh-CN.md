@@ -2,9 +2,7 @@
 
 [English](CHANGELOG.md) · 简体中文
 
-## 未发布
-
-### [v0.1.0-rc.2](docs/release-v0.1.0-rc.2.zh-CN.md)
+## [v0.1.0-rc.2](docs/release-v0.1.0-rc.2.zh-CN.md) — 2026-12-19
 
 - 过程分页链接保留显式指定的格式。配置的查询限制无法容纳生成的链接时返回 500。
 - 随包附上 WMS 权利人名单、OGC 和 W3C 声明，按来源清单核对分发资源。

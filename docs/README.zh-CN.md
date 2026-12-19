@@ -34,7 +34,7 @@
 
 ## 发布与符合性记录
 
-- [v0.1.0-rc.2 升级指南（准备中）](release-v0.1.0-rc.2.zh-CN.md)
+- [v0.1.0-rc.2 升级指南](release-v0.1.0-rc.2.zh-CN.md)
 - [v0.1.0-rc.1 — 核心库技术预览](release-v0.1.0-rc.1.zh-CN.md)
 - [发布就绪评估 — 2026-10-15](release-readiness-2026-10-15.zh-CN.md)
 - [官方符合性测试记录 — 2026-10-15](cite-results-2026-10-15.zh-CN.md)

@@ -10,19 +10,19 @@
 
 [快速开始](#快速开始) · [使用示例](#使用示例) · [能力接口](#能力接口) · [架构](#架构) · [开发与验证](#开发与验证) · [文档](#文档)
 
-## v0.1.0-rc.1 技术预览
+## v0.1.0-rc.2 技术预览
 
 本候选只发布核心 Go 库 `github.com/mapseekai/ogc-api`，用于评估已记录的有限协议 profile；**不是正式 v0.1.0，也不是完整 OGC 符合性或 CITE 认证声明**。正式发布仍受[原发布门禁](docs/release-readiness-2026-10-15.zh-CN.md#正式发布前仍需完成)约束，历史官方失败与跳过未被本预览抹除。
 
 核心消费者需要 Go 1.24.0+。在已有 Go module 中可固定候选版本。
 
 ```bash
-GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0-rc.1
+GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0-rc.2
 ```
 
-该标签可独立安装。当前分支正在准备 rc.2，分页修复和新增测试工具见 [rc.2 升级指南](docs/release-v0.1.0-rc.2.zh-CN.md)。源码工作区和示例需要 Go 1.25.0+。`examples/internal/nethttp`、Fiber 私有 handler 和示例 main 包是接入参考，**不是对外可 import 的稳定适配器 SDK**；宿主需在自己的模块实现 HTTP 胶水和 `Plan.Finish` 生命周期。
+分页修复和新增测试工具见 [rc.2 升级指南](docs/release-v0.1.0-rc.2.zh-CN.md)。源码工作区和示例需要 Go 1.25.0+。`examples/internal/nethttp`、Fiber 私有 handler 和示例 main 包是接入参考，**不是对外可 import 的稳定适配器 SDK**；宿主需在自己的模块实现 HTTP 胶水和 `Plan.Finish` 生命周期。
 
-范围、兼容注意事项、历史 CITE 结果及候选验证状态见[候选发行说明](docs/release-v0.1.0-rc.1.zh-CN.md)。不包含 Features CRUD、WFS、WCS，也不实现存储、缓存、压缩器、重投影或业务授权系统。
+范围、兼容注意事项、历史 CITE 结果及候选验证状态见[候选发行说明](docs/release-v0.1.0-rc.2.zh-CN.md)。不包含 Features CRUD、WFS、WCS，也不实现存储、缓存、压缩器、重投影或业务授权系统。
 
 ## 协议与接入
 

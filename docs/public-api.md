@@ -11,7 +11,7 @@ Import subpackages of `github.com/mapseekai/ogc-api`. The core requires Go 1.24.
 | `tiles`, `maps`, `coverages`, `processes` | Providers for tiles, rendering, draft coverage reads, and execution | v0.1.0-rc.1 |
 | `kvp`, `owscore`, `wms`, `wmts`, `exception` | Parameter parsing, service descriptions, operations, and exception documents | v0.1.0-rc.1 |
 | `adaptertest` | HTTP contracts for host tests, with fixtures built from `examples/demo` | v0.1.0-rc.1 |
-| `providertest` | Reader contracts against your fixture | [v0.1.0-rc.2 (pending)](release-v0.1.0-rc.2.md) |
+| `providertest` | Reader contracts against your fixture | [v0.1.0-rc.2](release-v0.1.0-rc.2.md) |
 
 Test packages belong in test code. The runtime has no dependency on web frameworks or demo providers. Packages under `internal` are private. Examples, scripts, and fixtures carry no import compatibility guarantee.
 

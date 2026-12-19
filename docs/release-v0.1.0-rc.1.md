@@ -12,7 +12,7 @@ Run this command in an existing Go module.
 GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0-rc.1
 ```
 
-Import the [public subpackages](public-api.md). The tag resolves to [f2c0e00](https://github.com/mapseekai/ogc-api/commit/f2c0e00db6dd67eaa6aaf95c5c7c623d35c214bd). The original release record left installation and exact-commit CI verification open. A later isolated consumer check installed the tag and read a landing page. Changes in [the unreleased section](../CHANGELOG.md#unreleased) require newer source.
+Import the [public subpackages](public-api.md). The tag resolves to [f2c0e00](https://github.com/mapseekai/ogc-api/commit/f2c0e00db6dd67eaa6aaf95c5c7c623d35c214bd). The original release record left installation and exact-commit CI verification open. A later isolated consumer check installed the tag and read a landing page. See the [rc.2 upgrade guide](release-v0.1.0-rc.2.md) for later fixes.
 
 ## Scope and migration
 

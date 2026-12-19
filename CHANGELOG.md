@@ -2,9 +2,7 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
-## Unreleased
-
-### [v0.1.0-rc.2](docs/release-v0.1.0-rc.2.md)
+## [v0.1.0-rc.2](docs/release-v0.1.0-rc.2.md), December 19, 2026
 
 - Keep the explicit format on process page links. If the configured query limits cannot accommodate a generated link, return 500.
 - Include the WMS copyright lists and OGC and W3C notices. Check the distributed schemas against the source manifest.
