@@ -4,23 +4,23 @@
 
 面向 Go 的模块化 OGC 协议库，将标准接口与数据查询、地图渲染、瓦片读取和作业执行分开组织。
 
-`ogc-api` 处理 WMS、WMTS 和资源式 OGC API 的请求解析、参数校验、资源描述与响应编码。应用通过小型 Go 接口接入后端能力，同一个瓦片 Reader 或地图 Renderer 可以服务于新旧协议。
+`ogc-api` 处理 WMS、WMTS、WFS、WCS 和资源式 OGC API 的请求解析、参数校验、资源描述与响应编码。应用通过小型 Go 接口接入后端能力，同一个瓦片 Reader 或地图 Renderer 可以服务于新旧协议。
 
 核心模块使用 Go 标准库。net/http、Fiber 和 Gin 的接入示例集中在 `examples/`，便于与应用已有的路由、认证和连接管理组合。
 
 [快速开始](#快速开始) · [使用示例](#使用示例) · [能力接口](#能力接口) · [架构](#架构) · [开发与验证](#开发与验证) · [文档](#文档)
 
-## 安装 v0.1.0
+## 安装 v0.2.0
 
 核心库需要 Go 1.24.0 或更高版本。在已有 Go 模块中执行以下命令。
 
 ```bash
-GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0
+GOWORK=off go get github.com/mapseekai/ogc-api@v0.2.0
 ```
 
 请导入 `github.com/mapseekai/ogc-api/api` 或 `server` 等子包。源码工作区和框架示例需要 Go 1.25.0 或更高版本。请在自己的模块中实现 HTTP 适配层，并在读取或放弃响应后调用 `Plan.Finish`。
 
-[发行说明](docs/release-v0.1.0.zh-CN.md)列出了升级步骤和支持范围。部署前请查看[已知问题](KNOWN_ISSUES.zh-CN.md)和[发布标准](docs/release-policy.zh-CN.md)。开发版已加入 WFS 和 WCS。已发布的 v0.1.0 不含这两个包，也不支持要素写入。库的测试结果不代表具体服务取得 OGC 认证。
+[发行说明](docs/release-v0.2.0.zh-CN.md)列出了升级步骤和支持范围。部署前请查看[已知问题](KNOWN_ISSUES.zh-CN.md)和[发布标准](docs/release-policy.zh-CN.md)。WFS 和 WCS 提供只读操作，暂不支持要素写入。库的测试结果不代表具体服务取得 OGC 认证。
 
 ## 协议与接入
 
@@ -306,7 +306,7 @@ go test -run '^$' \
 | [代码规范](docs/code-style.zh-CN.md) | 全局与 Go 规范、文件布局和同名测试约定 |
 | [开发环境](docs/dependency-baseline.zh-CN.md) | 工具版本、工作区与检查命令 |
 | [标准来源](docs/standards-decisions.zh-CN.md) | 协议语义、标准文档与固定 Schema |
-| [正式版 v0.1.0](docs/release-v0.1.0.zh-CN.md) | 安装、升级和[已知问题](KNOWN_ISSUES.zh-CN.md) |
+| [正式版 v0.2.0](docs/release-v0.2.0.zh-CN.md) | 安装、升级和[已知问题](KNOWN_ISSUES.zh-CN.md) |
 | [候选版本 v0.1.0-rc.2](docs/release-v0.1.0-rc.2.zh-CN.md) | 升级步骤、分页示例、[第三方声明](THIRD_PARTY_NOTICES.md) |
 | [技术预览 v0.1.0-rc.1](docs/release-v0.1.0-rc.1.zh-CN.md) | 核心库候选范围、限制与验证状态 |
 | [CITE 验证边界](docs/cite.zh-CN.md) | 历史官方结果、非官方本地修订与正式发布门禁 |

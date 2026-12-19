@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Build a Go service that publishes spatial data over OGC APIs, WMS, or WMTS. You supply the data reader, map renderer, or process executor. The library validates requests, builds discovery documents, and prepares responses for your HTTP server.
+Build a Go service that publishes spatial data over OGC APIs, WMS, WMTS, WFS, or WCS. You supply the data reader, map renderer, or process executor. The library validates requests, builds discovery documents, and prepares responses for your HTTP server.
 
 [Install](#add-the-library-to-a-go-module) · [Documentation](docs/README.md) · [Protocol support](#protocol-support) · [Go packages](docs/public-api.md) · [Changelog](CHANGELOG.md)
 
@@ -11,7 +11,7 @@ Build a Go service that publishes spatial data over OGC APIs, WMS, or WMTS. You 
 Use Go 1.25 or later for the source workspace. Run these commands in a terminal.
 
 ```sh
-git clone --branch v0.1.0 https://github.com/mapseekai/ogc-api.git
+git clone --branch v0.2.0 https://github.com/mapseekai/ogc-api.git
 cd ogc-api
 go run ./examples/ogcapi
 ```
@@ -63,13 +63,13 @@ For more requests, see [tiles, coverages, and jobs](docs/ogc-api.md). Press Ctrl
 
 ## Add the library to a Go module
 
-The core uses the Go standard library and requires Go 1.24 or later. In an existing module, install v0.1.0.
+The core uses the Go standard library and requires Go 1.24 or later. In an existing module, install v0.2.0.
 
 ```bash
-GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0
+GOWORK=off go get github.com/mapseekai/ogc-api@v0.2.0
 ```
 
-Import a package such as `github.com/mapseekai/ogc-api/api`. The module root has no Go package. See the [v0.1.0 release notes](docs/release-v0.1.0.md) for upgrade instructions.
+Import a package such as `github.com/mapseekai/ogc-api/api`. The module root has no Go package. See the [v0.2.0 release notes](docs/release-v0.2.0.md) for upgrade instructions.
 
 This program reads a landing page without opening a socket. Save it as `main.go` and run `go run main.go`. It prints `200 Roads`.
 
@@ -152,7 +152,7 @@ The example buffers a small document. For large responses, stream the body to th
 
 <!-- compatibility:end -->
 
-Review the [known issues](KNOWN_ISSUES.md) before deploying. The [release policy](docs/release-policy.md) separates library checks from OGC service certification. WFS and WCS are available in the development tree. The published v0.1.0 module excludes both and does not support feature writes. The host handles authentication, storage, reprojection, and job persistence.
+Review the [known issues](KNOWN_ISSUES.md) before deploying. The [release policy](docs/release-policy.md) separates library checks from OGC service certification. WFS and WCS support read-only requests. Feature writes remain outside the release. The host handles authentication, storage, reprojection, and job persistence.
 
 ## License
 

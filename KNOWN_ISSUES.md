@@ -1,8 +1,12 @@
-# Known issues in v0.1.0
+# Known issues in v0.2.0
 
-English · [简体中文](KNOWN_ISSUES.zh-CN.md) · [Release notes](docs/release-v0.1.0.md)
+English · [简体中文](KNOWN_ISSUES.zh-CN.md) · [Release notes](docs/release-v0.2.0.md)
 
 Use the [protocol matrix](docs/compatibility.md) to select operations. The suite results below are historical. The release checks exercise the Go library and examples. They do not certify an OGC service.
+
+## WFS and WCS interoperability
+
+The GDAL fixtures exercise WFS paging and a GeoTIFF round trip. Check the mapping of field names, feature IDs and coordinate dimensions with your client. For WCS, verify the native grid, pixel alignment and no-data values with your own raster reader. These profiles have no official ETS result.
 
 ## WMTS feature information
 

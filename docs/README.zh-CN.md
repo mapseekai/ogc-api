@@ -34,6 +34,7 @@
 
 ## 发布与符合性记录
 
+- [v0.2.0 发行说明](release-v0.2.0.zh-CN.md)
 - [v0.1.0 发行说明](release-v0.1.0.zh-CN.md)
 - [已知问题](../KNOWN_ISSUES.zh-CN.md)
 - [Go 模块发布标准](release-policy.zh-CN.md)
