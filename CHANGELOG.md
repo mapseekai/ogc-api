@@ -2,6 +2,12 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
+## [v0.1.0](docs/release-v0.1.0.md), December 19, 2026
+
+- Publish the first non-prerelease Go module. The runtime and public API match rc.2.
+- Test WMTS KVP pixel boundaries, including the exception code and locator for each axis.
+- Document the [release policy](docs/release-policy.md) and [known conformance issues](KNOWN_ISSUES.md). The Gin and Fiber examples now use rc.2 as their standalone dependency and the API comparison covers 17 packages.
+
 ## [v0.1.0-rc.2](docs/release-v0.1.0-rc.2.md), December 19, 2026
 
 - Keep the explicit format on process page links. If the configured query limits cannot accommodate a generated link, return 500.

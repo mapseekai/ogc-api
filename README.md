@@ -11,7 +11,7 @@ Build a Go service that publishes spatial data over OGC APIs, WMS, or WMTS. You 
 Use Go 1.25 or later for the source workspace. Run these commands in a terminal.
 
 ```sh
-git clone https://github.com/mapseekai/ogc-api.git
+git clone --branch v0.1.0 https://github.com/mapseekai/ogc-api.git
 cd ogc-api
 go run ./examples/ogcapi
 ```
@@ -63,13 +63,13 @@ For more requests, see [tiles, coverages, and jobs](docs/ogc-api.md). Press Ctrl
 
 ## Add the library to a Go module
 
-The core uses the Go standard library and requires Go 1.24 or later. In an existing module, install the published preview.
+The core uses the Go standard library and requires Go 1.24 or later. In an existing module, install v0.1.0.
 
 ```bash
-GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0-rc.2
+GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0
 ```
 
-Import a package such as `github.com/mapseekai/ogc-api/api`. The module root has no Go package. The [rc.2 upgrade guide](docs/release-v0.1.0-rc.2.md) covers the paging fixes and test helpers introduced in this preview.
+Import a package such as `github.com/mapseekai/ogc-api/api`. The module root has no Go package. See the [v0.1.0 release notes](docs/release-v0.1.0.md) for upgrade instructions.
 
 This program reads a landing page without opening a socket. Save it as `main.go` and run `go run main.go`. It prints `200 Roads`.
 
@@ -150,7 +150,7 @@ The example buffers a small document. For large responses, stream the body to th
 
 <!-- compatibility:end -->
 
-The [preview release notes](docs/release-v0.1.0-rc.2.md) list the tested subsets and outstanding conformance failures. Features writes, WFS, and WCS are outside this release. The host handles authentication, storage, reprojection, and job persistence.
+Review the [known issues](KNOWN_ISSUES.md) before deploying. The [release policy](docs/release-policy.md) separates library checks from OGC service certification. Features writes, WFS, and WCS are outside this release. The host handles authentication, storage, reprojection, and job persistence.
 
 ## License
 

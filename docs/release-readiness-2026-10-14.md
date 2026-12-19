@@ -2,6 +2,8 @@
 
 English · [简体中文](release-readiness-2026-10-14.zh-CN.md) · [Documentation](README.md)
 
+> Historical assessment. The [Go module release policy](release-policy.md) applies from v0.1.0. See [known issues](../KNOWN_ISSUES.md) for unresolved results.
+
 The local engineering checks passed. Protocol conformance and distribution work remained open. See the [October 15 assessment](release-readiness-2026-10-15.md) for the follow-up.
 
 ## Scope at the time

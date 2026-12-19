@@ -34,6 +34,10 @@ English · [简体中文](README.zh-CN.md)
 
 ## Release and conformance records
 
+- [v0.1.0 release notes](release-v0.1.0.md)
+- [Known issues](../KNOWN_ISSUES.md)
+- [Go module release policy](release-policy.md)
+
 - [v0.1.0-rc.2 upgrade guide](release-v0.1.0-rc.2.md)
 - [v0.1.0-rc.1 technical preview](release-v0.1.0-rc.1.md)
 - [Release assessment, October 15, 2026](release-readiness-2026-10-15.md)
