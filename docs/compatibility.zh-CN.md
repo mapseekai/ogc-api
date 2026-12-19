@@ -12,6 +12,8 @@
 | --- | --- | --- |
 | WMS GetCapabilities / GetMap / GetFeatureInfo | 1.0.0、1.1.0、1.1.1、1.3.0 · GET KVP | 请求、目录、XML 与端到端测试 |
 | WMTS GetCapabilities / GetTile / GetFeatureInfo | 1.0.0 · GET KVP / REST | 请求、目录、XML 与端到端测试 |
+| WFS GetCapabilities / DescribeFeatureType / GetFeature | 2.0.0，只读 | GET KVP 和 POST XML、GML 3.2、GeoJSON、ResourceId 和标量比较 |
+| WCS GetCapabilities / DescribeCoverage / GetCoverage | 1.0.0，GET KVP | 原生 CRS 下北向上网格的窗口查询，GeoTIFF 由宿主编码 |
 | OGC API Common | 1.0 · JSON 资源发现 / OpenAPI 3.0.3 文档 | 资源、快照、缓存与 HTTP 回归 |
 | OGC API Features | Part 1 / 1.0.1 · 只读 GeoJSON 查询 | bbox、datetime、limit 截断、属性过滤、游标及显式 offset 扩展、流式结果；集合目录可选分页 |
 | OGC API Features CRS | Part 2 / 1.0.1 · 显式多坐标系 profile | 原生轴序/维度、独立bbox/输出CRS、Content-Crs；实际转换由Reader负责 |
@@ -116,3 +118,26 @@ WMS 1.0.0 的显式 XML 异常使用 `EXCEPTIONS=WMS_XML`，根节点为 `WMTExc
 Processes 原始多输出由执行文档选择各输出格式，并按 Part 1 要求29返回 `multipart/related`，不以外层 Accept 改变该固定封装。单输出和 document 仍校验 Accept。引擎编码的异常支持协商 `application/json` / `application/problem+json`，默认保留后者，并返回 `Vary: Accept`。
 
 条件/编码输入、200/204/304 策略和宿主交付前复核详见 [条件响应接入](conditional-responses.zh-CN.md)。
+
+## 只读 WFS 与 WCS
+
+为每个授权目录创建独立入口。两个包都返回响应计划。发送完成或中断时调用计划的 `Finish` 方法。
+
+| 入口 | 宿主职责 | 支持范围 |
+| --- | --- | --- |
+| [wfs.New](../wfs/engine.go) | 声明应用命名空间、集合和字段。Reader 按条件查询，返回当前页和匹配总数。 | GetFeature 每次查询一种要素类型。坐标采用 CRS84 或 CRS84h。hits 仅返回总数。 |
+| [wcs.New](../wcs/service.go) | 发布原生网格和格式。Reader 按窗口读取、重采样并编码。 | 二维北向上网格。EPSG:4326 经度在前。尺寸参数使用 WIDTH 和 HEIGHT，或 RESX 和 RESY。 |
+
+WFS 使用 `wfs.XMLName` 映射保留字段和非法 XML 名称，调用 `wfs.OriginalName` 可还原。Reader 使用原始字段名。跨页查询应保持要素 ID 稳定。WCS 接受与覆盖有正面积交集的窗口。覆盖之外的像元由宿主填入无数据值。
+
+安装 `ogrinfo`、`gdal_create` 和 `gdalinfo` 后，运行 `OGC_TEST_GDAL=1 go test -count=1 ./wfs ./wcs`，可验证通过本地 HTTP 分页读取 WFS 以及 GeoTIFF 往返读写。
+
+## WMS 和 WMTS 发布选项
+
+两个协议包均提供 `EncodeCapabilitiesWithMetadata`。WMS 1.3.0 发布单图层时，启用 `NamedRootLayer` 可直接使用命名根图层。`OnlineResource` 指定服务地址，`OperationEndpoints` 指定各操作地址。WMTS 用 `WGS84Bounds` 设置图层范围。每个 `MatrixOrder` 必须恰好包含对应矩阵集的全部 ID，Limits 按同一顺序输出。
+
+已解码的多值参数用 `kvp.FromValues`，已拆分且包含字面逗号的列表用 `kvp.FromDecoded`。宿主应在解码前限制原始输入大小。把结果交给 `ParseParamsWithPolicy`。原始查询串可直接使用 `ParseWithPolicy`。零值策略沿用原解析规则。`exception.EncodeWithPolicy` 可定制报告版本、公开字段、媒体类型和 HTTP 状态。
+
+使用托管引擎时，可在 `server.NewWithOptions` 中设置解析规则、WMS 元数据和异常策略。WMTS 发布元数据由 `server.NewSnapshotWithWMTSMetadata` 设置。已解码的 `kvp.Params` 传给 `Engine.HandleParams`。
+
+托管 WMS 开放 GetCapabilities 时也必须开放 GetMap。WMTS 可启用 `IgnoreEmptyAcceptLists` 忽略单个空 ACCEPTVERSIONS 或 ACCEPTFORMATS，重复参数仍会报错。

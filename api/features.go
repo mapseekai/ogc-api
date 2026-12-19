@@ -20,7 +20,7 @@ func (e *Engine) featureResponse(ctx context.Context, input Input, snapshot *Sna
 	if collection.features == nil {
 		return nil, operation, common.ErrNotFound
 	}
-	if _, err := common.Negotiate(input.Accept, values["f"], []string{common.GeoJSON}); err != nil {
+	if _, err := e.negotiate(input.Accept, values["f"], []string{common.GeoJSON}); err != nil {
 		return nil, operation, err
 	}
 	request := features.Request{CollectionID: strings.Clone(parts[1])}

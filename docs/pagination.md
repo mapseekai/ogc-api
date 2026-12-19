@@ -7,7 +7,7 @@ Follow the response link with `rel="next"` until it disappears. A full page can 
 | Route | How to enable paging | Position | Limit above maximum |
 | --- | --- | --- | --- |
 | `/collections/{id}/items` | Reader supplies a cursor or enables offsets | Opaque cursor or public offset | Cap at maximum |
-| `/collections` | Set `Catalog.CollectionPaging` | Public offset | Reject |
+| `/collections` | Set `Catalog.CollectionPaging` | Public offset | Reject by default, cap with `ClampLimit` |
 | `/processes` | Automatic above 10 processes or with explicit parameters | Numeric cursor | Reject |
 
 Default page sizes are 10 with a maximum of 1,000. Collections and feature services can override them. Limits must be positive integers.
@@ -35,9 +35,15 @@ For expensive descriptions, implement [CollectionMetadataProvider](../api/collec
 - `Collections(ctx, scope, query)` reads one visible page.
 - `Collection(ctx, scope, id)` retrieves one description without scanning the directory.
 
-Register IDs and capabilities in the same authorized snapshot. The provider can fill in metadata but cannot publish new routes. A collection on a different page remains addressable. Publish another snapshot to change the available IDs.
+By default, register IDs and capabilities in the same authorized snapshot. The provider can fill in metadata but cannot publish new routes. A collection on a different page remains addressable. Publish another snapshot to change the available IDs.
 
 When filtering hides an entire page, supply an advancing `NextOffset` if the scan continues. A previous position must go backwards. Count only visible collections in `NumberMatched` or omit it. Invalid provider metadata produces a 500 response.
+
+## Resolve collections on demand
+
+Set `Catalog.ResolveCollection` and `CollectionPaging.Provider` together. The directory supplies visible IDs and positions. The resolver supplies metadata and capability bindings for each ID on the page. A direct request calls the resolver once without listing the directory or calling the provider's `Collection` method. Return `common.ErrNotFound` for hidden IDs. The engine regenerates links from the public URL. It resolves each request before testing its ETag.
+
+For a nested group, set `Catalog.BaseURL` to the complete public URL, such as `https://example.org/gis/groups/north/roads`. Pass only the current authorized bindings to `api.EncodeDiscovery`. Its landing page, conformance and OpenAPI documents describe that selection. The function never calls the resolver. Rebuild the documents after a permission change. Set `Catalog.PreserveEmptyText` to include empty titles and descriptions.
 
 ## Page a process directory
 

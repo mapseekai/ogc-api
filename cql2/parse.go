@@ -38,7 +38,7 @@ func Parse(input string, language Language, options Options) (Expression, error)
 	var expression Expression
 	switch language {
 	case Text:
-		expression, err = parseText(input, limits)
+		expression, err = parseText(input, limits, options.QuotedPropertyNames)
 	case JSON:
 		expression, err = parseJSON(input, limits)
 	default:

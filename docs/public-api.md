@@ -6,6 +6,7 @@ Import subpackages of `github.com/mapseekai/ogc-api`. The core requires Go 1.24.
 
 | Packages | Contract | Available in |
 | --- | --- | --- |
+| `wfs`, `wcs` | Read-only feature queries and native-grid coverage retrieval | Unreleased |
 | `api`, `server`, `response` | Engines, snapshots, response ownership, and completion | v0.1.0-rc.1 |
 | `common`, `cql2`, `features` | Resource metadata, typed filters, and read-only feature queries | v0.1.0-rc.1 |
 | `tiles`, `maps`, `coverages`, `processes` | Providers for tiles, rendering, draft coverage reads, and execution | v0.1.0-rc.1 |

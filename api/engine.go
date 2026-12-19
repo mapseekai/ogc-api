@@ -20,7 +20,7 @@ import (
 func (e *Engine) Handle(parent context.Context, input Input) (plan *response.Plan, resultErr error) {
 	if !e.gate.Acquire() {
 		e.observe(Event{Stage: "reject", Operation: "admission", Scope: input.Scope, Status: 503, Error: common.ErrUnavailable})
-		return errorPlan(common.ErrUnavailable, input.Accept)
+		return e.errorPlan(common.ErrUnavailable, input.Accept)
 	}
 	ctx, cancel := response.Timeout(parent, e.config.Timeout)
 	handedOff := false
@@ -70,7 +70,7 @@ func (e *Engine) Handle(parent context.Context, input Input) (plan *response.Pla
 			plan = nil
 		}
 		var err error
-		plan, err = errorPlan(diagnostic, input.Accept)
+		plan, err = e.errorPlan(diagnostic, input.Accept)
 		if err != nil {
 			return nil, err
 		}
@@ -147,22 +147,51 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 			return e.processList(input, snapshot, values)
 		}
 	}
+	resolved := false
 	if paging := snapshot.collectionPaging; paging != nil {
 		if path == "/collections" {
 			return e.collectionList(ctx, input, snapshot, values)
 		}
-		if paging.Provider != nil && len(parts) == 2 && parts[0] == "collections" {
+		if snapshot.resolve != nil && (isCollectionResource(parts) || isCollectionDocument(parts)) {
+			if input.Method != "GET" && input.Method != "HEAD" {
+				return e.methodPlan("GET, HEAD"), "collection", nil
+			}
+			if isCollectionDocument(parts) {
+				if err := values.Only("f"); err != nil {
+					return nil, "collection", err
+				}
+				offered := []string{common.JSON}
+				if len(parts) == 3 && (parts[2] == "queryables" || parts[2] == "schema") {
+					offered = []string{"application/schema+json", common.JSON}
+				}
+				if _, err := e.negotiate(input.Accept, values["f"], offered); err != nil {
+					return nil, "collection", err
+				}
+			} else if parts[2] == "items" {
+				if _, err := e.negotiate(input.Accept, values["f"], []string{common.GeoJSON}); err != nil {
+					return nil, "features.items", err
+				}
+			}
+			resolved = true
+			snapshot, err = snapshot.resolveCollection(ctx, input.Scope, parts[1], limits.MaxDocumentBytes)
+			if err != nil {
+				return nil, "collection", err
+			}
+		} else if paging.Provider != nil && len(parts) == 2 && parts[0] == "collections" {
 			return e.collectionDescription(ctx, input, snapshot, parts[1], values)
 		}
 	}
 	if doc, ok := snapshot.documents[path]; ok {
-		plan, err := metadataResponse(input, values, snapshot, doc)
+		if resolved {
+			doc.etag = scopedETag(input, values, doc.data)
+		}
+		plan, err := e.metadataResponse(input, values, snapshot, doc)
 		return plan, "metadata", err
 	}
 	switch {
 	case path == "/map" && snapshot.portrayal != nil:
 		if input.Method != "GET" && input.Method != "HEAD" {
-			return methodPlan("GET, HEAD"), "maps.map", nil
+			return e.methodPlan("GET, HEAD"), "maps.map", nil
 		}
 		return e.mapResponse(ctx, input, snapshot, "", values)
 	case len(parts) == 3 && parts[0] == "processes" && parts[2] == "execution":
@@ -177,7 +206,7 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 			return nil, "collection", common.ErrNotFound
 		}
 		if input.Method != "GET" && input.Method != "HEAD" {
-			return methodPlan("GET, HEAD"), "collection", nil
+			return e.methodPlan("GET, HEAD"), "collection", nil
 		}
 		switch parts[2] {
 		case "map":
@@ -191,6 +220,21 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 		}
 	}
 	return nil, "routing", common.ErrNotFound
+}
+
+func isCollectionDocument(parts []string) bool {
+	if len(parts) < 2 || parts[0] != "collections" {
+		return false
+	}
+	switch len(parts) {
+	case 2:
+		return true
+	case 3:
+		return parts[2] == "queryables" || parts[2] == "schema" || parts[2] == "tiles"
+	case 4:
+		return parts[2] == "tiles" || parts[2] == "coverage" && (parts[3] == "domainset" || parts[3] == "rangetype")
+	}
+	return false
 }
 
 // Match the entire dynamic route before checking methods or invoking providers.
@@ -209,9 +253,9 @@ func isCollectionResource(parts []string) bool {
 	return false
 }
 
-func metadataResponse(input Input, values common.Query, snapshot *Snapshot, doc document) (*response.Plan, error) {
+func (e *Engine) metadataResponse(input Input, values common.Query, snapshot *Snapshot, doc document) (*response.Plan, error) {
 	if input.Method != "GET" && input.Method != "HEAD" {
-		return methodPlan("GET, HEAD"), nil
+		return e.methodPlan("GET, HEAD"), nil
 	}
 	if err := values.Only("f"); err != nil {
 		return nil, err
@@ -220,7 +264,7 @@ func metadataResponse(input Input, values common.Query, snapshot *Snapshot, doc 
 	if doc.media != common.JSON {
 		offered = append(offered, common.JSON)
 	}
-	media, err := common.Negotiate(input.Accept, values["f"], offered)
+	media, err := e.negotiate(input.Accept, values["f"], offered)
 	if err != nil {
 		return nil, err
 	}
@@ -275,26 +319,48 @@ func canonicalPath(parts []string) string {
 	return "/" + strings.Join(encoded, "/")
 }
 
-func errorPlan(err error, accept string) (*response.Plan, error) {
+func (e *Engine) negotiate(accept, format string, offered []string) (string, error) {
+	if e.config.RequireAccept {
+		return common.NegotiateIntersection(accept, format, offered)
+	}
+	return common.Negotiate(accept, format, offered)
+}
+
+func (e *Engine) errorPlan(err error, accept string) (*response.Plan, error) {
 	public := common.PublicError(err)
-	data, encodeErr := jsonutil.Marshal(public.Problem(), 64<<10)
+	problem := public.Problem()
+	if customize := e.config.CustomizeProblem; customize != nil {
+		candidate := customize(problem)
+		if candidate.Status >= 400 && candidate.Status <= 599 && candidate.Title != "" && candidate.Type != "" && jsonutil.CheckSize(candidate, 64<<10) == nil {
+			problem = candidate
+		}
+	}
+	data, encodeErr := jsonutil.Marshal(problem, 64<<10)
 	if encodeErr != nil {
 		return nil, encodeErr
 	}
 	media, negotiationErr := common.Negotiate(accept, "", []string{common.ProblemJSON, common.JSON})
-	if negotiationErr != nil {
+	if negotiationErr != nil || e.config.CustomizeProblem != nil {
 		media = common.ProblemJSON
 	}
-	plan := response.New(public.Status, response.Bytes(media, data))
+	plan := response.New(problem.Status, response.Bytes(media, data))
 	plan.Headers["Vary"] = "Accept"
 	plan.ProtocolError = err
-	if public.Status == 503 {
+	if problem.Status == 503 {
 		plan.Headers["Retry-After"] = "1"
 	}
 	return plan, nil
 }
 
-func methodPlan(allow string) *response.Plan {
+func (e *Engine) methodPlan(allow string) *response.Plan {
+	if e.config.CustomizeProblem != nil {
+		plan, err := e.errorPlan(&common.Error{Status: 405, Code: "MethodNotAllowed", Description: "Method is not available"}, "")
+		if err == nil {
+			plan.Headers["Allow"] = allow
+			return plan
+		}
+	}
+
 	plan := response.New(405, response.Bytes(common.ProblemJSON, []byte(`{"type":"about:blank","title":"Method Not Allowed","status":405,"code":"MethodNotAllowed","description":"Method is not available"}`)))
 	plan.Headers["Allow"] = allow
 	return plan

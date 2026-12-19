@@ -154,3 +154,10 @@ func Replace(publication *api.AtomicCatalog, catalog api.Catalog) error {
 ```
 
 Keep previous providers alive until [in-flight responses finish](high-concurrency.md). Add `Catalog.ConformsTo` entries only for classes you verified on the deployment.
+
+## Optional resource policies
+
+- Set `api.Config.RequireAccept` or call `common.NegotiateIntersection` to require both `f` and `Accept`. An unknown format returns 400. An excluded representation returns 406. By default, `f` takes precedence. `Config.CustomizeProblem` receives a copy of the public problem. Return a 4xx or 5xx status and public fields for an `application/problem+json` response.
+- Set `cql2.Options.QuotedPropertyNames` or `features.FilterOptions.QuotedPropertyNames` to match `"road name"` and `"a""b"` against declared queryables. Escaped quotes decode once.
+- Use `common.DatetimeOptions.Parse` or set `features.Options.Datetime` for strict timestamps. `AllowLeapSecond` accepts second 60 only at 23:59 UTC on June 30 or December 31. It checks the time window without consulting a historical leap table.
+- Call `features.EncodeCollection` before sending headers to validate a full page. Supply positive limits for count, bytes per feature, and total bytes. The encoder closes the page on success and failure. Keep `features.Stream` for incremental delivery.

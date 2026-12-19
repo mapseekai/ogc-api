@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/mapseekai/ogc-api/adaptertest"
 	"github.com/mapseekai/ogc-api/examples/demo"
 	"github.com/mapseekai/ogc-api/exception"
+	"github.com/mapseekai/ogc-api/kvp"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/response"
 	"github.com/mapseekai/ogc-api/server"
@@ -765,6 +767,127 @@ func TestObserverPanicReleasesTransferredBody(t *testing.T) {
 				t.Fatalf("resource ownership lost after %s observer panic: closes=%d context-error=%v", stage, closed, ctxErr)
 			}
 		})
+	}
+}
+
+func TestManagedWMSRequiresAdvertisedMap(t *testing.T) {
+	opts := server.Options{WMSParsing: wms.ParsePolicy{AllowedOperations: []owscore.Operation{owscore.GetCapabilities}}}
+	if _, err := server.NewWithOptions(makeConfig(t), opts); err == nil {
+		t.Fatal("managed capabilities would advertise a disabled GetMap")
+	}
+	opts.WMSParsing.AllowedOperations = []owscore.Operation{owscore.GetMap}
+	if _, err := server.NewWithOptions(makeConfig(t), opts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestManagedCompatibilityOptions(t *testing.T) {
+	mapCatalog, tileCatalog := demo.Catalogs()
+	metadata := wmts.CapabilitiesMetadata{
+		WGS84Bounds: map[string][4]float64{"world": {-121, -30, 165, 88}},
+		MatrixOrder: map[string][]string{"local": {"L00", "10m"}},
+	}
+	snapshot, err := server.NewSnapshotWithWMTSMetadata(&mapCatalog, &tileCatalog, metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata.WGS84Bounds["world"] = [4]float64{}
+	metadata.MatrixOrder["local"][0] = "not-a-matrix"
+
+	config := makeConfig(t)
+	config.Catalog = server.Static(snapshot)
+	config.Limits.MaxParameters = 12
+	opts := server.Options{
+		WMSParsing: wms.ParsePolicy{
+			AllowedOperations: []owscore.Operation{owscore.GetCapabilities, owscore.GetMap},
+			IgnoreServiceCase: true,
+		},
+		WMTSParsing: wmts.ParsePolicy{AcceptApplicationXML: true, FoldKeywords: true},
+		WMSCapabilities: wms.CapabilitiesMetadata{
+			NamedRootLayer: true,
+			OperationEndpoints: map[owscore.Operation]string{
+				owscore.GetMap: "https://public.example.test/map?edition=1&preview=2",
+			},
+		},
+		Exceptions: map[owscore.Protocol]exception.Policy{
+			owscore.WMTS: {
+				Version: "1.0.0",
+				Customize: func(_ owscore.Meta, _ owscore.Kind, details exception.Details) exception.Details {
+					details.ContentType = "application/xml"
+					details.IncludeLocator = true
+					return details
+				},
+			},
+		},
+	}
+	e, err := server.NewWithOptions(config, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.WMSParsing.AllowedOperations[0] = owscore.GetFeatureInfo
+	opts.WMSCapabilities.OperationEndpoints[owscore.GetMap] = "https://public.example.test/new"
+	delete(opts.Exceptions, owscore.WMTS)
+
+	params, err := kvp.FromValues(url.Values{"service": {"wms"}, "request": {"GetCapabilities"}}, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := e.HandleParams(context.Background(), server.Input{Method: "GET"}, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := readPlan(t, plan)
+	var wmsDoc struct {
+		Layer struct {
+			Name      string `xml:"Name"`
+			Queryable string `xml:"queryable,attr"`
+		} `xml:"Capability>Layer"`
+		Info *struct{} `xml:"Capability>Request>GetFeatureInfo"`
+	}
+	if err := xml.Unmarshal(data, &wmsDoc); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Status != 200 || wmsDoc.Layer.Name != "world" || wmsDoc.Layer.Queryable != "0" || wmsDoc.Info != nil ||
+		!bytes.Contains(data, []byte("/map?edition=1&amp;preview=2&amp;")) {
+		t.Fatalf("WMS publication %d: %s", plan.Status, data)
+	}
+
+	plan, err = e.Handle(context.Background(), server.Input{
+		Method: "GET", RawQuery: "SERVICE=wmts&REQUEST=GETCAPABILITIES&ACCEPTFORMATS=application/xml",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = readPlan(t, plan)
+	first := bytes.Index(data, []byte("<ows:Identifier>L00</ows:Identifier>"))
+	second := bytes.Index(data, []byte("<ows:Identifier>10m</ows:Identifier>"))
+	if !bytes.Contains(data, []byte("<ows:LowerCorner>-121 -30</ows:LowerCorner>")) || first < 0 || second <= first ||
+		plan.Status != 200 || plan.Headers["Content-Type"] != "application/xml" {
+		t.Fatalf("WMTS publication %d: %s", plan.Status, data)
+	}
+	plan, err = e.Handle(context.Background(), server.Input{
+		Method: "GET", RawQuery: "SERVICE=WMTS&REQUEST=GetCapabilities&ACCEPTVERSIONS=0.0.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = readPlan(t, plan)
+	if plan.Status != 400 || plan.Headers["Content-Type"] != "application/xml" ||
+		!bytes.Contains(data, []byte(`version="1.0.0">`)) || !bytes.Contains(data, []byte(`locator="ACCEPTVERSIONS"`)) {
+		t.Fatalf("WMTS exception %d: %s", plan.Status, data)
+	}
+
+	params, err = kvp.FromValues(url.Values{"extra": make([]string, 13)}, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err = e.HandleParams(context.Background(), server.Input{Method: "GET", Protocol: owscore.WMTS}, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readPlan(t, plan)
+	if plan.Status != 414 || owscore.PublicError(plan.ProtocolError).Kind != owscore.TooLarge {
+		t.Fatalf("decoded query exceeded the engine limit: %d %v", plan.Status, plan.ProtocolError)
 	}
 }
 

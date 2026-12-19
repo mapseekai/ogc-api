@@ -11,7 +11,7 @@ import (
 func Negotiate(accept, format string, offered []string) (string, error) {
 	if format != "" {
 		for _, media := range offered {
-			if format == media || format == formatAlias(media) || (format == "json" && media == GeoJSON) {
+			if matchesFormat(format, media) {
 				return media, nil
 			}
 		}
@@ -69,6 +69,28 @@ func Negotiate(accept, format string, offered []string) (string, error) {
 		return "", notAcceptable()
 	}
 	return best, nil
+}
+
+// NegotiateIntersection requires an offered representation to satisfy both f
+// and Accept. An unknown f returns 400 before Accept exclusions return 406.
+func NegotiateIntersection(accept, format string, offered []string) (string, error) {
+	if format == "" {
+		return Negotiate(accept, "", offered)
+	}
+	var candidates []string
+	for _, media := range offered {
+		if matchesFormat(format, media) {
+			candidates = append(candidates, media)
+		}
+	}
+	if len(candidates) == 0 {
+		return "", Invalid("f")
+	}
+	return Negotiate(accept, "", candidates)
+}
+
+func matchesFormat(format, media string) bool {
+	return format == media || format == formatAlias(media) || (format == "json" && media == GeoJSON)
 }
 
 type mediaRange struct {

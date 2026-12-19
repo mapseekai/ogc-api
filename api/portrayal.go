@@ -66,7 +66,7 @@ func (e *Engine) mapResponse(ctx context.Context, input Input, snapshot *Snapsho
 	if err != nil {
 		return nil, operation, err
 	}
-	request.Format, err = common.Negotiate(input.Accept, values["f"], service.Formats)
+	request.Format, err = e.negotiate(input.Accept, values["f"], service.Formats)
 	if err != nil {
 		return nil, operation, err
 	}
@@ -114,7 +114,7 @@ func (e *Engine) coverageResponse(ctx context.Context, input Input, collection c
 		return nil, operation, err
 	}
 	request.CollectionID = collectionID
-	request.Format, err = common.Negotiate(input.Accept, values["f"], service.Formats)
+	request.Format, err = e.negotiate(input.Accept, values["f"], service.Formats)
 	if err != nil {
 		return nil, operation, err
 	}

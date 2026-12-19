@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,8 +29,19 @@ const errorResponseTimeout = time.Second
 // Ownership passes to the transport only on a successful return. The transport
 // must call Plan.Finish. Callback panics propagate after untransferred resources are cleaned up.
 func (e *Engine) Handle(parent context.Context, input Input) (plan *response.Plan, resultErr error) {
+	return e.handle(parent, input, nil)
+}
+
+// HandleParams dispatches a request from bounded, previously decoded parameters.
+// It uses params in place of Input.RawQuery and rechecks the engine's input
+// limits. A host must bound the raw query before decoding in its own adapter.
+func (e *Engine) HandleParams(parent context.Context, input Input, params kvp.Params) (*response.Plan, error) {
+	input.RawQuery = params.RawQuery()
+	return e.handle(parent, input, &params)
+}
+
+func (e *Engine) handle(parent context.Context, input Input, decoded *kvp.Params) (plan *response.Plan, resultErr error) {
 	if !e.gate.Acquire() {
-		e.observe(Event{Stage: "reject", Meta: owscore.Meta{Protocol: input.Protocol, Binding: input.Binding}, Status: 503, Error: owscore.Fail(owscore.Unavailable, "", "Service capacity is temporarily exhausted")})
 		meta := owscore.Meta{Protocol: input.Protocol, Binding: input.Binding}
 		if meta.Protocol == owscore.WMS {
 			meta.Version = "1.3.0"
@@ -37,10 +49,14 @@ func (e *Engine) Handle(parent context.Context, input Input) (plan *response.Pla
 		if meta.Protocol == owscore.WMTS {
 			meta.Version = "1.0.0"
 		}
-		plan, err := exception.Encode(meta, owscore.Fail(owscore.Unavailable, "", "Service capacity is temporarily exhausted"))
+		failure := owscore.Fail(owscore.Unavailable, "", "Service capacity is temporarily exhausted")
+		plan, err := e.encodeException(meta, failure)
+		status := 503
 		if plan != nil {
 			plan.Headers["Retry-After"] = "1"
+			status = plan.Status
 		}
+		e.observe(Event{Stage: "reject", Meta: owscore.Meta{Protocol: input.Protocol, Binding: input.Binding}, Status: status, Error: failure})
 		return plan, err
 	}
 	ctx, cancel := response.Timeout(parent, e.config.Timeout)
@@ -103,51 +119,62 @@ func (e *Engine) Handle(parent context.Context, input Input) (plan *response.Pla
 		return plan, nil
 	}
 	if len(input.Accept)+len(input.IfNoneMatch)+len(input.AcceptEncoding) > e.config.MaxHeaderBytes {
-		return exception.Encode(meta, owscore.Fail(owscore.TooLarge, "HEADERS", "Request headers exceed the configured limit"))
+		return e.encodeException(meta, owscore.Fail(owscore.TooLarge, "HEADERS", "Request headers exceed the configured limit"))
 	}
 	conditions := response.Conditions{IfNoneMatch: input.IfNoneMatch, AcceptEncoding: input.AcceptEncoding}
 	if len(input.EscapedPath) > e.config.Limits.MaxPathBytes {
-		return exception.Encode(meta, owscore.Fail(owscore.TooLarge, "PATH", "Path exceeds the configured limit"))
+		return e.encodeException(meta, owscore.Fail(owscore.TooLarge, "PATH", "Path exceeds the configured limit"))
 	}
-	params, err := kvp.Parse(input.RawQuery, e.config.Limits)
+	var params kvp.Params
+	var err error
+	if decoded == nil {
+		params, err = kvp.Parse(input.RawQuery, e.config.Limits)
+	} else {
+		params = *decoded
+		err = params.CheckLimits(e.config.Limits)
+	}
 	if err != nil {
-		return exception.Encode(meta, err)
+		return e.encodeException(meta, err)
 	}
 	if meta.Protocol == "" {
 		service, _, err := params.One("SERVICE")
 		if err != nil {
-			return exception.Encode(meta, err)
+			return e.encodeException(meta, err)
 		}
-		if service != "WMS" && service != "WMTS" {
-			return exception.Encode(meta, owscore.Missing("SERVICE"))
+		switch {
+		case service == "WMS" || e.options.WMSParsing.IgnoreServiceCase && kvp.Key(service) == "WMS":
+			meta.Protocol = owscore.WMS
+		case service == "WMTS" || e.options.WMTSParsing.FoldKeywords && kvp.Key(service) == "WMTS":
+			meta.Protocol = owscore.WMTS
+		default:
+			return e.encodeException(meta, owscore.Missing("SERVICE"))
 		}
-		meta.Protocol = owscore.Protocol(service)
 	}
 	if meta.Binding != owscore.KVP && meta.Binding != owscore.REST {
-		return exception.Encode(meta, owscore.Invalid("BINDING"))
+		return e.encodeException(meta, owscore.Invalid("BINDING"))
 	}
 	if (meta.Protocol == owscore.WMS && e.config.WMSURL == "") || (meta.Protocol == owscore.WMTS && e.config.WMTSURL == "") {
-		return exception.Encode(meta, owscore.Fail(owscore.UnsupportedOperation, "SERVICE", "Service is not available"))
+		return e.encodeException(meta, owscore.Fail(owscore.UnsupportedOperation, "SERVICE", "Service is not available"))
 	}
 	snapshot, err := e.config.Catalog(ctx, input.Scope)
 	if err != nil {
-		return exception.Encode(meta, err)
+		return e.encodeException(meta, err)
 	}
 	if snapshot == nil {
-		return exception.Encode(meta, errors.New("catalog provider returned nil"))
+		return e.encodeException(meta, errors.New("catalog provider returned nil"))
 	}
 	var expected string
 	switch meta.Protocol {
 	case owscore.WMS:
 		if meta.Binding != owscore.KVP {
-			return exception.Encode(meta, owscore.Invalid("BINDING"))
+			return e.encodeException(meta, owscore.Invalid("BINDING"))
 		}
 		if snapshot.wms == nil {
-			return exception.Encode(meta, owscore.Fail(owscore.UnsupportedOperation, "SERVICE", "Service is not available"))
+			return e.encodeException(meta, owscore.Fail(owscore.UnsupportedOperation, "SERVICE", "Service is not available"))
 		}
 		opts := e.config.WMS
 		opts.AxisResolver = snapshot.wms.Axis
-		request, parseErr := wms.ParseParams(params, opts)
+		request, parseErr := wms.ParseParamsWithPolicy(params, opts, e.options.WMSParsing)
 		meta = request.Meta
 		if parseErr != nil {
 			return e.wmsError(meta, params, parseErr)
@@ -161,27 +188,27 @@ func (e *Engine) Handle(parent context.Context, input Input) (plan *response.Pla
 		payload, expected, err = e.handleWMS(ctx, snapshot.wms, request)
 	case owscore.WMTS:
 		if snapshot.wmts == nil {
-			return exception.Encode(meta, owscore.Fail(owscore.UnsupportedOperation, "SERVICE", "Service is not available"))
+			return e.encodeException(meta, owscore.Fail(owscore.UnsupportedOperation, "SERVICE", "Service is not available"))
 		}
 		var request *wmts.Request
 		if meta.Binding == owscore.REST {
 			if e.rest == nil {
-				return exception.Encode(meta, owscore.Fail(owscore.NotFound, "PATH", "Resource does not exist"))
+				return e.encodeException(meta, owscore.Fail(owscore.NotFound, "PATH", "Resource does not exist"))
 			}
 			path := input.EscapedPath
 			if e.restPrefix != "" {
 				if !strings.HasPrefix(path, e.restPrefix+"/") {
-					return exception.Encode(meta, owscore.Fail(owscore.NotFound, "PATH", "Resource does not exist"))
+					return e.encodeException(meta, owscore.Fail(owscore.NotFound, "PATH", "Resource does not exist"))
 				}
 				path = strings.TrimPrefix(path, e.restPrefix)
 			}
 			request, err = e.rest.MatchParams(path, params)
 		} else {
-			request, err = wmts.ParseParams(params, owscore.KVP)
+			request, err = wmts.ParseParamsWithPolicy(params, owscore.KVP, e.options.WMTSParsing)
 		}
 		meta = request.Meta
 		if err != nil {
-			return exception.Encode(meta, err)
+			return e.encodeException(meta, err)
 		}
 		if request.Tile != nil {
 			request.Tile.Conditions = conditions
@@ -189,9 +216,9 @@ func (e *Engine) Handle(parent context.Context, input Input) (plan *response.Pla
 		if request.FeatureInfo != nil {
 			request.FeatureInfo.Conditions = conditions
 		}
-		payload, expected, err = e.handleWMTS(ctx, snapshot.wmts, request)
+		payload, expected, err = e.handleWMTS(ctx, snapshot.wmts, *snapshot.wmtsMetadata, request)
 	default:
-		return exception.Encode(meta, owscore.Invalid("SERVICE"))
+		return e.encodeException(meta, owscore.Invalid("SERVICE"))
 	}
 	e.observe(Event{Stage: "business", Meta: meta, Elapsed: time.Since(started), Error: err})
 	if err == nil {
@@ -229,7 +256,7 @@ func (e *Engine) Handle(parent context.Context, input Input) (plan *response.Pla
 		if meta.Protocol == owscore.WMS {
 			return e.wmsError(meta, params, err)
 		}
-		return exception.Encode(meta, err)
+		return e.encodeException(meta, err)
 	}
 	return plan, nil
 }
@@ -249,12 +276,13 @@ func (e *Engine) handleWMS(ctx context.Context, catalog *wms.Catalog, request *w
 		if e.config.CapabilitiesMode == Encoded {
 			return e.encoded(ctx, &CapabilitiesRequest{Meta: r.Meta, WMS: r}, expected)
 		}
-		data, err := wms.EncodeCapabilities(*catalog, wms.CapabilitiesOptions{
+		operations := e.options.WMSParsing.AllowedOperations
+		data, err := wms.EncodeCapabilitiesWithMetadata(*catalog, wms.CapabilitiesOptions{
 			Version:     r.Version,
 			Endpoint:    e.config.WMSURL,
-			FeatureInfo: e.config.Handlers.GetWMSFeatureInfo != nil,
+			FeatureInfo: e.config.Handlers.GetWMSFeatureInfo != nil && (len(operations) == 0 || slices.Contains(operations, owscore.GetFeatureInfo)),
 			Limits:      e.config.Limits,
-		})
+		}, e.options.WMSCapabilities)
 		return response.Bytes(expected, data), expected, err
 	case owscore.GetMap:
 		r := request.Map
@@ -286,7 +314,7 @@ func (e *Engine) handleWMS(ctx context.Context, catalog *wms.Catalog, request *w
 	return empty, "", owscore.Fail(owscore.UnsupportedOperation, "REQUEST", "Operation is unavailable")
 }
 
-func (e *Engine) handleWMTS(ctx context.Context, catalog *wmts.Catalog, request *wmts.Request) (response.Payload, string, error) {
+func (e *Engine) handleWMTS(ctx context.Context, catalog *wmts.Catalog, metadata wmts.CapabilitiesMetadata, request *wmts.Request) (response.Payload, string, error) {
 	var empty response.Payload
 	switch request.Operation {
 	case owscore.GetCapabilities:
@@ -295,10 +323,14 @@ func (e *Engine) handleWMTS(ctx context.Context, catalog *wmts.Catalog, request 
 		if err != nil {
 			return empty, "", err
 		}
-		if e.config.CapabilitiesMode == Encoded && !minimal {
-			return e.encoded(ctx, &CapabilitiesRequest{Meta: r.Meta, WMTS: r}, "text/xml")
+		media := "text/xml"
+		if r.Binding == owscore.KVP {
+			media = e.options.WMTSParsing.CapabilitiesMediaType(r.AcceptFormats)
 		}
-		data, err := wmts.EncodeCapabilities(*catalog, wmts.CapabilitiesOptions{
+		if e.config.CapabilitiesMode == Encoded && !minimal {
+			return e.encoded(ctx, &CapabilitiesRequest{Meta: r.Meta, WMTS: r}, media)
+		}
+		data, err := wmts.EncodeCapabilitiesWithMetadata(*catalog, wmts.CapabilitiesOptions{
 			Endpoint:      e.config.WMTSURL,
 			PublicBaseURL: e.config.RESTBaseURL,
 			FeatureInfo:   e.config.Handlers.GetWMTSFeatureInfo != nil,
@@ -306,8 +338,8 @@ func (e *Engine) handleWMTS(ctx context.Context, catalog *wmts.Catalog, request 
 			Limits:        e.config.Limits,
 			Sections:      r.Sections,
 			Minimal:       minimal,
-		})
-		return response.Bytes("text/xml", data), "text/xml", err
+		}, metadata)
+		return response.Bytes(media, data), media, err
 	case owscore.GetTile:
 		r := request.Tile
 		if _, err := catalog.ValidateTile(ctx, r); err != nil {
@@ -359,14 +391,28 @@ func (e *Engine) checkSequence(protocol owscore.Protocol, requested, current str
 // This library does not render error images. Explicit WMS_XML produces WMTException.
 func (e *Engine) wmsError(meta owscore.Meta, params kvp.Params, err error) (*response.Plan, error) {
 	if meta.Version == "1.0.0" && meta.Operation != owscore.GetCapabilities {
-		format, present, parseErr := params.One("EXCEPTIONS")
+		parsing := e.options.WMSParsing
+		effective, defaultsErr := params.WithDefaults(parsing.Defaults, parsing.EmptyAsMissing)
+		if defaultsErr != nil {
+			return e.encodeException(meta, err)
+		}
+		format, present, parseErr := effective.One("EXCEPTIONS")
 		if parseErr == nil && (!present || format == "INIMAGE" || format == "BLANK") {
-			plan := response.New(exception.Status(meta, owscore.PublicError(err)), response.Bytes("text/plain", nil))
-			plan.ProtocolError = owscore.PublicError(err)
+			public := owscore.PublicError(err)
+			status, policyErr := exception.StatusWithPolicy(meta, public, e.options.Exceptions[meta.Protocol])
+			if policyErr != nil {
+				return nil, policyErr
+			}
+			plan := response.New(status, response.Bytes("text/plain", nil))
+			plan.ProtocolError = public
 			return plan, nil
 		}
 	}
-	return exception.Encode(meta, err)
+	return e.encodeException(meta, err)
+}
+
+func (e *Engine) encodeException(meta owscore.Meta, err error) (*response.Plan, error) {
+	return exception.EncodeWithPolicy(meta, err, e.options.Exceptions[meta.Protocol])
 }
 
 func validateWMSExceptions(r *wms.MapRequest) error {

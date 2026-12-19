@@ -1,9 +1,11 @@
 package wmts_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/mapseekai/ogc-api/kvp"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/wmts"
 )
@@ -47,6 +49,83 @@ func TestCapabilitiesAllAlias(t *testing.T) {
 	}
 	if _, err := wmts.Parse("SERVICE=WMTS&REQUEST=GetCapabilities&SECTIONS=contents", owscore.Limits{}); err == nil {
 		t.Fatal("unknown section accepted")
+	}
+}
+
+func TestCapabilitiesParsePolicy(t *testing.T) {
+	const base = "SERVICE=WMTS&REQUEST=GetCapabilities"
+	policy := wmts.ParsePolicy{
+		AcceptApplicationXML: true, FoldKeywords: true, TrimListItems: true,
+		SplitDecodedCommas: true, StrictSections: true, CheckCapabilitiesVersion: true,
+		CapabilitiesErrorOrder: wmts.VersionFormatSections,
+	}
+	const empty = base + "&ACCEPTVERSIONS=&ACCEPTFORMATS="
+	if _, err := wmts.Parse(empty, owscore.Limits{}); err == nil {
+		t.Fatal("default policy accepted empty negotiation lists")
+	}
+	policy.IgnoreEmptyAcceptLists = true
+	got, err := wmts.ParseWithPolicy(empty, owscore.Limits{}, policy)
+	if err != nil || !got.Capabilities.Parameters.Has("ACCEPTFORMATS") || len(got.Capabilities.AcceptVersions) != 0 {
+		t.Fatalf("empty negotiation lists: %v %v", got, err)
+	}
+	request, err := wmts.ParseWithPolicy("SERVICE=wmts&REQUEST=GETCAPABILITIES&VERSION=0.9.0"+
+		"&ACCEPTVERSIONS=9.0.0%2C+1.0.0+&ACCEPTFORMATS=+APPLICATION/XML+&SECTIONS=Contents%2C+OperationsMetadata+", owscore.Limits{}, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := request.Capabilities
+	if c.Version != "1.0.0" || c.RequestedVersion != "0.9.0" ||
+		!slices.Equal(c.AcceptVersions, []string{"9.0.0", "1.0.0"}) ||
+		!slices.Equal(c.Sections, []string{"Contents", "OperationsMetadata"}) ||
+		policy.CapabilitiesMediaType(c.AcceptFormats) != "application/xml" {
+		t.Fatalf("capabilities request %+v", c)
+	}
+	for _, tc := range []struct {
+		name, query, locator string
+		policy               wmts.ParsePolicy
+	}{
+		{"default XML format", base + "&ACCEPTFORMATS=application/xml", "ACCEPTFORMATS", wmts.ParsePolicy{}},
+		{"default encoded comma", base + "&ACCEPTVERSIONS=9.0.0%2C1.0.0", "ACCEPTVERSIONS", wmts.ParsePolicy{}},
+		{"strict alias", base + "&SECTIONS=all", "SECTIONS", policy},
+		{"strict casing", base + "&SECTIONS=contents", "SECTIONS", policy},
+		{"strict empty", base + "&SECTIONS=All,", "SECTIONS", policy},
+		{"version without list", base + "&VERSION=0.0.0", "VERSION", policy},
+		{"duplicate format", base + "&ACCEPTFORMATS=application/xml&acceptformats=text/xml", "ACCEPTFORMATS", policy},
+		{"default section priority", base + "&SECTIONS=bad&ACCEPTFORMATS=bad", "SECTIONS", wmts.ParsePolicy{}},
+		{"format before sections", base + "&SECTIONS=bad&ACCEPTFORMATS=bad", "ACCEPTFORMATS", policy},
+		{"version before format", base + "&ACCEPTVERSIONS=0.0.0&SECTIONS=bad&ACCEPTFORMATS=bad", "ACCEPTVERSIONS", policy},
+		{"format before version", base + "&ACCEPTVERSIONS=0.0.0&ACCEPTFORMATS=bad", "ACCEPTFORMATS",
+			wmts.ParsePolicy{CapabilitiesErrorOrder: wmts.FormatVersionSections}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := wmts.ParseWithPolicy(tc.query, owscore.Limits{}, tc.policy)
+			if err == nil || owscore.PublicError(err).Locator != tc.locator {
+				t.Fatalf("expected %s, got %v", tc.locator, err)
+			}
+		})
+	}
+	if _, err := wmts.ParseWithPolicy(base, owscore.Limits{MaxQueryBytes: len(base) - 1}, policy); err == nil ||
+		owscore.PublicError(err).Kind != owscore.TooLarge {
+		t.Fatalf("compatibility mode relaxed the wire budget: %v", err)
+	}
+}
+
+func TestCapabilitiesWithDecodedLists(t *testing.T) {
+	parameters, err := kvp.FromDecoded([]kvp.DecodedParameter{
+		{Name: "SERVICE", Value: "WMTS"},
+		{Name: "REQUEST", Value: "GetCapabilities"},
+		{Name: "SECTIONS", Items: []string{"Contents", "OperationsMetadata"}},
+		{Name: "ACCEPTVERSIONS", Items: []string{"1.0.0"}},
+		{Name: "ACCEPTFORMATS", Items: []string{"application/xml"}},
+	}, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := wmts.ParsePolicy{AcceptApplicationXML: true, StrictSections: true}
+	r, err := wmts.ParseParamsWithPolicy(parameters, owscore.KVP, policy)
+	if err != nil || !slices.Equal(r.Capabilities.Sections, []string{"Contents", "OperationsMetadata"}) ||
+		policy.CapabilitiesMediaType(r.Capabilities.AcceptFormats) != "application/xml" {
+		t.Fatalf("decoded request %+v %v", r, err)
 	}
 }
 

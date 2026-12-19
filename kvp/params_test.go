@@ -3,12 +3,33 @@ package kvp_test
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/mapseekai/ogc-api/kvp"
 	"github.com/mapseekai/ogc-api/owscore"
 )
+
+func TestMultilineValuesAreOptIn(t *testing.T) {
+	const raw = "filter=first%0D%0Asecond"
+	if _, err := kvp.Parse(raw, owscore.Limits{}); err == nil {
+		t.Fatal("default parser accepted multiline value")
+	}
+	p, err := kvp.ParseWithMultilineValue(raw, owscore.Limits{}, "FILTER")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, ok, err := p.One("FILTER"); err != nil || !ok || value != "first\r\nsecond" {
+		t.Fatalf("%q, %v, %v", value, ok, err)
+	}
+	for _, bad := range []string{"other=a%0Ab", "filter=a%00b", "filter=%FF", "filt%0Der=x"} {
+		if _, err := kvp.ParseWithMultilineValue(bad, owscore.Limits{}, "FILTER"); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
 
 func TestListLimitPreservesWireSemantics(t *testing.T) {
 	for _, tc := range []struct {
@@ -91,6 +112,82 @@ func TestMalformedAndLimits(t *testing.T) {
 			}
 
 		})
+	}
+}
+
+func TestDecodedValuesPreserveQuerySemantics(t *testing.T) {
+	values := url.Values{"layer": {"river+bank%2Cother,coast"}, "SERVICE": {}, "A": {"first"}, "a": {"second"}}
+	p, err := kvp.FromValues(values, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	values["layer"][0] = "changed"
+	got, present, err := p.List("LAYER")
+	if err != nil || !present || !slices.Equal(got, []string{"river+bank%2Cother", "coast"}) || p.RawQuery() != "" {
+		t.Fatalf("decoded list %v %v %v", got, present, err)
+	}
+	if value, present, err := p.One("service"); err != nil || !present || value != "" {
+		t.Fatalf("empty parameter %q %v %v", value, present, err)
+	}
+	if _, present, err := p.One("request"); err != nil || present {
+		t.Fatalf("missing parameter reported as present: %v", err)
+	}
+	if _, present, err := p.One("a"); err == nil || !present || !slices.Equal(p.All()["A"], []string{"first", "second"}) {
+		t.Fatalf("repeated values not retained: %v %v", p.All(), err)
+	}
+}
+
+func TestDecodedListItemsAndBudgets(t *testing.T) {
+	field := kvp.DecodedParameter{Name: "LAYERS", Items: []string{"river,bank", "shore", ""}}
+	p, err := kvp.FromDecoded([]kvp.DecodedParameter{field, {Name: "EMPTY_LIST", Items: []string{}}}, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	field.Items[0] = "changed"
+	got, present, err := p.DecodedList("LAYERS")
+	if err != nil || !present || !slices.Equal(got, []string{"river,bank", "shore", ""}) {
+		t.Fatalf("explicit list %v %v %v", got, present, err)
+	}
+	got[0] = "also changed"
+	if list, _, err := p.List("LAYERS"); err != nil || !slices.Equal(list, []string{"river,bank", "shore", ""}) {
+		t.Fatalf("list read modified the published input: %v %v", list, err)
+	}
+	got, present, err = p.List("EMPTY_LIST")
+	if err != nil || !present || got == nil || len(got) != 0 {
+		t.Fatalf("empty list %v %v %v", got, present, err)
+	}
+	if _, _, err := p.ListLimit("LAYERS", 2); err == nil || owscore.PublicError(err).Kind != owscore.TooLarge {
+		t.Fatalf("expected list budget error: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		read func() error
+	}{
+		{"parameter count", func() error {
+			_, err := kvp.FromValues(url.Values{"A": {"", ""}}, owscore.Limits{MaxParameters: 1})
+			return err
+		}},
+		{"list bytes", func() error {
+			_, err := kvp.FromDecoded([]kvp.DecodedParameter{{Name: "A", Items: []string{"", "", "", ""}}}, owscore.Limits{MaxQueryBytes: 4})
+			return err
+		}},
+		{"merged parameter count", func() error {
+			defaults, err := p.WithDefaults(map[string]string{"VERSION": "1.0.0"}, nil)
+			if err != nil {
+				return err
+			}
+			return defaults.CheckLimits(owscore.Limits{MaxParameters: 1})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.read()
+			if err == nil || owscore.PublicError(err).Kind != owscore.TooLarge {
+				t.Fatalf("expected query budget error: %v", err)
+			}
+		})
+	}
+	if _, err := kvp.FromValues(url.Values{"A": {"contains\nnewline"}}, owscore.Limits{}); err == nil {
+		t.Fatal("accepted malformed decoded text")
 	}
 }
 

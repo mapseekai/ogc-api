@@ -136,6 +136,8 @@ The example buffers a small document. For large responses, stream the body to th
 | --- | --- | --- |
 | WMS GetCapabilities / GetMap / GetFeatureInfo | 1.0.0, 1.1.0, 1.1.1, 1.3.0 | GET with key-value pairs, XML capabilities and exceptions |
 | WMTS GetCapabilities / GetTile / GetFeatureInfo | 1.0.0 | KVP and REST, tile grids and limits |
+| WFS GetCapabilities / DescribeFeatureType / GetFeature | 2.0.0, read-only | GET KVP and POST XML, GML 3.2, GeoJSON, ResourceId and scalar comparisons |
+| WCS GetCapabilities / DescribeCoverage / GetCoverage | 1.0.0, GET KVP | Native-CRS windows on north-up grids and host-encoded GeoTIFF |
 | OGC API Common | 1.0 | JSON discovery and an OpenAPI 3.0.3 description |
 | OGC API Features | Part 1, 1.0.1 | Read-only GeoJSON, bbox, datetime, property filters, capped limits, cursors, optional offsets and collection paging |
 | OGC API Features CRS | Part 2, 1.0.1 | Opt-in native axes, separate bbox and output CRS, Content-Crs. The Reader transforms coordinates. |
@@ -150,7 +152,7 @@ The example buffers a small document. For large responses, stream the body to th
 
 <!-- compatibility:end -->
 
-Review the [known issues](KNOWN_ISSUES.md) before deploying. The [release policy](docs/release-policy.md) separates library checks from OGC service certification. Features writes, WFS, and WCS are outside this release. The host handles authentication, storage, reprojection, and job persistence.
+Review the [known issues](KNOWN_ISSUES.md) before deploying. The [release policy](docs/release-policy.md) separates library checks from OGC service certification. WFS and WCS are available in the development tree. The published v0.1.0 module excludes both and does not support feature writes. The host handles authentication, storage, reprojection, and job persistence.
 
 ## License
 

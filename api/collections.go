@@ -36,10 +36,10 @@ type CollectionPage struct {
 
 // CollectionMetadataProvider reads a page or one description without listing the
 // whole directory. Scope is trusted host context and must never be put in links.
-// IDs/capabilities remain registered in the authorized Snapshot independently of
+// By default, IDs and capabilities remain registered in the Snapshot independently of
 // page contents. The provider must belong to that same immutable visibility view.
 // Rich descriptions can be loaded lazily: registration requires only IDs and
-// capability bindings. New IDs/capabilities require publishing a new Snapshot.
+// capability bindings. Catalog.ResolveCollection replaces this registration requirement.
 // Implementations honor cancellation and protect shared state. Across requests,
 // ordering/data may change; the protocol does not promise a database snapshot.
 type CollectionMetadataProvider interface {
@@ -49,13 +49,15 @@ type CollectionMetadataProvider interface {
 
 // CollectionPaging opts into bounded limit/offset directory responses. Zero
 // limits select 10/1000. Unlike feature limits, overlarge directory limits are
-// rejected. Nil Provider pages the already-published static metadata without I/O.
+// rejected unless ClampLimit is set. Nil Provider pages the already-published static metadata without I/O.
 // A non-nil Provider reads only the requested page/description; it cannot expand
-// the Snapshot's route/authorization set or change its bound capabilities.
+// the Snapshot's route/authorization set. Catalog.ResolveCollection separately opts into dynamic bindings.
 type CollectionPaging struct {
 	DefaultLimit uint64
 	MaxLimit     uint64
 	Provider     CollectionMetadataProvider
+	// ClampLimit truncates positive directory limits above MaxLimit.
+	ClampLimit bool
 }
 
 func (p CollectionPaging) prepare() (CollectionPaging, error) {
@@ -74,16 +76,22 @@ func (p CollectionPaging) prepare() (CollectionPaging, error) {
 func (e *Engine) collectionList(ctx context.Context, input Input, snapshot *Snapshot, values common.Query) (*response.Plan, string, error) {
 	const operation = "collections.list"
 	if input.Method != "GET" && input.Method != "HEAD" {
-		return methodPlan("GET, HEAD"), operation, nil
+		return e.methodPlan("GET, HEAD"), operation, nil
 	}
 	if err := values.Only("f", "limit", "offset"); err != nil {
 		return nil, operation, err
 	}
-	if _, err := common.Negotiate(input.Accept, values["f"], []string{common.JSON}); err != nil {
+	if _, err := e.negotiate(input.Accept, values["f"], []string{common.JSON}); err != nil {
 		return nil, operation, err
 	}
 	policy := snapshot.collectionPaging
-	limit, err := values.Integer("limit", policy.DefaultLimit, 1, policy.MaxLimit)
+	var limit uint64
+	var err error
+	if policy.ClampLimit {
+		limit, err = values.PageLimit(policy.DefaultLimit, policy.MaxLimit)
+	} else {
+		limit, err = values.Integer("limit", policy.DefaultLimit, 1, policy.MaxLimit)
+	}
 	if err != nil {
 		return nil, operation, err
 	}
@@ -101,20 +109,28 @@ func (e *Engine) collectionList(ctx context.Context, input Input, snapshot *Snap
 	} else {
 		page = snapshot.staticCollectionPage(query)
 	}
-	if uint64(len(page.Collections)) > limit || page.NextOffset != nil && *page.NextOffset <= offset || page.PreviousOffset != nil && *page.PreviousOffset >= offset || page.NumberMatched != nil && (*page.NumberMatched < uint64(len(page.Collections)) || *page.NumberMatched > uint64(len(snapshot.collections))) {
+	if uint64(len(page.Collections)) > limit || page.NextOffset != nil && *page.NextOffset <= offset || page.PreviousOffset != nil && *page.PreviousOffset >= offset || page.NumberMatched != nil && (*page.NumberMatched < uint64(len(page.Collections)) || snapshot.resolve == nil && *page.NumberMatched > uint64(len(snapshot.collections))) {
 		return nil, operation, errors.New("directory provider returned invalid page metadata")
 	}
 	if err := jsonutil.CheckSize(page.Collections, e.config.Limits.MaxDocumentBytes); err != nil {
 		return nil, operation, err
 	}
 	items := make([]common.Collection, 0, len(page.Collections))
+	remaining := e.config.Limits.MaxDocumentBytes
 	seen := make(map[string]bool, len(page.Collections))
 	for _, metadata := range page.Collections {
 		if seen[metadata.ID] {
 			return nil, operation, errors.New("directory provider returned a duplicate collection")
 		}
 		seen[metadata.ID] = true
-		if policy.Provider != nil {
+		if snapshot.resolve != nil {
+			resolved, err := snapshot.resolveCollection(ctx, input.Scope, metadata.ID, remaining)
+			if err != nil {
+				return nil, operation, err
+			}
+			metadata = resolved.collections[metadata.ID].metadata
+			remaining -= len(resolved.documents["/collections/"+url.PathEscape(metadata.ID)].data)
+		} else if policy.Provider != nil {
 			metadata, err = snapshot.pageMetadata(metadata, e.config.Limits.MaxDocumentBytes)
 			if err != nil {
 				return nil, operation, invalidCollectionMetadata(err)
@@ -147,11 +163,11 @@ func (e *Engine) collectionList(ctx context.Context, input Input, snapshot *Snap
 		}
 	}
 	body := struct {
-		Collections    []common.Collection `json:"collections"`
-		Links          []common.Link       `json:"links"`
-		NumberMatched  *uint64             `json:"numberMatched,omitempty"`
-		NumberReturned uint64              `json:"numberReturned"`
-	}{items, links, page.NumberMatched, uint64(len(items))}
+		Collections    any           `json:"collections"`
+		Links          []common.Link `json:"links"`
+		NumberMatched  *uint64       `json:"numberMatched,omitempty"`
+		NumberReturned uint64        `json:"numberReturned"`
+	}{snapshot.collectionDocuments(items), links, page.NumberMatched, uint64(len(items))}
 	plan, err := e.scopedMetadata(input, values, body)
 	return plan, operation, err
 }
@@ -162,12 +178,12 @@ func (e *Engine) collectionDescription(ctx context.Context, input Input, snapsho
 		return nil, operation, common.ErrNotFound
 	}
 	if input.Method != "GET" && input.Method != "HEAD" {
-		return methodPlan("GET, HEAD"), operation, nil
+		return e.methodPlan("GET, HEAD"), operation, nil
 	}
 	if err := values.Only("f"); err != nil {
 		return nil, operation, err
 	}
-	if _, err := common.Negotiate(input.Accept, values["f"], []string{common.JSON}); err != nil {
+	if _, err := e.negotiate(input.Accept, values["f"], []string{common.JSON}); err != nil {
 		return nil, operation, err
 	}
 	metadata, err := snapshot.collectionPaging.Provider.Collection(ctx, input.Scope, id)
@@ -181,7 +197,7 @@ func (e *Engine) collectionDescription(ctx context.Context, input Input, snapsho
 	if err != nil {
 		return nil, operation, invalidCollectionMetadata(err)
 	}
-	plan, err := e.scopedMetadata(input, values, metadata)
+	plan, err := e.scopedMetadata(input, values, snapshot.collectionDocument(metadata))
 	return plan, operation, err
 }
 
@@ -241,6 +257,13 @@ func (e *Engine) scopedMetadata(input Input, values common.Query, value any) (*r
 	if err != nil {
 		return nil, err
 	}
+	payload := response.Bytes(common.JSON, data)
+	payload.Cache.ETag = scopedETag(input, values, data)
+	payload.Cache.CacheControl = "private, no-cache"
+	return response.New(200, payload), nil
+}
+
+func scopedETag(input Input, values common.Query, data []byte) string {
 	parameters := url.Values{}
 	for key, value := range values {
 		parameters.Set(key, value)
@@ -250,14 +273,62 @@ func (e *Engine) scopedMetadata(input Input, values common.Query, value any) (*r
 		_, _ = hash.Write([]byte(strconv.Itoa(len(part)) + ":"))
 		_, _ = hash.Write(part)
 	}
-	payload := response.Bytes(common.JSON, data)
-	payload.Cache.ETag = `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
-	payload.Cache.CacheControl = "private, no-cache"
-	return response.New(200, payload), nil
+	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
 func invalidCollectionMetadata(cause error) error {
 	// These are provider-output failures, not invalid URL parameters. Preserve
 	// the diagnostic chain but do not expose its nested client-error category.
 	return &common.Error{Status: 500, Code: "NoApplicableCode", Description: "Internal Server Error", Cause: cause}
+}
+
+type explicitCollection struct {
+	ID                        string         `json:"id"`
+	Title                     string         `json:"title"`
+	Description               string         `json:"description"`
+	Links                     []common.Link  `json:"links"`
+	Extent                    *common.Extent `json:"extent,omitempty"`
+	ItemType                  string         `json:"itemType,omitempty"`
+	CRS                       []string       `json:"crs,omitempty"`
+	StorageCRS                string         `json:"storageCrs,omitempty"`
+	StorageCRSCoordinateEpoch *float64       `json:"storageCrsCoordinateEpoch,omitempty"`
+}
+
+func (s *Snapshot) collectionDocument(c common.Collection) any {
+	if s.preserveEmptyText {
+		return explicitCollection(c)
+	}
+	return c
+}
+
+func (s *Snapshot) collectionDocuments(items []common.Collection) any {
+	if !s.preserveEmptyText {
+		return items
+	}
+	out := make([]explicitCollection, len(items))
+	for i, c := range items {
+		out[i] = explicitCollection(c)
+	}
+	return out
+}
+
+func (s *Snapshot) resolveCollection(ctx context.Context, scope, id string, budget int) (*Snapshot, error) {
+	if !common.ValidID(id) {
+		return nil, errors.New("directory returned an invalid ID")
+	}
+	resource, err := s.resolve(ctx, scope, id)
+	if err != nil {
+		return nil, err
+	}
+	if resource.Metadata.ID != id {
+		return nil, errors.New("resolver returned a different collection")
+	}
+	resource.Metadata.Links = nil
+	view := &Snapshot{baseURL: s.baseURL, basePath: s.basePath, grids: s.grids, preserveEmptyText: s.preserveEmptyText, metadataCacheControl: "private, no-cache", documents: make(map[string]document)}
+	binding, err := view.prepareCollection(resource, budget, view.documentWriter(&budget))
+	if err != nil {
+		return nil, invalidCollectionMetadata(err)
+	}
+	view.collections = map[string]collectionBinding{id: binding}
+	return view, nil
 }

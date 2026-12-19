@@ -71,3 +71,30 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+func TestStrictDatetime(t *testing.T) {
+	o := common.DatetimeOptions{AllowLeapSecond: true}
+	for _, raw := range []string{"2016-12-31t23:59:60.5z", "2017-01-01T00:59:60.5+01:00", "2017-01-01T00:00:00.5Z"} {
+		interval, err := o.Parse(raw)
+		if err != nil || !interval.Instant || interval.Start.UnixNano() != 1483228800500000000 {
+			t.Fatalf("%s: %+v %v", raw, interval, err)
+		}
+	}
+	for _, raw := range []string{"../2017-01-01T00:00:00Z", "2016-12-31T23:59:60Z/..", "2016-12-31T23:59:60Z/2017-01-01T00:00:00Z"} {
+		if _, err := o.Parse(raw); err != nil {
+			t.Fatal(raw, err)
+		}
+	}
+	for _, raw := range []string{"../..", "/", "2017-01-01T01:00:00Z/2017-01-01T00:00:00Z", "2017-01-01T00:00:00+24:00", "2017-01-01T00:00:00+00:60", "2017-01-01T00:00:00,5Z", "2016-12-30T23:59:60Z", "2016-12-31T22:59:60Z", "2016-12-31T23:59:60+01:00", "2016-12-31T3:59:00Z"} {
+		_, err := o.Parse(raw)
+		if err == nil || common.PublicError(err).Description != common.Invalid("datetime").Description {
+			t.Fatalf("%q: %v", raw, err)
+		}
+	}
+	if _, err := (common.DatetimeOptions{}).Parse("2016-12-31T23:59:60Z"); err == nil {
+		t.Fatal("leap seconds must be opt-in")
+	}
+	if _, err := common.ParseDatetime("2016-12-31t23:59:60z"); err == nil {
+		t.Fatal("legacy behavior changed")
+	}
+}

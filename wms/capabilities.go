@@ -22,9 +22,25 @@ type CapabilitiesOptions struct {
 	Limits      owscore.Limits
 }
 
+// CapabilitiesMetadata overrides trusted public URLs and selects the WMS 1.3.0
+// layer structure. Empty URLs fall back to CapabilitiesOptions.Endpoint.
+// NamedRootLayer puts the only published layer at Capability/Layer.
+type CapabilitiesMetadata struct {
+	NamedRootLayer     bool
+	OnlineResource     string
+	OperationEndpoints map[owscore.Operation]string
+}
+
 // EncodeCapabilities writes escaped XML from the same catalog used for validation.
 // Historical profiles have separate element/attribute rules, not only a version label.
 func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) {
+	return EncodeCapabilitiesWithMetadata(c, options, CapabilitiesMetadata{})
+}
+
+// EncodeCapabilitiesWithMetadata encodes the declared formats and image limits
+// with optional URLs and a named root layer. Older versions and catalogs with
+// more than one layer keep the anonymous root.
+func EncodeCapabilitiesWithMetadata(c Catalog, options CapabilitiesOptions, metadata CapabilitiesMetadata) ([]byte, error) {
 	if !slices.Contains(Versions(), options.Version) {
 		return nil, fmt.Errorf("unsupported WMS metadata version")
 	}
@@ -35,6 +51,13 @@ func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) 
 	w := xmlutil.New(limits.MaxCapabilitiesBytes)
 	legacy := options.Version == "1.0.0"
 	modern := options.Version == "1.3.0"
+	namedRoot := modern && metadata.NamedRootLayer && len(c.Layers) == 1
+	featureInfo := options.FeatureInfo && len(c.InfoFormats) > 0
+	if namedRoot {
+		for _, layer := range c.Layers {
+			featureInfo = featureInfo && layer.Queryable
+		}
+	}
 	root := "WMT_MS_Capabilities"
 	attrs := []xmlutil.Attr{xmlutil.A("version", options.Version)}
 	if modern {
@@ -71,10 +94,14 @@ func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) 
 			w.End()
 		}
 	}
+	serviceURL := metadata.OnlineResource
+	if serviceURL == "" {
+		serviceURL = options.Endpoint
+	}
 	if legacy {
-		w.Element("OnlineResource", options.Endpoint)
+		w.Element("OnlineResource", serviceURL)
 	} else {
-		onlineResource(w, options.Endpoint)
+		onlineResource(w, serviceURL)
 	}
 	w.Element("Fees", orNone(c.Service.Fees))
 	w.Element("AccessConstraints", orNone(c.Service.AccessConstraints))
@@ -86,8 +113,14 @@ func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) 
 	w.End()
 	w.Start("Capability")
 	w.Start("Request")
+	endpoint := func(op owscore.Operation) string {
+		if url := metadata.OperationEndpoints[op]; url != "" {
+			return url
+		}
+		return options.Endpoint
+	}
 	if legacy {
-		writeOperation(w, "Capabilities", []string{"WMS_XML"}, options.Endpoint, true)
+		writeOperation(w, "Capabilities", []string{"WMS_XML"}, endpoint(owscore.GetCapabilities), true)
 		var formats []string
 		for _, format := range c.Formats {
 			if name := LegacyFormat(format); name != "" {
@@ -97,15 +130,15 @@ func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) 
 		if len(formats) == 0 {
 			return nil, fmt.Errorf("no WMS 1.0.0 map formats are available")
 		}
-		writeOperation(w, "Map", formats, options.Endpoint, true)
-		if options.FeatureInfo && len(c.InfoFormats) > 0 {
-			writeOperation(w, "FeatureInfo", []string{"MIME"}, options.Endpoint, true)
+		writeOperation(w, "Map", formats, endpoint(owscore.GetMap), true)
+		if featureInfo {
+			writeOperation(w, "FeatureInfo", []string{"MIME"}, endpoint(owscore.GetFeatureInfo), true)
 		}
 	} else {
-		writeOperation(w, "GetCapabilities", []string{CapabilitiesMediaType(options.Version)}, options.Endpoint, false)
-		writeOperation(w, "GetMap", c.Formats, options.Endpoint, false)
-		if options.FeatureInfo && len(c.InfoFormats) > 0 {
-			writeOperation(w, "GetFeatureInfo", c.InfoFormats, options.Endpoint, false)
+		writeOperation(w, "GetCapabilities", []string{CapabilitiesMediaType(options.Version)}, endpoint(owscore.GetCapabilities), false)
+		writeOperation(w, "GetMap", c.Formats, endpoint(owscore.GetMap), false)
+		if featureInfo {
+			writeOperation(w, "GetFeatureInfo", c.InfoFormats, endpoint(owscore.GetFeatureInfo), false)
 		}
 	}
 	w.End()
@@ -126,6 +159,28 @@ func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) 
 		w.End()
 	}
 	w.End()
+	if namedRoot {
+		for name, layer := range c.Layers {
+			writeLayer(w, name, layer, options, c.Axis)
+		}
+	} else if err := writeLayerTree(w, c, options); err != nil {
+		return nil, err
+	}
+	w.End()
+	w.End()
+	return w.Bytes()
+}
+
+// CapabilitiesMediaType returns the response MIME type for a supported WMS version.
+// Use a version from Versions; this helper does not validate arbitrary version strings.
+func CapabilitiesMediaType(version string) string {
+	if version == "1.1.0" || version == "1.1.1" {
+		return "application/vnd.ogc.wms_xml"
+	}
+	return "text/xml"
+}
+
+func writeLayerTree(w *xmlutil.Writer, c Catalog, options CapabilitiesOptions) error {
 	w.Start("Layer")
 	w.Element("Title", c.Service.Title)
 	if len(c.Layers) > 0 {
@@ -149,24 +204,13 @@ func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) 
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Layers)) {
 		layer := c.Layers[name]
-		if legacy && len(layer.Dimensions) > 0 {
-			return nil, fmt.Errorf("WMS 1.0.0 cannot advertise standard dimensions; disable this version for this catalog")
+		if options.Version == "1.0.0" && len(layer.Dimensions) > 0 {
+			return fmt.Errorf("WMS 1.0.0 cannot advertise standard dimensions; disable this version for this catalog")
 		}
 		writeLayer(w, name, layer, options, c.Axis)
 	}
 	w.End()
-	w.End()
-	w.End()
-	return w.Bytes()
-}
-
-// CapabilitiesMediaType returns the response MIME type for a supported WMS version.
-// Use a version from Versions; this helper does not validate arbitrary version strings.
-func CapabilitiesMediaType(version string) string {
-	if version == "1.1.0" || version == "1.1.1" {
-		return "application/vnd.ogc.wms_xml"
-	}
-	return "text/xml"
+	return nil
 }
 
 func writeOperation(w *xmlutil.Writer, name string, formats []string, endpoint string, legacy bool) {

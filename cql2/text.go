@@ -7,12 +7,13 @@ import (
 )
 
 type textParser struct {
-	input    string
-	position int
-	token    token
-	err      error
-	limits   Limits
-	nodes    int
+	quotedPropertyNames bool
+	input               string
+	position            int
+	token               token
+	err                 error
+	limits              Limits
+	nodes               int
 }
 
 type token struct {
@@ -21,8 +22,8 @@ type token struct {
 	start int
 }
 
-func parseText(input string, limits Limits) (Expression, error) {
-	p := textParser{input: input, limits: limits}
+func parseText(input string, limits Limits, quotedPropertyNames bool) (Expression, error) {
+	p := textParser{quotedPropertyNames: quotedPropertyNames, input: input, limits: limits}
 	p.advance()
 	expression := p.boolean(1, Or)
 	if p.err != nil {
@@ -337,7 +338,7 @@ func (p *textParser) advance() {
 		kind := byte('s')
 		if c == '"' {
 			kind = 'q'
-			if !validIdentifier(result.String()) {
+			if result.Len() == 0 || !p.quotedPropertyNames && !validIdentifier(result.String()) {
 				p.fail("property identifier")
 				return
 			}

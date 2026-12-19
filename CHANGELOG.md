@@ -2,6 +2,12 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
+## Unreleased
+
+- Add read-only WFS 2.0.0 and WCS 1.0.0 packages. Hosts provide authorized catalogs, execute vector queries, and read and encode rasters.
+- Let WMS and WMTS hosts customize discovery, request validation, and protocol errors. Accept decoded parameters without rebuilding a query string.
+- Add scoped collection resolution, group discovery, bounded GeoJSON pages, and opt-in rules for quoted CQL2 names, datetime parsing, content negotiation, and JSON problems.
+
 ## [v0.1.0](docs/release-v0.1.0.md), December 19, 2026
 
 - Publish the first non-prerelease Go module. The runtime and public API match rc.2.

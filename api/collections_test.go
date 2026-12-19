@@ -421,6 +421,130 @@ func TestDirectoryRequestRetainsPublishedViewAcrossReplacement(t *testing.T) {
 	}
 }
 
+func TestResolvedGroupDiscovery(t *testing.T) {
+	const base = "https://public.example/gis/groups/parent/child"
+	var revoked bool
+	var lists, lookups int
+	provider := directoryProvider{list: func(_ context.Context, scope string, q api.CollectionQuery) (api.CollectionPage, error) {
+		lists++
+		if q.Limit != 4 || scope != "visible" {
+			t.Fatalf("%s %+v", scope, q)
+		}
+		next := uint64(10)
+		total := uint64(50)
+		if q.Offset == 0 {
+			return api.CollectionPage{NextOffset: &next, NumberMatched: &total}, nil
+		}
+		return api.CollectionPage{Collections: []common.Collection{{ID: "roads"}}, NumberMatched: &total}, nil
+	}}
+	c := directoryCatalog(provider)
+	c.BaseURL = base
+	c.Title = ""
+	c.PreserveEmptyText = true
+	c.CollectionPaging.ClampLimit = true
+	c.ResolveCollection = func(_ context.Context, scope, id string) (api.Collection, error) {
+		lookups++
+		if revoked || id != "roads" {
+			return api.Collection{}, common.ErrNotFound
+		}
+		result := api.Collection{Metadata: common.Collection{ID: id, Links: []common.Link{{Rel: "items", Href: "https://internal.example"}}}}
+		if scope == "visible" {
+			result.Features = &features.Service{Reader: &memoryFeatures{}}
+		}
+		return result, nil
+	}
+	snapshot, err := api.NewSnapshot(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := api.New(api.Config{Catalog: api.Static(snapshot), RequireAccept: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", "/items", "/items/1", "/queryables"} {
+		status, _, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/gis/groups/parent/child/collections/roads" + suffix, RawQuery: "f=json", Accept: "text/plain"})
+		if status != 406 || lookups != 0 {
+			t.Fatalf("rejected format for %q returned %d with %d lookups", suffix, status, lookups)
+		}
+	}
+	get := func(scope, path, query string, status int) string {
+		t.Helper()
+		got, body, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/gis/groups/parent/child" + path, Scope: scope, RawQuery: query})
+		if got != status || strings.Contains(string(body), "internal.example") {
+			t.Fatalf("%s: %d %s", path, got, body)
+		}
+		return string(body)
+	}
+	root := get("visible", "/", "", 200)
+	if !strings.Contains(root, base+"/api") || !strings.Contains(root, `"title":""`) || !strings.Contains(root, `"description":""`) {
+		t.Fatal(root)
+	}
+	for _, suffix := range []string{"/missing", "/items/a/extra", "/tiles/set/0", "/coverage/unknown", "/map/extra"} {
+		get("visible", "/collections/roads"+suffix, "", 404)
+	}
+	if lookups != 0 {
+		t.Fatalf("invalid routes caused %d lookups", lookups)
+	}
+	single := get("visible", "/collections/roads", "", 200)
+	if lists != 0 || lookups != 1 || !strings.Contains(single, base+"/collections/roads/items") || !strings.Contains(single, `"title":""`) {
+		t.Fatal(single)
+	}
+	if other := get("other", "/collections/roads", "", 200); strings.Contains(other, "/items") {
+		t.Fatal(other)
+	}
+	get("other", "/collections/roads/items", "", 404)
+	get("visible", "/collections/roads/items", "", 200)
+	first := get("visible", "/collections", "limit="+strings.Repeat("9", 120), 200)
+	var page directoryDocument
+	if json.Unmarshal([]byte(first), &page) != nil || len(page.Collections) != 0 || len(page.Links) != 2 || page.Links[0].Href != base+"/collections?limit=4&offset=0" || page.Links[1].Href != base+"/collections?limit=4&offset=10" {
+		t.Fatal(first)
+	}
+	second := get("visible", "/collections", "limit=4&offset=10", 200)
+	if !strings.Contains(second, base+"/collections/roads/items") || !strings.Contains(second, `"description":""`) {
+		t.Fatal(second)
+	}
+	conditional := api.Input{Method: "GET", Scope: "other", EscapedPath: "/gis/groups/parent/child/collections/roads"}
+	_, _, headers := read(t, e, conditional)
+	conditional.IfNoneMatch = headers["ETag"]
+	if status, _, _ := read(t, e, conditional); status != 304 {
+		t.Fatal("same scope", status)
+	}
+	conditional.Scope = "another"
+	if status, _, _ := read(t, e, conditional); status != 200 {
+		t.Fatal("different scope", status)
+	}
+	conditional.Scope = "other"
+	revoked = true
+	if status, _, _ := read(t, e, conditional); status != 404 {
+		t.Fatal("after revocation", status)
+	}
+	get("visible", "/collections/roads", "", 404)
+	get("visible", "/collections/roads/items", "", 404)
+	get("visible", "/collections", "offset=10&limit=4", 404)
+}
+
+func TestIndependentDiscovery(t *testing.T) {
+	c := directoryCatalog(nil, "roads")
+	c.BaseURL = "https://public.example/root/group"
+	docs, err := api.EncodeDiscovery(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec struct {
+		Servers []struct{ URL string }
+		Paths   map[string]json.RawMessage
+	}
+	if json.Unmarshal(docs.OpenAPI, &spec) != nil || len(spec.Servers) != 1 || spec.Servers[0].URL != c.BaseURL || spec.Paths["/collections/{collectionId}/items"] == nil || spec.Paths["/collections/{collectionId}/map"] != nil || !strings.Contains(string(docs.LandingPage), c.BaseURL+"/api") {
+		t.Fatalf("%s %s", docs.OpenAPI, docs.LandingPage)
+	}
+	c.Collections[0].Features = nil
+	c.BaseURL += "/nested"
+	other, err := api.EncodeDiscovery(c)
+	if err != nil || strings.Contains(string(other.OpenAPI), "/items") || !strings.Contains(string(other.OpenAPI), c.BaseURL) {
+		t.Fatalf("%s %v", other.OpenAPI, err)
+	}
+}
+
 type directoryDocument struct {
 	Collections    []common.Collection
 	Links          []common.Link

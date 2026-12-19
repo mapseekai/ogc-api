@@ -11,6 +11,16 @@
       "KVP and REST, tile grids and limits"
     ],
     [
+      "WFS GetCapabilities / DescribeFeatureType / GetFeature",
+      "2.0.0, read-only",
+      "GET KVP and POST XML, GML 3.2, GeoJSON, ResourceId and scalar comparisons"
+    ],
+    [
+      "WCS GetCapabilities / DescribeCoverage / GetCoverage",
+      "1.0.0, GET KVP",
+      "Native-CRS windows on north-up grids and host-encoded GeoTIFF"
+    ],
+    [
       "OGC API Common",
       "1.0",
       "JSON discovery and an OpenAPI 3.0.3 description"

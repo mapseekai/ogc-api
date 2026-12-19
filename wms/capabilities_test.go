@@ -2,6 +2,7 @@ package wms_test
 
 import (
 	"encoding/xml"
+	"slices"
 	"testing"
 
 	"github.com/mapseekai/ogc-api/owscore"
@@ -56,6 +57,115 @@ func TestCapabilitiesExtents(t *testing.T) {
 			projected := root.Children[0].Boxes[1]
 			if projected.MinX != 1 || projected.MinY != 2 || projected.MaxX != 3 || projected.MaxY != 4 {
 				t.Fatalf("projected extent changed: %s", data)
+			}
+		})
+	}
+}
+
+func TestNamedRootCapabilities(t *testing.T) {
+	const serviceURL = "https://example.test/contact?a=1&b=2"
+	const capsURL = "https://example.test/wms/capabilities"
+	const mapURL = "https://example.test/wms/render?a=1&b=2"
+	const infoURL = "https://example.test/wms/query"
+	metadata := wms.CapabilitiesMetadata{
+		NamedRootLayer: true, OnlineResource: serviceURL,
+		OperationEndpoints: map[owscore.Operation]string{
+			owscore.GetCapabilities: capsURL, owscore.GetMap: mapURL, owscore.GetFeatureInfo: infoURL,
+		},
+	}
+	for _, tc := range []struct {
+		name, version             string
+		queryable, handler, multi bool
+	}{
+		{"queryable", "1.3.0", true, true, false},
+		{"not queryable", "1.3.0", false, true, false},
+		{"no handler", "1.3.0", true, false, false},
+		{"older version", "1.1.1", true, true, false},
+		{"multiple layers", "1.3.0", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := wms.Catalog{
+				Service: owscore.Service{Title: "Survey"},
+				Formats: []string{"image/png", "image/jpeg"}, InfoFormats: []string{"application/json", "text/plain"},
+				Layers: map[string]wms.Layer{
+					"roads": {
+						Title: "Road survey", CRS: []string{"EPSG:4326", "CRS:84"}, GeographicBounds: [4]float64{10, -20, 30, 40},
+						Styles: map[string]owscore.Style{"day": {Title: "Daytime"}}, Queryable: tc.queryable,
+					},
+				},
+			}
+			if tc.multi {
+				c.Layers["paths"] = c.Layers["roads"]
+			}
+			data, err := wms.EncodeCapabilitiesWithMetadata(c, wms.CapabilitiesOptions{
+				Version: tc.version, Endpoint: "https://example.test/wms", FeatureInfo: tc.handler,
+				Limits: owscore.Limits{MaxLayers: 1, MaxImageWidth: 4096, MaxImageHeight: 2048},
+			}, metadata)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type operation struct {
+				Formats []string `xml:"Format"`
+				Link    struct {
+					URL string `xml:"http://www.w3.org/1999/xlink href,attr"`
+				} `xml:"DCPType>HTTP>Get>OnlineResource"`
+			}
+			var doc struct {
+				Service struct {
+					Resource struct {
+						URL string `xml:"http://www.w3.org/1999/xlink href,attr"`
+					} `xml:"OnlineResource"`
+					Limit  int `xml:"LayerLimit"`
+					Width  int `xml:"MaxWidth"`
+					Height int `xml:"MaxHeight"`
+				}
+				Capabilities operation  `xml:"Capability>Request>GetCapabilities"`
+				Map          operation  `xml:"Capability>Request>GetMap"`
+				Info         *operation `xml:"Capability>Request>GetFeatureInfo"`
+				Root         struct {
+					Name      string   `xml:"Name"`
+					Title     string   `xml:"Title"`
+					Queryable string   `xml:"queryable,attr"`
+					CRS       []string `xml:"CRS"`
+					Styles    []string `xml:"Style>Name"`
+					West      float64  `xml:"EX_GeographicBoundingBox>westBoundLongitude"`
+					South     float64  `xml:"EX_GeographicBoundingBox>southBoundLatitude"`
+					East      float64  `xml:"EX_GeographicBoundingBox>eastBoundLongitude"`
+					North     float64  `xml:"EX_GeographicBoundingBox>northBoundLatitude"`
+					Children  []struct {
+						Name string `xml:"Name"`
+					} `xml:"Layer"`
+				} `xml:"Capability>Layer"`
+			}
+			if err := xml.Unmarshal(data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			if doc.Service.Resource.URL != serviceURL || doc.Map.Link.URL != mapURL+"&" ||
+				doc.Capabilities.Link.URL != capsURL+"?" || !slices.Equal(doc.Map.Formats, c.Formats) {
+				t.Fatalf("publication URLs or formats differ: %s", data)
+			}
+			if tc.version == "1.3.0" && (doc.Service.Limit != 1 || doc.Service.Width != 4096 || doc.Service.Height != 2048) {
+				t.Fatalf("service limits: %+v", doc.Service)
+			}
+			if tc.multi || tc.version != "1.3.0" {
+				if doc.Root.Name != "" || len(doc.Root.Children) != len(c.Layers) {
+					t.Fatalf("legacy layer structure changed: %s", data)
+				}
+				return
+			}
+			wantQueryable := "0"
+			if tc.queryable && tc.handler {
+				wantQueryable = "1"
+			}
+			r := doc.Root
+			if r.Name != "roads" || r.Title != "Road survey" || len(r.Children) != 0 || r.Queryable != wantQueryable ||
+				!slices.Equal(r.CRS, []string{"EPSG:4326", "CRS:84"}) || !slices.Equal(r.Styles, []string{"day"}) ||
+				r.West != 10 || r.South != -20 || r.East != 30 || r.North != 40 {
+				t.Fatalf("named layer metadata: %+v", r)
+			}
+			if (doc.Info != nil) != (wantQueryable == "1") ||
+				doc.Info != nil && (doc.Info.Link.URL != infoURL+"?" || !slices.Equal(doc.Info.Formats, c.InfoFormats)) {
+				t.Fatalf("GetFeatureInfo declaration disagrees with layer capability: %+v", doc.Info)
 			}
 		})
 	}

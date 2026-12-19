@@ -1,8 +1,11 @@
-// Package kvp parses raw query strings without losing empty or repeated fields.
+// Package kvp reads query parameters without losing empty or repeated fields.
 package kvp
 
 import (
+	"iter"
+	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -14,30 +17,49 @@ import (
 // Its zero value is an empty query. Read methods are safe for concurrent use;
 // returned maps and slices are independent copies.
 type Params struct {
-	raw    string
-	values map[string][]Value
+	raw            string
+	values         map[string][]parameter
+	queryBytes     int
+	parameterCount int
+}
+
+// DecodedParameter is one occurrence of an already decoded name and value.
+// With a non-nil Items slice, list readers use those items verbatim, including
+// literal commas. Set Value only for scalars and unsplit lists.
+type DecodedParameter struct {
+	Name  string
+	Value string
+	Items []string
 }
 
 // Parse validates and copies a raw query before decoding each field once.
 // It applies default limits to zero fields and rejects malformed text and escapes.
 // On error, discard the possibly partial Params value.
 func Parse(raw string, limits owscore.Limits) (Params, error) {
+	return ParseWithMultilineValue(raw, limits, "")
+}
+
+// ParseWithMultilineValue permits CR and LF only in the named parameter's
+// value, for protocols that embed XML such as WFS FILTER. Names are matched
+// case-insensitively. The caller must validate the embedded content.
+func ParseWithMultilineValue(raw string, limits owscore.Limits, name string) (Params, error) {
+	multiline := Key(name)
 	if err := limits.Validate(); err != nil {
 		return Params{}, err
 	}
 	limits = limits.Defaults()
 	if len(raw) > limits.MaxQueryBytes {
-		return Params{}, owscore.Fail(owscore.TooLarge, "QUERY", "Query exceeds the configured limit")
+		return Params{}, queryTooLarge()
 	}
 	count := 0
 	if raw != "" {
 		count = strings.Count(raw, "&") + 1
 	}
 	if count > limits.MaxParameters {
-		return Params{}, owscore.Fail(owscore.TooLarge, "QUERY", "Too many query parameters")
+		return Params{}, tooManyParameters()
 	}
 	raw = strings.Clone(raw)
-	p := Params{raw: raw, values: make(map[string][]Value, count)}
+	p := Params{raw: raw, values: make(map[string][]parameter, count), queryBytes: len(raw), parameterCount: count}
 	for item := range strings.SplitSeq(raw, "&") {
 		if item == "" {
 			continue
@@ -47,19 +69,74 @@ func Parse(raw string, limits owscore.Limits) (Params, error) {
 		if err != nil || n == "" || !validText(n) {
 			return p, owscore.Invalid("QUERY")
 		}
-		v, err := url.QueryUnescape(value)
-		if err != nil || !validText(v) {
-			return p, owscore.Invalid(Key(n))
-		}
 		key := Key(n)
-		p.values[key] = append(p.values[key], Value{n, name, value, v})
+		v, err := url.QueryUnescape(value)
+		if err != nil || !utf8.ValidString(v) || strings.ContainsRune(v, 0) || key != multiline && strings.ContainsAny(v, "\r\n") {
+			return p, owscore.Invalid(key)
+		}
+		p.values[key] = append(p.values[key], parameter{text: v, raw: value, escaped: true})
 	}
 	return p, nil
 }
 
+// FromValues copies already decoded values. A present name with no values counts
+// as one empty occurrence. List readers split these values on decoded commas.
+// Use FromDecoded when list separators and literal commas are already distinguished.
+func FromValues(values url.Values, limits owscore.Limits) (Params, error) {
+	if err := limits.Validate(); err != nil {
+		return Params{}, err
+	}
+	limits = limits.Defaults()
+	if len(values) > limits.MaxParameters {
+		return Params{}, tooManyParameters()
+	}
+	return fromDecoded(func(yield func(DecodedParameter) bool) {
+		for _, name := range slices.Sorted(maps.Keys(values)) {
+			if len(values[name]) == 0 && !yield(DecodedParameter{Name: name}) {
+				return
+			}
+			for _, value := range values[name] {
+				if !yield(DecodedParameter{Name: name, Value: value}) {
+					return
+				}
+			}
+		}
+	}, limits)
+}
+
+// FromDecoded copies decoded occurrences in order. It validates text and applies
+// query limits to decoded names and content, counting the field and list separators.
+// Hosts that decode the wire query must also bound it before decoding.
+func FromDecoded(values []DecodedParameter, limits owscore.Limits) (Params, error) {
+	if err := limits.Validate(); err != nil {
+		return Params{}, err
+	}
+	limits = limits.Defaults()
+	if len(values) > limits.MaxParameters {
+		return Params{}, tooManyParameters()
+	}
+	return fromDecoded(slices.Values(values), limits)
+}
+
 // RawQuery returns the original escaped query, not a serialization of merged route values.
-// It may contain credentials and should not be logged without redaction.
+// The raw query may contain credentials. Decoded constructors return an empty string.
 func (p Params) RawQuery() string { return p.raw }
+
+// CheckLimits rechecks the input budget applied before trusted route values or
+// defaults were added. It uses wire bytes when the input was a raw query.
+func (p Params) CheckLimits(limits owscore.Limits) error {
+	if err := limits.Validate(); err != nil {
+		return err
+	}
+	limits = limits.Defaults()
+	if p.queryBytes > limits.MaxQueryBytes {
+		return queryTooLarge()
+	}
+	if p.parameterCount > limits.MaxParameters {
+		return tooManyParameters()
+	}
+	return nil
+}
 
 // Has reports whether a case-insensitive parameter name occurs, even with an empty value.
 func (p Params) Has(name string) bool { return len(p.values[Key(name)]) != 0 }
@@ -74,7 +151,7 @@ func (p Params) One(name string) (string, bool, error) {
 	if len(vs) > 1 {
 		return "", true, owscore.Fail(owscore.InvalidParameter, name, "Repeated singleton parameter")
 	}
-	return vs[0].Text, true, nil
+	return vs[0].text, true, nil
 }
 
 // Unique rejects repeated occurrences of the named parameters; absent names are allowed.
@@ -93,7 +170,7 @@ func (p Params) All() map[string][]string {
 	out := make(map[string][]string, len(p.values))
 	for k, vs := range p.values {
 		for _, v := range vs {
-			out[k] = append(out[k], v.Text)
+			out[k] = append(out[k], v.text)
 		}
 	}
 	return out
@@ -108,7 +185,8 @@ func (p Params) Except(names ...string) map[string][]string {
 	return out
 }
 
-// List splits literal commas before decoding, so %2C stays inside an identifier.
+// List splits raw queries before decoding, so %2C stays inside an identifier.
+// It splits FromValues input on decoded commas and honors explicit list items.
 func (p Params) List(name string) ([]string, bool, error) {
 	return p.ListLimit(name, 0)
 }
@@ -116,34 +194,21 @@ func (p Params) List(name string) ([]string, bool, error) {
 // ListLimit counts literal commas before allocating or decoding the list.
 // A zero maximum is unlimited; a negative maximum is an invalid configuration.
 func (p Params) ListLimit(name string, maximum int) ([]string, bool, error) {
-	if maximum < 0 {
-		return nil, false, owscore.Invalid("LIMIT")
-	}
-	_, exists, err := p.One(name)
-	if err != nil || !exists {
-		return nil, exists, err
-	}
-	raw := p.values[Key(name)][0].RawValue
-	if maximum > 0 && strings.Count(raw, ",") >= maximum {
-		return nil, true, owscore.Fail(owscore.TooLarge, name, "Too many list items")
-	}
-	parts := strings.Split(raw, ",")
-	for i, part := range parts {
-		parts[i], err = url.QueryUnescape(part)
-		if err != nil {
-			return nil, true, owscore.Invalid(name)
-		}
-	}
-	return parts, true, nil
+	return p.list(name, maximum, false)
+}
+
+// DecodedList splits even percent-encoded commas in a raw query. Explicit list
+// items supplied through FromDecoded retain their literal commas.
+func (p Params) DecodedList(name string) ([]string, bool, error) {
+	return p.list(name, 0, true)
 }
 
 // Merge binds trusted route values, rejecting conflicting query values.
 // Equal values are tolerated, but repeated query parameters are not.
 func (p Params) Merge(values map[string]string) (Params, error) {
-	out := Params{raw: p.raw, values: make(map[string][]Value, len(p.values)+len(values))}
-	for k, v := range p.values {
-		out.values[k] = append([]Value(nil), v...)
-	}
+	out := p
+	out.values = make(map[string][]parameter, len(p.values)+len(values))
+	maps.Copy(out.values, p.values)
 	for name, value := range values {
 		name = Key(name)
 		existing, present, err := out.One(name)
@@ -156,9 +221,75 @@ func (p Params) Merge(values map[string]string) (Params, error) {
 		if !validText(value) {
 			return Params{}, owscore.Invalid(name)
 		}
-		out.values[name] = []Value{{Name: name, RawName: name, RawValue: url.QueryEscape(value), Text: value}}
+		out.values[name] = []parameter{{text: value, items: []string{value}}}
 	}
 	return out, nil
+}
+
+// WithDefaults returns an effective view with trusted singleton defaults for
+// missing keys. Named empty singleton values are treated as missing in that
+// view. Repeated input values are retained, along with the original input budget.
+func (p Params) WithDefaults(defaults map[string]string, emptyAsMissing []string) (Params, error) {
+	if len(defaults) == 0 && len(emptyAsMissing) == 0 {
+		return p, nil
+	}
+	out := p
+	out.values = make(map[string][]parameter, len(p.values)+len(defaults))
+	maps.Copy(out.values, p.values)
+	for _, name := range emptyAsMissing {
+		key := Key(name)
+		if values := out.values[key]; len(values) == 1 && values[0].text == "" {
+			delete(out.values, key)
+		}
+	}
+	seen := make(map[string]bool, len(defaults))
+	for _, name := range slices.Sorted(maps.Keys(defaults)) {
+		key := Key(name)
+		value := defaults[name]
+		if name == "" || !validText(name) || !validText(value) || seen[key] {
+			return Params{}, owscore.Invalid(key)
+		}
+		seen[key] = true
+		if !out.Has(key) {
+			out.values[key] = []parameter{{text: value}}
+		}
+	}
+	return out, nil
+}
+
+func (p Params) list(name string, maximum int, splitDecoded bool) ([]string, bool, error) {
+	if maximum < 0 {
+		return nil, false, owscore.Invalid("LIMIT")
+	}
+	_, exists, err := p.One(name)
+	if err != nil || !exists {
+		return nil, exists, err
+	}
+	value := p.values[Key(name)][0]
+	if value.items != nil {
+		if maximum > 0 && len(value.items) > maximum {
+			return nil, true, tooManyListItems(name)
+		}
+		return slices.Clone(value.items), true, nil
+	}
+	text := value.text
+	escaped := value.escaped && !splitDecoded
+	if escaped {
+		text = value.raw
+	}
+	if maximum > 0 && strings.Count(text, ",") >= maximum {
+		return nil, true, tooManyListItems(name)
+	}
+	parts := strings.Split(text, ",")
+	if escaped {
+		for i, part := range parts {
+			parts[i], err = url.QueryUnescape(part)
+			if err != nil {
+				return nil, true, owscore.Invalid(name)
+			}
+		}
+	}
+	return parts, true, nil
 }
 
 // Reader keeps the first error while collecting typed fields.
@@ -245,6 +376,85 @@ func ParseUint(value string) (uint64, error) {
 		}
 	}
 	return strconv.ParseUint(value, 10, 64)
+}
+
+type parameter struct {
+	text, raw string
+	items     []string
+	escaped   bool
+}
+
+func fromDecoded(values iter.Seq[DecodedParameter], limits owscore.Limits) (Params, error) {
+	p := Params{values: make(map[string][]parameter)}
+	for field := range values {
+		if p.parameterCount >= limits.MaxParameters {
+			return Params{}, tooManyParameters()
+		}
+		if p.parameterCount > 0 {
+			p.queryBytes++
+		}
+		p.parameterCount++
+		if len(field.Name) >= limits.MaxQueryBytes-p.queryBytes {
+			return Params{}, queryTooLarge()
+		}
+		p.queryBytes += len(field.Name) + 1
+		if field.Name == "" || !validText(field.Name) {
+			return Params{}, owscore.Invalid("QUERY")
+		}
+		key := Key(field.Name)
+		value, bytes, err := decodedParameter(key, field, limits.MaxQueryBytes-p.queryBytes)
+		if err != nil {
+			return Params{}, err
+		}
+		p.queryBytes += bytes
+		p.values[key] = append(p.values[key], value)
+	}
+	return p, nil
+}
+
+func decodedParameter(key string, field DecodedParameter, maximum int) (parameter, int, error) {
+	if field.Items == nil {
+		if len(field.Value) > maximum {
+			return parameter{}, 0, queryTooLarge()
+		}
+		if !validText(field.Value) {
+			return parameter{}, 0, owscore.Invalid(key)
+		}
+		return parameter{text: strings.Clone(field.Value)}, len(field.Value), nil
+	}
+	if field.Value != "" {
+		return parameter{}, 0, owscore.Invalid(key)
+	}
+	bytes := max(len(field.Items)-1, 0)
+	if bytes > maximum {
+		return parameter{}, 0, queryTooLarge()
+	}
+	for _, value := range field.Items {
+		if len(value) > maximum-bytes {
+			return parameter{}, 0, queryTooLarge()
+		}
+		if !validText(value) {
+			return parameter{}, 0, owscore.Invalid(key)
+		}
+		bytes += len(value)
+	}
+	items := slices.Clone(field.Items)
+	for i, value := range items {
+		items[i] = strings.Clone(value)
+	}
+	return parameter{text: strings.Join(items, ","), items: items}, bytes, nil
+}
+
+func queryTooLarge() error {
+	return owscore.Fail(owscore.TooLarge, "QUERY", "Query exceeds the configured limit")
+}
+
+func tooManyParameters() error {
+	return owscore.Fail(owscore.TooLarge, "QUERY", "Too many query parameters")
+}
+
+func tooManyListItems(name string) error {
+	return owscore.Fail(owscore.TooLarge, name, "Too many list items")
 }
 
 func validText(s string) bool { return utf8.ValidString(s) && !strings.ContainsAny(s, "\x00\r\n") }

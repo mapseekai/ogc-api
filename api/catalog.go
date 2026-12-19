@@ -54,9 +54,18 @@ type Catalog struct {
 	// CollectionPaging enables directory pagination and optional lazy metadata.
 	// Nil preserves the pre-encoded complete static directory and its parameters.
 	CollectionPaging *CollectionPaging
+	// PreserveEmptyText includes title and description even when empty in landing and collection documents.
+	PreserveEmptyText bool
+	// ResolveCollection binds one visible ID for the trusted scope. Provider supplies page
+	// IDs and positions. ResolveCollection supplies all public metadata and capabilities
+	// for each listed or directly requested ID. Its links are regenerated.
+	// It must honor cancellation and return common.ErrNotFound for hidden IDs.
+	// Neither results nor permissions are cached across requests. Only explicitly
+	// published bindings feed static discovery. Use EncodeDiscovery for each view.
+	ResolveCollection func(ctx context.Context, scope, id string) (Collection, error)
 }
 
-// Snapshot owns immutable metadata, indexes and backend bindings. Only NewSnapshot constructs
+// Snapshot owns immutable metadata, indexes and backend bindings. NewSnapshot constructs
 // a usable value. The host must not close replaced providers until their in-flight requests finish.
 type Snapshot struct {
 	metadataCacheControl   string
@@ -71,6 +80,8 @@ type Snapshot struct {
 	portrayal              *maps.Service
 	collectionPaging       *CollectionPaging
 	collectionDescriptions []common.Collection
+	preserveEmptyText      bool
+	resolve                func(context.Context, string, string) (Collection, error)
 }
 
 // NewSnapshot validates, copies and pre-encodes resource metadata outside the request path.
@@ -80,7 +91,7 @@ func NewSnapshot(catalog Catalog) (*Snapshot, error) {
 	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || strings.ContainsAny(catalog.BaseURL, "\r\n\x00") {
 		return nil, fmt.Errorf("API base URL must be a trusted absolute HTTP(S) URL without query, credentials or fragment")
 	}
-	if catalog.Title == "" {
+	if catalog.Title == "" && !catalog.PreserveEmptyText {
 		return nil, fmt.Errorf("API title is required")
 	}
 	budget := catalog.MetadataBudget
@@ -102,9 +113,15 @@ func NewSnapshot(catalog Catalog) (*Snapshot, error) {
 			return nil, fmt.Errorf("invalid conformance class URI")
 		}
 	}
-	snapshot := &Snapshot{baseURL: strings.TrimSuffix(endpoint.String(), "/"), basePath: strings.TrimSuffix(endpoint.EscapedPath(), "/"),
+	snapshot := &Snapshot{preserveEmptyText: catalog.PreserveEmptyText, baseURL: strings.TrimSuffix(endpoint.String(), "/"), basePath: strings.TrimSuffix(endpoint.EscapedPath(), "/"),
 		collections: make(map[string]collectionBinding, len(catalog.Collections)), grids: make(map[string]*tiles.Grid, len(catalog.MatrixSets)), documents: make(map[string]document)}
 	snapshot.metadataCacheControl = catalog.MetadataCacheControl
+	if catalog.ResolveCollection != nil {
+		if catalog.CollectionPaging == nil || catalog.CollectionPaging.Provider == nil {
+			return nil, fmt.Errorf("collection resolver requires a directory provider")
+		}
+		snapshot.resolve = catalog.ResolveCollection
+	}
 	if catalog.CollectionPaging != nil {
 		policy, err := catalog.CollectionPaging.prepare()
 		if err != nil {
@@ -120,16 +137,7 @@ func NewSnapshot(catalog Catalog) (*Snapshot, error) {
 			return nil, fmt.Errorf("invalid metadata cache control")
 		}
 	}
-	add := func(path string, value any) error {
-		data, err := jsonutil.Marshal(value, budget)
-		if err != nil {
-			return fmt.Errorf("encode %s: %w", path, err)
-		}
-		budget -= len(data)
-		hash := sha256.Sum256(data)
-		snapshot.documents[path] = document{data: data, media: common.JSON, etag: `"` + hex.EncodeToString(hash[:]) + `"`}
-		return nil
-	}
+	add := snapshot.documentWriter(&budget)
 	if err := snapshot.prepareGrids(catalog.MatrixSets, &budget, add); err != nil {
 		return nil, err
 	}
@@ -232,9 +240,50 @@ type document struct {
 	etag  string
 }
 
+type explicitLandingPage struct {
+	Title       string         `json:"title"`
+	Description string         `json:"description"`
+	Links       []common.Link  `json:"links"`
+	Extent      *common.Extent `json:"extent,omitempty"`
+	CRS         []string       `json:"crs,omitempty"`
+	StorageCRS  string         `json:"storageCrs,omitempty"`
+}
+
 type matrixSetItem struct {
 	ID    string        `json:"id"`
 	Links []common.Link `json:"links"`
+}
+
+func (s *Snapshot) documentWriter(budget *int) func(string, any) error {
+	return func(path string, value any) error {
+		data, err := jsonutil.Marshal(value, *budget)
+		if err != nil {
+			return fmt.Errorf("encode %s: %w", path, err)
+		}
+		*budget -= len(data)
+		hash := sha256.Sum256(data)
+		s.documents[path] = document{data: data, media: common.JSON, etag: `"` + hex.EncodeToString(hash[:]) + `"`}
+		return nil
+	}
+
+}
+
+// Discovery contains owned JSON documents for one authorized public catalog.
+type Discovery struct {
+	LandingPage []byte
+	Conformance []byte
+	OpenAPI     []byte
+}
+
+// EncodeDiscovery builds documents solely from the supplied bindings. Pass just
+// the authorized group, page or single collection and its public BaseURL.
+// No provider is called. Rebuild the documents when visibility changes.
+func EncodeDiscovery(catalog Catalog) (Discovery, error) {
+	s, err := NewSnapshot(catalog)
+	if err != nil {
+		return Discovery{}, err
+	}
+	return Discovery{LandingPage: s.documents["/"].data, Conformance: s.documents["/conformance"].data, OpenAPI: s.documents["/api"].data}, nil
 }
 
 func (s *Snapshot) prepareGrids(sets []tiles.MatrixSet, budget *int, add func(string, any) error) error {
@@ -387,7 +436,7 @@ func (s *Snapshot) prepareCollection(resource Collection, budget int, add func(s
 		return collectionBinding{}, err
 	}
 	binding.metadata = metadata
-	if err := add(path, metadata); err != nil {
+	if err := add(path, s.collectionDocument(metadata)); err != nil {
 		return collectionBinding{}, err
 	}
 	return binding, nil
@@ -493,14 +542,21 @@ func (s *Snapshot) encodeDiscovery(title, description string, descriptions []com
 			root.Links = append(root.Links, s.link("/map", "http://www.opengis.net/def/rel/ogc/1.0/map", format))
 		}
 	}
-	if err := add("/", root); err != nil {
+	var landing any = root
+	if s.preserveEmptyText {
+		landing = explicitLandingPage(root)
+	}
+	if err := add("/", landing); err != nil {
 		return err
 	}
 	if err := add("/conformance", common.Conformance{ConformsTo: conformance}); err != nil {
 		return err
 	}
 	if s.collectionPaging == nil {
-		if err := add("/collections", common.Collections{Collections: descriptions, Links: []common.Link{s.link("/collections", "self", common.JSON)}}); err != nil {
+		if err := add("/collections", struct {
+			Collections any           `json:"collections"`
+			Links       []common.Link `json:"links"`
+		}{s.collectionDocuments(descriptions), []common.Link{s.link("/collections", "self", common.JSON)}}); err != nil {
 			return err
 		}
 	}

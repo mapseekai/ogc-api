@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -299,6 +300,106 @@ func TestStreamUsesPageCRSAndRejectsMismatchedFeatures(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEncodeCollection(t *testing.T) {
+	links := []common.Link{{Rel: "self", Href: "https://example.org/items"}}
+	total := uint64(5)
+	items := &pageCursor{values: []features.Feature{{ID: "001", Geometry: json.RawMessage(`{"type":"Point","coordinates":[1,2,3]}`)}, {ID: json.Number("9007199254740993"), Properties: json.RawMessage(`{"n":9007199254740993}`)}}}
+	streamItems := &pageCursor{values: items.values}
+	data, err := features.EncodeCollection(context.Background(), features.Page{Items: items, NumberMatched: &total}, links, 2, 512, 1024)
+	if err != nil || items.closed != 1 {
+		t.Fatalf("close=%d err=%v", items.closed, err)
+	}
+	var doc struct {
+		Features                      []json.RawMessage
+		Links                         []common.Link
+		NumberMatched, NumberReturned uint64
+		TimeStamp                     string
+	}
+	if json.Unmarshal(data, &doc) != nil || doc.NumberReturned != 2 || doc.NumberMatched != 5 || len(doc.Links) != 1 || doc.Links[0] != links[0] || doc.TimeStamp == "" || len(doc.Features) != 2 || !bytes.Contains(doc.Features[0], []byte(`"id":"001"`)) || bytes.Count(doc.Features[1], []byte("9007199254740993")) != 2 {
+		t.Fatalf("wire=%s", data)
+	}
+	stream, err := features.Stream(context.Background(), features.Page{Items: streamItems, NumberMatched: &total}, links, 2, 512)
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamed, err := io.ReadAll(stream.Body)
+	if closeErr := stream.Close(); err != nil || closeErr != nil || streamItems.closed != 1 {
+		t.Fatal(err, closeErr)
+	}
+	var a, b map[string]json.RawMessage
+	if json.Unmarshal(streamed, &a) != nil || json.Unmarshal(data, &b) != nil {
+		t.Fatal("invalid collection")
+	}
+	delete(a, "timeStamp")
+	delete(b, "timeStamp")
+	if !reflect.DeepEqual(a, b) {
+		t.Fatalf("stream %s, buffered %s", streamed, data)
+	}
+	empty := &cursor{}
+	data, err = features.EncodeCollection(context.Background(), features.Page{Items: empty}, nil, 1, 256, 512)
+	if err != nil || !bytes.Contains(data, []byte(`"features":[]`)) || !bytes.Contains(data, []byte(`"links":[]`)) || empty.closed != 1 {
+		t.Fatalf("%s %v", data, err)
+	}
+}
+
+func TestEncodeCollectionAtomicFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		last                     features.Feature
+		count                    uint64
+		featureBytes, totalBytes int
+		cancel                   bool
+	}{
+		{"null bbox", features.Feature{Geometry: json.RawMessage(`{"type":"Point","coordinates":[1,2],"bbox":null}`)}, 2, 256, 1024, false},
+		{"null bbox ordinate", features.Feature{Geometry: json.RawMessage(`{"type":"Point","coordinates":[1,2],"bbox":[null,0,3,4]}`)}, 2, 256, 1024, false},
+		{"mixed dimensions", features.Feature{Geometry: json.RawMessage(`{"type":"LineString","coordinates":[[1,2],[2,3,4]]}`)}, 2, 256, 1024, false},
+		{"geometry bbox dimensions", features.Feature{Geometry: json.RawMessage(`{"type":"Point","coordinates":[1,2],"bbox":[0,0,0,2,2,2]}`)}, 2, 256, 1024, false},
+		{"feature bbox dimensions", features.Feature{BBox: []float64{0, 0, 0, 2, 2, 2}, Geometry: json.RawMessage(`{"type":"Point","coordinates":[1,2]}`)}, 2, 256, 1024, false},
+		{"one point line", features.Feature{Geometry: json.RawMessage(`{"type":"LineString","coordinates":[[1,2]]}`)}, 2, 256, 1024, false},
+		{"short ring", features.Feature{Geometry: json.RawMessage(`{"type":"Polygon","coordinates":[[[0,0],[1,1],[0,0]]]}`)}, 2, 256, 1024, false},
+		{"open ring", features.Feature{Geometry: json.RawMessage(`{"type":"MultiPolygon","coordinates":[[[[0,0],[1,1],[0,1],[0,2]]]]}`)}, 2, 256, 1024, false},
+		{"missing coordinates", features.Feature{Geometry: json.RawMessage(`{"type":"Point"}`)}, 2, 256, 1024, false},
+		{"unsupported geometry", features.Feature{Geometry: json.RawMessage(`{"type":"other","coordinates":[1,2]}`)}, 2, 256, 1024, false},
+		{"invalid last", features.Feature{Properties: json.RawMessage("[]")}, 2, 256, 1024, false},
+		{"count", features.Feature{}, 1, 256, 1024, false},
+		{"feature", features.Feature{ID: strings.Repeat("x", 260)}, 2, 256, 1024, false},
+		{"page", features.Feature{}, 2, 256, 150, false},
+		{"cancel", features.Feature{}, 2, 256, 1024, true},
+		{"invalid limit", features.Feature{}, 0, 256, 1024, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			items := &pageCursor{values: []features.Feature{{ID: "ok"}, tc.last}}
+			data, err := features.EncodeCollection(ctx, features.Page{Items: items}, nil, tc.count, tc.featureBytes, tc.totalBytes)
+			if err == nil || data != nil || items.closed != 1 {
+				t.Fatalf("%s, %v, closed=%d", data, err, items.closed)
+			}
+			if tc.cancel && !errors.Is(err, context.Canceled) || tc.name == "page" && !errors.Is(err, features.ErrCollectionTooLarge) || tc.name == "feature" && !errors.Is(err, features.ErrFeatureTooLarge) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+type pageCursor struct {
+	values []features.Feature
+	closed int
+}
+
+func (p *pageCursor) Next(context.Context) (features.Feature, error) {
+	if len(p.values) == 0 {
+		return features.Feature{}, io.EOF
+	}
+	v := p.values[0]
+	p.values = p.values[1:]
+	return v, nil
+}
+func (p *pageCursor) Close() error { p.closed++; return nil }
 
 type crsStreamCursor struct {
 	feature features.Feature
