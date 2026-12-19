@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"mime"
 	"net/url"
 	"slices"
@@ -17,6 +16,8 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 )
 
+const defaultProcessLimit = 10
+
 func (e *Engine) processList(input Input, snapshot *Snapshot, values common.Query) (*response.Plan, string, error) {
 	const operation = "processes.list"
 	if input.Method != "GET" && input.Method != "HEAD" {
@@ -28,7 +29,7 @@ func (e *Engine) processList(input Input, snapshot *Snapshot, values common.Quer
 	if _, err := common.Negotiate(input.Accept, values["f"], []string{common.JSON}); err != nil {
 		return nil, operation, err
 	}
-	limit, err := values.Integer("limit", 10, 1, 1000)
+	limit, err := values.Integer("limit", defaultProcessLimit, 1, 1000)
 	if err != nil {
 		return nil, operation, err
 	}
@@ -39,22 +40,22 @@ func (e *Engine) processList(input Input, snapshot *Snapshot, values common.Quer
 			return nil, operation, common.Invalid("cursor")
 		}
 	}
-	ids := slices.Sorted(maps.Keys(snapshot.processes))
-	end := min(start+limit, uint64(len(ids)))
-	summaries := make([]processes.Description, 0, end-start)
-	for _, id := range ids[start:end] {
-		description := snapshot.processes[id].Description
-		description.Inputs, description.Outputs = nil, nil
-		summaries = append(summaries, description)
+	end := min(start+limit, uint64(len(snapshot.processIDs)))
+	summaries := snapshot.processSummaries(snapshot.processIDs[start:end])
+	// Both fields are decimal integers. Keep the canonical query order without
+	// building and sorting a separate url.Values map for each link.
+	pageLink := func(position uint64, rel string) common.Link {
+		path := "/processes?cursor=" + strconv.FormatUint(position, 10) + "&limit=" + strconv.FormatUint(limit, 10)
+		return snapshot.link(path, rel, common.JSON)
 	}
-	links := []common.Link{snapshot.link("/processes?"+url.Values{"limit": {strconv.FormatUint(limit, 10)}, "cursor": {strconv.FormatUint(start, 10)}}.Encode(), "self", common.JSON)}
-	if end < uint64(len(ids)) {
-		links = append(links, snapshot.link("/processes?"+url.Values{"limit": {strconv.FormatUint(limit, 10)}, "cursor": {strconv.FormatUint(end, 10)}}.Encode(), "next", common.JSON))
+	links := make([]common.Link, 1, 2)
+	links[0] = pageLink(start, "self")
+	if end < uint64(len(snapshot.processIDs)) {
+		links = append(links, pageLink(end, "next"))
 	}
-	plan, err := jsonPlan(200, struct {
-		Processes []processes.Description `json:"processes"`
-		Links     []common.Link           `json:"links"`
-	}{summaries, links}, e.config.Limits.MaxDocumentBytes)
+	// Percent-encoded aliases identify the same page and share a validator.
+	input.EscapedPath = snapshot.basePath + "/processes"
+	plan, err := e.scopedMetadata(input, values, processDirectory{Processes: summaries, Links: links})
 	return plan, operation, err
 }
 
@@ -293,7 +294,7 @@ func (s *Snapshot) prepareProcesses(services []processes.Service, jobs *processe
 		}
 		s.jobs = &copy
 	}
-	summaries := make([]processes.Description, 0, len(services))
+	s.processIDs = make([]string, 0, len(services))
 	for _, candidate := range services {
 		service, err := candidate.Prepare(*budget)
 		if err != nil {
@@ -314,18 +315,33 @@ func (s *Snapshot) prepareProcesses(services []processes.Service, jobs *processe
 			return err
 		}
 		s.processes[id] = service
-		summary := service.Description
-		summary.Inputs, summary.Outputs = nil, nil
-		summaries = append(summaries, summary)
+		s.processIDs = append(s.processIDs, id)
 	}
-	if len(services) == 0 {
+	slices.Sort(s.processIDs)
+	// Large directories always go through processList. Avoid retaining an
+	// unreachable, unpaged copy of every description in the metadata budget.
+	if len(services) == 0 || len(services) > defaultProcessLimit {
 		return nil
 	}
-	slices.SortFunc(summaries, func(a, b processes.Description) int { return strings.Compare(a.ID, b.ID) })
-	return add("/processes", struct {
-		Processes []processes.Description `json:"processes"`
-		Links     []common.Link           `json:"links"`
-	}{summaries, []common.Link{s.link("/processes", "self", common.JSON)}})
+	return add("/processes", processDirectory{
+		Processes: s.processSummaries(s.processIDs),
+		Links:     []common.Link{s.link("/processes", "self", common.JSON)},
+	})
+}
+
+type processDirectory struct {
+	Processes []processes.Description `json:"processes"`
+	Links     []common.Link           `json:"links"`
+}
+
+func (s *Snapshot) processSummaries(ids []string) []processes.Description {
+	summaries := make([]processes.Description, len(ids))
+	for i, id := range ids {
+		summary := s.processes[id].Description
+		summary.Inputs, summary.Outputs = nil, nil
+		summaries[i] = summary
+	}
+	return summaries
 }
 
 func statusLinks(snapshot *Snapshot, status processes.Status) processes.Status {

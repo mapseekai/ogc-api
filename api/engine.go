@@ -131,20 +131,27 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 	if err != nil {
 		return nil, "routing", err
 	}
-	if path == "/processes" && len(snapshot.processes) > 0 && (len(snapshot.processes) > 10 || values["limit"] != "" || values["cursor"] != "") {
-		return e.processList(input, snapshot, values)
+	// Decode once per segment. Escaped slashes belong to the ID, never to
+	// the route. Dynamic directories take precedence over cached documents.
+	parts, err := resourcePath(path)
+	if err != nil {
+		return nil, "routing", err
 	}
-	if snapshot.collectionPaging != nil {
-		// Match the same decoded resource segments as the canonical fallback.
-		// Raw percent aliases must not bypass lazy authorization/metadata reads.
-		parts, err := resourcePath(path, "")
-		if err != nil {
-			return nil, "routing", err
+	if strings.Contains(path, "%") {
+		path = canonicalPath(parts)
+	}
+	if path == "/processes" && len(snapshot.processIDs) > 0 {
+		_, limit := values["limit"]
+		_, cursor := values["cursor"]
+		if len(snapshot.processIDs) > defaultProcessLimit || limit || cursor {
+			return e.processList(input, snapshot, values)
 		}
-		if len(parts) == 1 && parts[0] == "collections" {
+	}
+	if paging := snapshot.collectionPaging; paging != nil {
+		if path == "/collections" {
 			return e.collectionList(ctx, input, snapshot, values)
 		}
-		if snapshot.collectionPaging.Provider != nil && len(parts) == 2 && parts[0] == "collections" {
+		if paging.Provider != nil && len(parts) == 2 && parts[0] == "collections" {
 			return e.collectionDescription(ctx, input, snapshot, parts[1], values)
 		}
 	}
@@ -152,30 +159,19 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 		plan, err := metadataResponse(input, values, snapshot, doc)
 		return plan, "metadata", err
 	}
-	parts, err := resourcePath(path, "")
-	if err != nil {
-		return nil, "routing", err
-	}
-	if len(parts) == 1 && parts[0] == "map" && snapshot.portrayal != nil {
+	switch {
+	case path == "/map" && snapshot.portrayal != nil:
 		if input.Method != "GET" && input.Method != "HEAD" {
 			return methodPlan("GET, HEAD"), "maps.map", nil
 		}
-		return e.mapResponse(ctx, input, snapshot, parts, values)
-	}
-	if strings.Contains(path, "%") {
-		if doc, ok := snapshot.documents[canonicalPath(parts)]; ok {
-			plan, err := metadataResponse(input, values, snapshot, doc)
-			return plan, "metadata", err
-		}
-	}
-	if len(parts) > 0 && parts[0] == "processes" && len(parts) == 3 && parts[2] == "execution" {
+		return e.mapResponse(ctx, input, snapshot, "", values)
+	case len(parts) == 3 && parts[0] == "processes" && parts[2] == "execution":
 		return e.executeProcess(ctx, input, snapshot, parts[1], values)
-	}
-	if len(parts) > 0 && parts[0] == "jobs" {
+	case len(parts) == 2 && parts[0] == "processes":
+		return nil, "processes.description", processError(404, "no-such-process", "Process is not available")
+	case len(parts) > 0 && parts[0] == "jobs":
 		return e.jobResponse(ctx, input, snapshot, parts, values)
-	}
-
-	if len(parts) >= 3 && parts[0] == "collections" {
+	case isCollectionResource(parts):
 		collection, ok := snapshot.collections[parts[1]]
 		if !ok {
 			return nil, "collection", common.ErrNotFound
@@ -184,20 +180,33 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 			return methodPlan("GET, HEAD"), "collection", nil
 		}
 		switch parts[2] {
+		case "map":
+			return e.mapResponse(ctx, input, snapshot, parts[1], values)
 		case "items":
 			return e.featureResponse(ctx, input, snapshot, collection, parts, values)
 		case "tiles":
 			return e.tileResponse(ctx, input, collection, parts, values)
-		case "map":
-			return e.mapResponse(ctx, input, snapshot, parts, values)
 		case "coverage":
-			return e.coverageResponse(ctx, input, collection, parts, values)
+			return e.coverageResponse(ctx, input, collection, parts[1], values)
 		}
 	}
-	if len(parts) == 2 && parts[0] == "processes" {
-		return nil, "processes.description", processError(404, "no-such-process", "Process is not available")
-	}
 	return nil, "routing", common.ErrNotFound
+}
+
+// Match the entire dynamic route before checking methods or invoking providers.
+func isCollectionResource(parts []string) bool {
+	if len(parts) < 3 || parts[0] != "collections" {
+		return false
+	}
+	switch parts[2] {
+	case "map", "coverage":
+		return len(parts) == 3
+	case "items":
+		return len(parts) == 3 || len(parts) == 4
+	case "tiles":
+		return len(parts) == 7
+	}
+	return false
 }
 
 func metadataResponse(input Input, values common.Query, snapshot *Snapshot, doc document) (*response.Plan, error) {
@@ -221,12 +230,7 @@ func metadataResponse(input Input, values common.Query, snapshot *Snapshot, doc 
 	return response.New(200, payload), nil
 }
 
-func resourcePath(path, prefix string) ([]string, error) {
-	var err error
-	path, err = localPath(path, prefix)
-	if err != nil {
-		return nil, err
-	}
+func resourcePath(path string) ([]string, error) {
 	if path == "/" || path == "" {
 		return nil, nil
 	}

@@ -20,6 +20,61 @@ import (
 	"github.com/mapseekai/ogc-api/server"
 )
 
+func TestMapRoutesSelectOnlyExactResource(t *testing.T) {
+	for _, setup := range []struct {
+		name    string
+		dataset bool
+	}{{"collection only", false}, {"combined", true}} {
+		t.Run(setup.name, func(t *testing.T) {
+			var calls []string
+			service := func(name string) *maps.Service {
+				return &maps.Service{Formats: []string{"image/png"}, Renderer: maps.RendererFunc(func(_ context.Context, r maps.Request) (maps.Result, error) {
+					calls = append(calls, name)
+					return maps.Result{Content: response.Bytes("image/png", []byte(name)), Width: r.Width, Height: r.Height, BBox: r.BBox, CRS: r.CRS}, nil
+				})}
+			}
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			c.Collections[0].Map = service("collection")
+			if setup.dataset {
+				c.Map = service("dataset")
+			}
+			e := engine(t, c, 1)
+			for _, tc := range []struct {
+				path string
+				want string
+			}{
+				{"/map", "dataset"},
+				{"/collections/roads/map", "collection"},
+				{"/%63ollections/roads/%6dap", "collection"},
+				{"/collections/roads/map/extra", ""},
+				{"/collections/roads/%6dap/extra/more", ""},
+				{"/map/extra", ""},
+			} {
+				for _, method := range []string{"GET", "HEAD", "POST"} {
+					t.Run(method+tc.path, func(t *testing.T) {
+						calls = nil
+						status, _, headers := read(t, e, api.Input{Method: method, EscapedPath: "/ogc" + tc.path})
+						switch {
+						case tc.want == "" || tc.want == "dataset" && !setup.dataset:
+							if status != 404 || len(calls) != 0 {
+								t.Fatalf("unknown route: status=%d calls=%v", status, calls)
+							}
+						case method == "POST":
+							if status != 405 || headers["Allow"] != "GET, HEAD" || len(calls) != 0 {
+								t.Fatalf("wrong method: status=%d calls=%v", status, calls)
+							}
+						default:
+							if status != 200 || len(calls) != 1 || calls[0] != tc.want {
+								t.Fatalf("want %s: status=%d calls=%v", tc.want, status, calls)
+							}
+						}
+					})
+				}
+			}
+		})
+	}
+}
+
 func TestSharedRendererNotModifiedAcrossWMSAndAPIMaps(t *testing.T) {
 	calls := 0
 	renderer := maps.RendererFunc(func(_ context.Context, request maps.Request) (maps.Result, error) {

@@ -14,11 +14,15 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 )
 
+// ErrFeatureTooLarge indicates that a feature exceeds the per-feature byte limit.
+// Use errors.Is on EncodeFeature errors and errors reading a Stream body.
+var ErrFeatureTooLarge = errors.New("feature exceeds response limit")
+
 // EncodeFeature validates and encodes one feature, with bounded raw geometry/property inputs.
 // maxBytes limits the encoded feature, not a complete collection. Zero is not unlimited.
 func EncodeFeature(feature Feature, maxBytes int) ([]byte, error) {
 	if maxBytes <= 0 || len(feature.Geometry) > maxBytes || len(feature.Properties) > maxBytes {
-		return nil, fmt.Errorf("feature exceeds response limit")
+		return nil, ErrFeatureTooLarge
 	}
 	if feature.Type == "" {
 		feature.Type = "Feature"
@@ -68,6 +72,9 @@ func EncodeFeature(feature Feature, maxBytes int) ([]byte, error) {
 		}
 	}
 	if err := featureBudget(feature, maxBytes); err != nil {
+		if errors.Is(err, jsonutil.ErrTooLarge) {
+			return nil, ErrFeatureTooLarge
+		}
 		return nil, err
 	}
 	data, err := json.Marshal(feature)
@@ -75,7 +82,7 @@ func EncodeFeature(feature Feature, maxBytes int) ([]byte, error) {
 		return nil, err
 	}
 	if len(data) > maxBytes {
-		return nil, jsonutil.ErrTooLarge
+		return nil, ErrFeatureTooLarge
 	}
 	return data, nil
 }
@@ -99,26 +106,26 @@ func Stream(ctx context.Context, page Page, links []common.Link, limit uint64, m
 }
 
 type collectionStream struct {
-	ctx       context.Context
-	page      Page
-	links     []common.Link
-	limit     uint64
-	maxBytes  int
-	comma     bool
-	buffer    []byte
-	offset    int
-	count     uint64
-	done      bool
-	closed    bool
-	timestamp time.Time
-	failure   error
+	ctx             context.Context
+	page            Page
+	links           []common.Link
+	limit           uint64
+	maxBytes        int
+	hasPendingComma bool
+	buffer          []byte
+	offset          int
+	count           uint64
+	isComplete      bool
+	isClosed        bool
+	timestamp       time.Time
+	failure         error
 }
 
 func (s *collectionStream) Read(dst []byte) (int, error) {
 	if len(dst) == 0 {
 		return 0, nil
 	}
-	if s.closed {
+	if s.isClosed {
 		return 0, io.ErrClosedPipe
 	}
 	if err := s.ctx.Err(); err != nil {
@@ -128,7 +135,7 @@ func (s *collectionStream) Read(dst []byte) (int, error) {
 		return 0, s.failure
 	}
 	for s.offset == len(s.buffer) {
-		if s.done {
+		if s.isComplete {
 			return 0, io.EOF
 		}
 		if err := s.advance(); err != nil {
@@ -136,8 +143,8 @@ func (s *collectionStream) Read(dst []byte) (int, error) {
 			return 0, err
 		}
 	}
-	if s.comma {
-		s.comma = false
+	if s.hasPendingComma {
+		s.hasPendingComma = false
 		dst[0] = ','
 		return 1, nil
 	}
@@ -147,10 +154,10 @@ func (s *collectionStream) Read(dst []byte) (int, error) {
 }
 
 func (s *collectionStream) Close() error {
-	if s.closed {
+	if s.isClosed {
 		return nil
 	}
-	s.closed = true
+	s.isClosed = true
 	s.buffer = nil
 	return s.page.Close()
 }
@@ -173,7 +180,7 @@ func (s *collectionStream) advance() error {
 		}
 		s.buffer = append([]byte("],"), data[1:]...)
 		s.offset = 0
-		s.done = true
+		s.isComplete = true
 		return nil
 	}
 	if err != nil {
@@ -192,7 +199,7 @@ func (s *collectionStream) advance() error {
 	if err != nil {
 		return err
 	}
-	s.comma = s.count > 0
+	s.hasPendingComma = s.count > 0
 	s.buffer = data
 	s.offset = 0
 	s.count++

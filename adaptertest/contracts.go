@@ -1,4 +1,6 @@
 // Package adaptertest runs the same real-HTTP contracts against every adapter.
+// Import this package in adapter tests only. It owns the HTTP fixtures built
+// from examples/demo, whose implementation is outside the public API.
 package adaptertest
 
 import (
@@ -23,11 +25,13 @@ import (
 	"github.com/mapseekai/ogc-api/wmts"
 )
 
+// TileQuery requests a PNG tile from the WMTS test fixture.
 const TileQuery = "SERVICE=WMTS&VERSION=1.0.0&REQUEST=GetTile&LAYER=world&STYLE=default&FORMAT=image/png&TILEMATRIXSET=local&TILEMATRIX=L00&TILEROW=0&TILECOL=0"
 
 // Factory starts a real loopback listener and registers its cleanup with t.
 type Factory func(t *testing.T, engine *server.Engine) string
 
+// Run checks WMS, WMTS and response lifecycle behavior over loopback HTTP.
 func Run(t *testing.T, start Factory) {
 	t.Helper()
 	config, err := demo.Config("https://public.example.test")
@@ -121,6 +125,7 @@ func Run(t *testing.T, start Factory) {
 	t.Run("stream failures", func(t *testing.T) { RunStreamFailures(t, start) })
 }
 
+// MapQuery returns a GetMap query for the specified WMS fixture version.
 func MapQuery(version string) string {
 	query := "SERVICE=WMS&VERSION=" + version + "&REQUEST=GetMap&LAYERS=world&STYLES=&SRS=EPSG:4326&BBOX=100%2C20%2C110%2C30&WIDTH=256&HEIGHT=256&FORMAT=image/png"
 	if version == "1.3.0" {

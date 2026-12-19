@@ -14,7 +14,7 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 )
 
-func (e *Engine) mapResponse(ctx context.Context, input Input, snapshot *Snapshot, parts []string, values common.Query) (*response.Plan, string, error) {
+func (e *Engine) mapResponse(ctx context.Context, input Input, snapshot *Snapshot, collectionID string, values common.Query) (*response.Plan, string, error) {
 	const operation = "maps.map"
 	service := snapshot.portrayal
 	layers := []maps.Layer{}
@@ -22,9 +22,9 @@ func (e *Engine) mapResponse(ctx context.Context, input Input, snapshot *Snapsho
 	for name, value := range values {
 		query[name] = value
 	}
-	if len(parts) == 3 {
-		service = snapshot.collections[parts[1]].portrayal
-		layers = append(layers, maps.Layer{ID: parts[1]})
+	if collectionID != "" {
+		service = snapshot.collections[collectionID].portrayal
+		layers = append(layers, maps.Layer{ID: collectionID})
 	} else if service != nil {
 		if selection, ok := query["collections"]; ok {
 			delete(query, "collections")
@@ -103,9 +103,9 @@ func (e *Engine) mapResponse(ctx context.Context, input Input, snapshot *Snapsho
 	return plan, operation, nil
 }
 
-func (e *Engine) coverageResponse(ctx context.Context, input Input, collection collectionBinding, parts []string, values common.Query) (*response.Plan, string, error) {
+func (e *Engine) coverageResponse(ctx context.Context, input Input, collection collectionBinding, collectionID string, values common.Query) (*response.Plan, string, error) {
 	const operation = "coverages.coverage"
-	if len(parts) != 3 || collection.coverage == nil {
+	if collection.coverage == nil {
 		return nil, operation, common.ErrNotFound
 	}
 	service := *collection.coverage
@@ -113,7 +113,7 @@ func (e *Engine) coverageResponse(ctx context.Context, input Input, collection c
 	if err != nil {
 		return nil, operation, err
 	}
-	request.CollectionID = parts[1]
+	request.CollectionID = collectionID
 	request.Format, err = common.Negotiate(input.Accept, values["f"], service.Formats)
 	if err != nil {
 		return nil, operation, err

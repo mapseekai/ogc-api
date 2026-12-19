@@ -30,6 +30,34 @@ const (
 	apiEPSG4979 = "http://www.opengis.net/def/crs/EPSG/0/4979"
 )
 
+func TestFeatureLimitDiagnostic(t *testing.T) {
+	for _, links := range []int{0, 10} {
+		t.Run(fmt.Sprintf("links=%d", links), func(t *testing.T) {
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			c.Collections[0].Features.Reader = linkedFeatureReader{memoryFeatures: &memoryFeatures{}, links: links}
+			snapshot, err := api.NewSnapshot(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e, err := api.New(api.Config{Catalog: api.Static(snapshot), Limits: api.Limits{MaxFeatureBytes: 128}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := e.Handle(context.Background(), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items/one"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, readErr := io.ReadAll(plan.Body)
+			if err := plan.Finish(int64(len(data)), readErr); err != nil {
+				t.Fatal(err)
+			}
+			if plan.Status != 500 || !errors.Is(plan.ProtocolError, features.ErrFeatureTooLarge) || strings.Contains(string(data), features.ErrFeatureTooLarge.Error()) {
+				t.Fatal(plan.Status, plan.ProtocolError, string(data))
+			}
+		})
+	}
+}
+
 func TestFeatureErrorRetainsCleanupDiagnostic(t *testing.T) {
 	closes := 0
 	closeErr := errors.New("cursor cleanup failed")
@@ -804,6 +832,15 @@ func (p *memoryFeatures) Items(_ context.Context, _ features.Request) (features.
 
 func (p *memoryFeatures) Item(_ context.Context, _ features.Request) (features.Feature, error) {
 	return features.Feature{ID: "one", Properties: json.RawMessage(`{}`)}, nil
+}
+
+type linkedFeatureReader struct {
+	*memoryFeatures
+	links int
+}
+
+func (r linkedFeatureReader) Item(context.Context, features.Request) (features.Feature, error) {
+	return features.Feature{ID: "one", Links: make([]common.Link, r.links)}, nil
 }
 
 type retainedFilterReader struct {

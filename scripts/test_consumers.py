@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test unpublished modules as independent consumers through a temporary file proxy."""
+"""Check the released dependencies of examples and consume the candidate core in isolation."""
 
 import json
 import os
@@ -19,6 +19,7 @@ LOCAL = {
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="ogc-consumer-") as temporary:
         temp = Path(temporary)
+        check_standalone_modules(temp)
         proxy = temp / "proxy"
         for name, source in LOCAL.items():
             proxy_module(proxy, name, source)
@@ -43,7 +44,9 @@ def main() -> None:
                     "server",
                     "response",
                     "exception",
-                    "api",
+                    "adaptertest",
+                    "cql2",
+                    "providertest",
                     "common",
                     "features",
                     "tiles",
@@ -63,10 +66,52 @@ def main() -> None:
                 f'    _ "github.com/mapseekai/ogc-api/{part}"' for part in imports
             )
             (consumer / "consumer_test.go").write_text(
-                f"package consumer\n\nimport (\n{lines}\n)\n"
+                """package consumer
+
+import (
+    "context"
+    "encoding/json"
+    "io"
+    "testing"
+
+    "github.com/mapseekai/ogc-api/api"
+"""
+                + lines
+                + """
+)
+
+func TestLandingPage(t *testing.T) {
+    snapshot, err := api.NewSnapshot(api.Catalog{Title: "Consumer", BaseURL: "https://example.test"})
+    if err != nil {
+        t.Fatal(err)
+    }
+    engine, err := api.New(api.Config{Catalog: api.Static(snapshot)})
+    if err != nil {
+        t.Fatal(err)
+    }
+    plan, err := engine.Handle(context.Background(), api.Input{Method: "GET", EscapedPath: "/"})
+    if err != nil {
+        t.Fatal(err)
+    }
+    body, err := io.ReadAll(plan.Body)
+    if err := plan.Finish(int64(len(body)), err); err != nil {
+        t.Fatal(err)
+    }
+    var page struct{ Title string }
+    if err := json.Unmarshal(body, &page); err != nil {
+        t.Fatal(err)
+    }
+    if plan.Status != 200 || page.Title != "Consumer" {
+        t.Fatalf("unexpected response: %d %q", plan.Status, page.Title)
+    }
+}
+"""
             )
             subprocess.run(
-                ["go", "test", "-mod=mod", "./..."], cwd=consumer, env=env, check=True
+                ["go", "test", "-count=1", "-mod=mod", "./..."],
+                cwd=consumer,
+                env=env,
+                check=True,
             )
             module_paths = subprocess.check_output(
                 ["go", "list", "-mod=mod", "-m", "-f", "{{.Path}}", "all"],
@@ -104,6 +149,29 @@ def main() -> None:
                 f"PASS independent {name} consumer (GOWORK=off, no replace directives)",
                 flush=True,
             )
+
+
+def check_standalone_modules(temp: Path) -> None:
+    # Workspace replacements hide missing release checksums in the example modules.
+    env = dict(os.environ, GOWORK="off")
+    for module in [ROOT, ROOT / "examples/fiber3", ROOT / "examples/gin"]:
+        subprocess.run(["go", "mod", "tidy", "-diff"], cwd=module, env=env, check=True)
+        subprocess.run(["go", "mod", "verify"], cwd=module, env=env, check=True)
+        if module == ROOT:
+            continue
+        subprocess.run(
+            ["go", "build", "-mod=readonly", "-o", str(temp / module.name), "."],
+            cwd=module,
+            env=env,
+            check=True,
+        )
+        subprocess.run(
+            ["go", "test", "-count=1", "-mod=readonly", "./..."],
+            cwd=module,
+            env=env,
+            check=True,
+        )
+        print("PASS standalone", module.relative_to(ROOT), flush=True)
 
 
 def proxy_module(proxy: Path, name: str, source: Path) -> None:

@@ -8,6 +8,12 @@
 
 引擎将 `response.Conditions` 放入 WMS 地图、WMTS 瓦片和共享 `tiles.Request` / `maps.Request`。`tiles.WMTS`、`maps.WMS` 保留这些值。它们不是 KVP 参数，不由查询字符串覆盖。Reader/Renderer 的方法签名与旧回调不变；新增字段零值保持普通内容行为。
 
+## 资源目录与发现文档
+
+OpenAPI 在 GET 操作上列出可选的 `If-None-Match`、200 和 304 的可选 `ETag` 及无正文的 304。具体表示是否携带 ETag 取决于资源与后端。GET 和 HEAD 命中条件时省略正文，宿主仍调用 `Finish`。
+
+`/processes` 默认每页 10 条，`limit` 范围为 1 到 1000，`cursor` 是当前快照的非负索引。发布 1 到 10 个过程且未请求分页时返回预编码文档，沿用 `MetadataCacheControl`。更多过程或显式指定分页参数时，响应使用 `private, no-cache`，ETag 由 Scope、规范路径、查询参数及表示内容生成。`/%70rocesses` 与 `/processes` 在同一作用域内共享相同页面的验证器。空的 limit 或 cursor 返回 400。未发布过程时目录返回 404。
+
 ## 明确结果
 
 | Payload.State | 要求与结果 |

@@ -1,4 +1,4 @@
-.PHONY: tools fmt check test consumers tidy schema
+.PHONY: tools apidiff fmt check test consumers tidy schema
 
 fmt:
 	python3 scripts/compatibility.py --write
@@ -15,6 +15,9 @@ test:
 consumers:
 	python3 scripts/test_consumers.py
 
+apidiff:
+	python3 scripts/check_api.py
+
 tidy:
 	python3 scripts/tidy.py
 
@@ -26,3 +29,4 @@ tools:
 	mkdir -p "$(CURDIR)/.artifacts/tools"
 	GOWORK=off GOTOOLCHAIN=go1.27.2 GOBIN="$(CURDIR)/.artifacts/tools" go install golang.org/x/tools/cmd/goimports@v0.51.0
 	GOWORK=off GOTOOLCHAIN=go1.27.2 GOBIN="$(CURDIR)/.artifacts/tools" go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+	GOWORK=off GOTOOLCHAIN=go1.27.2 GOBIN="$(CURDIR)/.artifacts/tools" go install golang.org/x/exp/cmd/apidiff@v0.0.0-20261218190411-d2ce13eaf1d9

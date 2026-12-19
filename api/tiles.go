@@ -11,9 +11,6 @@ import (
 
 func (e *Engine) tileResponse(ctx context.Context, input Input, collection collectionBinding, parts []string, values common.Query) (*response.Plan, string, error) {
 	const operation = "tiles.tile"
-	if len(parts) != 7 {
-		return nil, operation, common.ErrNotFound
-	}
 	binding, ok := collection.tiles[parts[3]]
 	if !ok {
 		return nil, operation, common.ErrNotFound

@@ -6,8 +6,10 @@ import (
 	"github.com/mapseekai/ogc-api/common"
 )
 
+type openPaths map[string]map[string]any
+
 func (s *Snapshot) openAPI(title, description string) map[string]any {
-	paths := map[string]any{
+	paths := openPaths{
 		"/":            map[string]any{"get": openOperation("landingPage", "API discovery", []string{common.JSON}, nil, "LandingPage")},
 		"/conformance": map[string]any{"get": openOperation("conformance", "Declared conformance classes", []string{common.JSON}, nil, "Conformance")},
 		"/api":         map[string]any{"get": openOperation("apiDefinition", "OpenAPI definition", []string{"application/vnd.oai.openapi+json;version=3.0", common.JSON}, nil, "")},
@@ -118,16 +120,27 @@ func (s *Snapshot) openAPI(title, description string) map[string]any {
 		paths["/collections/{collectionId}/tiles/{tileMatrixSetId}"] = map[string]any{"get": openOperation(prefix+".getTileSet", "Tileset metadata", []string{common.JSON}, []any{collection, pathParameter("tileMatrixSetId", nil)}, "")}
 		params := []any{collection, pathParameter("tileMatrixSetId", nil), pathParameter("tileMatrix", nil), pathParameter("tileRow", nil), pathParameter("tileCol", nil)}
 		operation := openOperation(prefix+".getTile", "Read a tile", tileFormats, params, "binary")
-		responses := operation["responses"].(map[string]any)
-		responses["304"] = map[string]any{"description": "Authorized conditional request: representation not modified; no response body"}
 		if allowsEmptyTiles {
+			responses := operation["responses"].(map[string]any)
 			responses["204"] = map[string]any{"description": "Legitimate empty tile, only for collection/matrix-set services explicitly configured to allow no content; no response body"}
 		}
 		paths["/collections/{collectionId}/tiles/{tileMatrixSetId}/{tileMatrix}/{tileRow}/{tileCol}"] = map[string]any{"get": operation}
 	}
 	s.addCapabilityPaths(paths)
-	return map[string]any{"openapi": "3.0.3", "info": map[string]any{"title": title, "description": description, "version": "1.0.0"},
-		"servers": []any{map[string]string{"url": s.baseURL}}, "paths": paths, "components": map[string]any{"schemas": openSchemas()}}
+	// Handle evaluates conditions uniformly after dispatch, including wildcard
+	// requests for representations without an explicit entity tag.
+	for _, methods := range paths {
+		if get, ok := methods["get"]; ok {
+			addConditionalRead(get.(map[string]any))
+		}
+	}
+	return map[string]any{
+		"openapi":    "3.0.3",
+		"info":       map[string]any{"title": title, "description": description, "version": "1.0.0"},
+		"servers":    []any{map[string]string{"url": s.baseURL}},
+		"paths":      paths,
+		"components": map[string]any{"schemas": openSchemas()},
+	}
 }
 
 func openOperation(id, description string, media []string, parameters []any, schema string) map[string]any {
@@ -144,10 +157,40 @@ func openOperation(id, description string, media []string, parameters []any, sch
 		}
 		content[format] = map[string]any{"schema": definition}
 	}
-	return map[string]any{"operationId": id, "summary": description, "parameters": parameters, "responses": map[string]any{
-		"200":     map[string]any{"description": "Successful response", "content": content},
-		"default": map[string]any{"description": "Protocol or backend error", "content": map[string]any{common.ProblemJSON: map[string]any{"schema": map[string]any{"$ref": "#/components/schemas/Problem"}}, common.JSON: map[string]any{"schema": map[string]any{"$ref": "#/components/schemas/Problem"}}}},
-	}}
+	problem := map[string]any{"schema": map[string]any{"$ref": "#/components/schemas/Problem"}}
+	return map[string]any{
+		"operationId": id,
+		"summary":     description,
+		"parameters":  parameters,
+		"responses": map[string]any{
+			"200": map[string]any{"description": "Successful response", "content": content},
+			"default": map[string]any{
+				"description": "Protocol or backend error",
+				"content":     map[string]any{common.ProblemJSON: problem, common.JSON: problem},
+			},
+		},
+	}
+}
+
+func addConditionalRead(operation map[string]any) {
+	text := map[string]any{"type": "string"}
+	operation["parameters"] = append(operation["parameters"].([]any), map[string]any{
+		"name": "If-None-Match", "in": "header", "schema": text,
+		"description": "Entity tags for weak comparison, or * to match any current representation",
+	})
+	tag := map[string]any{"description": "Entity tag of the selected representation, when available", "schema": text}
+	responses := operation["responses"].(map[string]any)
+	success := responses["200"].(map[string]any)
+	headers, _ := success["headers"].(map[string]any)
+	if headers == nil {
+		headers = make(map[string]any)
+		success["headers"] = headers
+	}
+	headers["ETag"] = tag
+	responses["304"] = map[string]any{
+		"description": "Conditional request matched the selected representation. No response body.",
+		"headers":     map[string]any{"ETag": tag},
+	}
 }
 
 func openSchemas() map[string]any {
@@ -179,7 +222,7 @@ func queryParameter(name, description string, schema map[string]any) map[string]
 	return map[string]any{"name": name, "in": "query", "required": false, "description": description, "style": "form", "explode": false, "schema": schema}
 }
 
-func (s *Snapshot) featureFilterParameters(parameters []any, paths map[string]any) []any {
+func (s *Snapshot) featureFilterParameters(parameters []any, paths openPaths) []any {
 	ids := []string{}
 	languages := []string{}
 	crsValues := []string{common.CRS84, common.CRS84h}

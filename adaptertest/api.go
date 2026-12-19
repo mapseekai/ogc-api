@@ -52,15 +52,16 @@ func RunAPI(t *testing.T, start APIFactory) {
 			return results, nil
 		}), Submitter: jobs,
 	}
-	snapshot, err := api.NewSnapshot(api.Catalog{Title: "API transport contracts", BaseURL: "https://public.example.test/ogc",
+	portrayal := &maps.Service{Formats: []string{"image/png"}, Renderer: maps.RendererFunc(func(_ context.Context, r maps.Request) (maps.Result, error) {
+		return maps.Result{Content: response.Bytes(r.Format, []byte("map")), Width: r.Width, Height: r.Height, CRS: r.CRS, BBox: r.BBox}, nil
+	})}
+	snapshot, err := api.NewSnapshot(api.Catalog{Title: "API transport contracts", Map: portrayal, BaseURL: "https://public.example.test/ogc",
 		MatrixSets: []tiles.MatrixSet{{ID: "local", CRS: common.CRS84, Matrices: []tiles.Matrix{{ID: "L00", ScaleDenominator: 1, CellSize: 1, TileWidth: 256, TileHeight: 256, MatrixWidth: 1, MatrixHeight: 1}}}},
 		Collections: []api.Collection{{Metadata: common.Collection{ID: "world"}, Features: &features.Service{Reader: apiFeatures{}},
 			Tiles: []tiles.Service{{MatrixSetID: "local", DataType: "map", Formats: []string{"image/png"}, Reader: tiles.ReaderFunc(func(context.Context, tiles.Request) (response.Payload, error) {
 				return response.Bytes("image/png", []byte("tile")), nil
 			})}},
-			Map: &maps.Service{Formats: []string{"image/png"}, Renderer: maps.RendererFunc(func(_ context.Context, r maps.Request) (maps.Result, error) {
-				return maps.Result{Content: response.Bytes(r.Format, []byte("map")), Width: r.Width, Height: r.Height, CRS: r.CRS, BBox: r.BBox}, nil
-			})},
+			Map: portrayal,
 			Coverage: &coverages.Service{Formats: []string{"image/tiff"}, Axes: []string{"x"}, Properties: []string{"temperature"}, Schema: json.RawMessage(`{"type":"object"}`), Reader: coverages.ReaderFunc(func(context.Context, coverages.Request) (response.Payload, error) {
 				return response.Bytes("image/tiff", []byte("coverage")), nil
 			})},
@@ -111,6 +112,8 @@ func RunAPI(t *testing.T, start APIFactory) {
 		{"tile", "GET", "/ogc/collections/world/tiles/local/L00/0/0", "", "tile", 200},
 		{"tile bounds", "GET", "/ogc/collections/world/tiles/local/L00/1/0", "", "NotFound", 404},
 		{"map", "GET", "/ogc/collections/world/map?width=2&height=2", "", "map", 200},
+		{"dataset map", "GET", "/ogc/map", "", "map", 200},
+		{"invalid map suffix", "GET", "/ogc/collections/world/map/extra", "", "NotFound", 404},
 		{"map limits", "GET", "/ogc/collections/world/map?width=999999", "", "InvalidParameterValue", 400},
 		{"coverage", "GET", "/ogc/collections/world/coverage?subset=x(0:1)&properties=temperature", "", "coverage", 200},
 		{"schema", "GET", "/ogc/collections/world/schema", "", "object", 200},
@@ -138,7 +141,15 @@ func RunAPI(t *testing.T, start APIFactory) {
 	}
 	t.Run("conditional responses", func(t *testing.T) {
 		first, _ := call("GET", "/ogc/collections/world", "", nil)
-		for _, test := range []struct{ path, match string }{{"/ogc/collections/world", "W/" + first.Header.Get("ETag")}, {"/ogc/collections/world/tiles/local/L00/0/0", "*"}} {
+		page, _ := call("GET", "/ogc/processes?limit=1", "", nil)
+		if page.StatusCode != 200 || page.Header.Get("ETag") == "" {
+			t.Fatal("missing process page validator", page.StatusCode, page.Header)
+		}
+		for _, test := range []struct{ path, match string }{
+			{"/ogc/collections/world", "W/" + first.Header.Get("ETag")},
+			{"/ogc/collections/world/tiles/local/L00/0/0", "*"},
+			{"/ogc/%70rocesses?limit=1", page.Header.Get("ETag")},
+		} {
 			for _, method := range []string{"GET", "HEAD"} {
 				reply, data := call(method, test.path, "", map[string]string{"If-None-Match": test.match})
 				if reply.StatusCode != 304 || len(data) != 0 || reply.Header.Get("Content-Type") != "" {

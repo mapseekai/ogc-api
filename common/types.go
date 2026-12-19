@@ -1,4 +1,6 @@
-// Package common defines transport-independent OGC API resource descriptions.
+// Package common defines OGC API Common resource descriptions and protocol
+// concepts shared across OGC APIs, including links, CRS, queries and problems.
+// Operation-specific types belong to their respective capability packages.
 package common
 
 // Standard media types and the longitude/latitude coordinate reference system.
