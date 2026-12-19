@@ -47,8 +47,16 @@ func (s *Snapshot) openAPI(title, description string) map[string]any {
 		}
 	}
 	if s.collectionPaging != nil {
+		limitSchema := map[string]any{"type": "integer", "minimum": 1, "default": s.collectionPaging.DefaultLimit}
+		description := "Directory page size; values above maximum are rejected"
+		if s.collectionPaging.ClampLimit {
+			description = "Directory page size capped at the server limit"
+			limitSchema["x-ogc-max-limit"] = s.collectionPaging.MaxLimit
+		} else {
+			limitSchema["maximum"] = s.collectionPaging.MaxLimit
+		}
 		parameters := []any{
-			queryParameter("limit", "Directory page size; values above maximum are rejected", map[string]any{"type": "integer", "minimum": 1, "maximum": s.collectionPaging.MaxLimit, "default": s.collectionPaging.DefaultLimit}),
+			queryParameter("limit", description, limitSchema),
 			queryParameter("offset", "Public non-negative directory position (opt-in extension)", map[string]any{"type": "integer", "minimum": 0, "default": 0}),
 		}
 		paths["/collections"] = map[string]any{"get": openOperation("collections", "Available authorized collections, paged", []string{common.JSON}, parameters, "Collections")}

@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "v0.0.0"
-SKIP = {".git", ".reference-cache", ".artifacts", "__pycache__"}
+SKIP = {".git", ".reference-cache", ".artifacts", ".codegraph", ".audit", "__pycache__"}
 LOCAL = {
     "github.com/mapseekai/ogc-api": ROOT,
 }
@@ -42,6 +42,8 @@ def main() -> None:
                     "owscore",
                     "wms",
                     "wmts",
+                    "wfs",
+                    "wcs",
                     "server",
                     "response",
                     "exception",
@@ -240,6 +242,7 @@ def proxy_module(proxy: Path, name: str, source: Path) -> None:
                 if (
                     filename in {"go.work", "go.work.sum", ".DS_Store"}
                     or path.is_symlink()
+                    or not path.is_file()
                 ):
                     continue
                 archive.write(

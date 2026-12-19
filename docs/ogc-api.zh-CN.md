@@ -190,3 +190,10 @@ Processes OpenAPI 的 JSON 原始结果允许标量、数组、对象及 null，
 所有结果内容均尝试关闭；单个 Close panic 不会跳过其他输出，完成清理后向宿主传播原异常。原始流和 multipart 保持惰性读取，单次元数据及 document 编码受预算约束。
 
 条件/编码输入、200/204/304 策略和宿主交付前复核详见 [条件响应接入](conditional-responses.zh-CN.md)。
+
+## 可选的资源接口策略
+
+- 启用 `api.Config.RequireAccept` 或调用 `common.NegotiateIntersection` 可同时校验 `f` 和 `Accept`。未知格式返回 400，客户端拒绝该表示时返回 406。默认仍以 `f` 为准。`Config.CustomizeProblem` 只接收公开问题字段的副本。返回 4xx 或 5xx 状态及公开字段后，引擎按 `application/problem+json` 编码。
+- 启用 `cql2.Options.QuotedPropertyNames` 或 `features.FilterOptions.QuotedPropertyNames` 后，`"道路 名称"` 与 `"a""b"` 可匹配已声明的查询字段。转义引号只解码一次。
+- 使用 `common.DatetimeOptions.Parse` 或设置 `features.Options.Datetime` 开启严格时间解析。`AllowLeapSecond` 只接受 UTC 6 月 30 日或 12 月 31 日的 23:59:60。它按时间窗口判断，不查历史闰秒表。
+- 发送响应头前，调用 `features.EncodeCollection` 校验整页，并指定条数、单项字节和整页字节上限。三项都必须为正数。无论成功或失败，编码器都会关闭页面。逐项发送仍可使用 `features.Stream`。

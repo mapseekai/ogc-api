@@ -19,7 +19,7 @@ For WMS and WMTS, `kvp` preserves encoded separators and empty positions. Protoc
 
 [NewSnapshot](../api/catalog.go) copies metadata, checks bindings, builds grid indexes, and encodes static discovery documents with validators. The sorted process IDs serve both OpenAPI generation and paging. A request copies only the summaries for that page.
 
-A snapshot fixes the visible IDs and routes. It does not freeze the underlying database. A lazy directory provider must use the same visibility rules as the snapshot. Reader and renderer implementations remain shared and must support concurrent calls.
+By default, a snapshot fixes the visible IDs and routes. For dynamic bindings, [resolve each ID in the host's authorized view](pagination.md#resolve-collections-on-demand). It does not freeze the underlying database. A lazy directory provider must use the same visibility rules as the snapshot. Reader and renderer implementations remain shared and must support concurrent calls.
 
 `api.AtomicCatalog` publishes a replacement for new requests. The [combined example](../examples/ogcapi/) switches both engines together and waits for old requests to finish before closing their providers.
 

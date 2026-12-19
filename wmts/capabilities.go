@@ -1,6 +1,7 @@
 package wmts
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -26,11 +27,29 @@ type CapabilitiesOptions struct {
 	Minimal       bool
 }
 
+// CapabilitiesMetadata adds publication details keyed by catalog identifier.
+// WGS84Bounds uses west, south, east, north in degrees. MatrixOrder, when
+// supplied for a matrix set, must list its matrix IDs exactly once.
+// The encoder reads the maps and slices without modifying them.
+type CapabilitiesMetadata struct {
+	WGS84Bounds map[string][4]float64
+	MatrixOrder map[string][]string
+}
+
 // EncodeCapabilities validates the catalog and encodes bounded, escaped WMTS 1.0.0 XML.
 // It filters REST resources against that same catalog without calling custom dimension validators.
 // The caller owns the returned bytes; no external schema is fetched at runtime.
 func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) {
+	return EncodeCapabilitiesWithMetadata(c, options, CapabilitiesMetadata{})
+}
+
+// EncodeCapabilitiesWithMetadata adds layer bounds and matrix ordering to the
+// WMTS capabilities document. Omitted entries retain the default encoding.
+func EncodeCapabilitiesWithMetadata(c Catalog, options CapabilitiesOptions, metadata CapabilitiesMetadata) ([]byte, error) {
 	if err := c.Check(); err != nil {
+		return nil, err
+	}
+	if err := metadata.Validate(c); err != nil {
 		return nil, err
 	}
 	w := xmlutil.New(options.Limits.Defaults().MaxCapabilitiesBytes)
@@ -101,7 +120,7 @@ func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) 
 	if includes("Contents") {
 		w.Start("Contents")
 		for _, name := range slices.Sorted(maps.Keys(c.Layers)) {
-			writeLayer(w, name, c, options)
+			writeLayer(w, name, c, options, metadata)
 		}
 		used := map[string]bool{}
 		for _, layer := range c.Layers {
@@ -110,7 +129,7 @@ func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) 
 			}
 		}
 		for _, name := range slices.Sorted(maps.Keys(used)) {
-			writeMatrixSet(w, name, c.MatrixSets[name])
+			writeMatrixSet(w, name, c.MatrixSets[name], metadata.MatrixOrder[name])
 		}
 		w.End()
 	}
@@ -124,11 +143,47 @@ func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) 
 	return w.Bytes()
 }
 
-func writeLayer(w *xmlutil.Writer, name string, catalog Catalog, options CapabilitiesOptions) {
+// Validate checks bounds and matrix ordering against the catalog identifiers.
+func (m CapabilitiesMetadata) Validate(c Catalog) error {
+	for id, box := range m.WGS84Bounds {
+		if _, ok := c.Layers[id]; !ok {
+			return fmt.Errorf("WMTS bounds reference unknown layer %q", id)
+		}
+		if !(-180 <= box[0] && box[0] < box[2] && box[2] <= 180 &&
+			-90 <= box[1] && box[1] < box[3] && box[3] <= 90) {
+			return fmt.Errorf("invalid WGS84 bounds for WMTS layer %q", id)
+		}
+	}
+	for id, order := range m.MatrixOrder {
+		set, ok := c.MatrixSets[id]
+		if !ok {
+			return fmt.Errorf("WMTS matrix order references unknown matrix set %q", id)
+		}
+		if len(order) != len(set.Matrices) {
+			return fmt.Errorf("WMTS matrix order must contain every matrix in %q", id)
+		}
+		seen := make(map[string]bool, len(order))
+		for _, matrix := range order {
+			if _, ok := set.Matrices[matrix]; !ok || seen[matrix] {
+				return fmt.Errorf("unknown or repeated WMTS matrix %q in order for %q", matrix, id)
+			}
+			seen[matrix] = true
+		}
+	}
+	return nil
+}
+
+func writeLayer(w *xmlutil.Writer, name string, catalog Catalog, options CapabilitiesOptions, metadata CapabilitiesMetadata) {
 	layer := catalog.Layers[name]
 	w.Start("Layer")
 	w.Element("ows:Title", layer.Title)
 	w.Optional("ows:Abstract", layer.Abstract)
+	if box, ok := metadata.WGS84Bounds[name]; ok {
+		w.Start("ows:WGS84BoundingBox")
+		w.Element("ows:LowerCorner", coordinatePair(box[0], box[1]))
+		w.Element("ows:UpperCorner", coordinatePair(box[2], box[3]))
+		w.End()
+	}
 	w.Element("ows:Identifier", name)
 	for _, id := range slices.Sorted(maps.Keys(layer.Styles)) {
 		style := layer.Styles[id]
@@ -173,8 +228,11 @@ func writeLayer(w *xmlutil.Writer, name string, catalog Catalog, options Capabil
 		w.Element("TileMatrixSet", id)
 		if len(link.Limits) > 0 {
 			w.Start("TileMatrixSetLimits")
-			for _, matrix := range slices.Sorted(maps.Keys(link.Limits)) {
-				limit := link.Limits[matrix]
+			for _, matrix := range orderedMatrices(metadata.MatrixOrder[id], link.Limits) {
+				limit, ok := link.Limits[matrix]
+				if !ok {
+					continue
+				}
 				w.Start("TileMatrixLimits")
 				w.Element("TileMatrix", matrix)
 				w.Element("MinTileRow", strconv.FormatUint(limit.MinTileRow, 10))
@@ -195,18 +253,18 @@ func writeLayer(w *xmlutil.Writer, name string, catalog Catalog, options Capabil
 	}
 	w.End()
 }
-func writeMatrixSet(w *xmlutil.Writer, name string, set MatrixSet) {
+func writeMatrixSet(w *xmlutil.Writer, name string, set MatrixSet, order []string) {
 	w.Start("TileMatrixSet")
 	w.Optional("ows:Title", set.Title)
 	w.Element("ows:Identifier", name)
 	w.Element("ows:SupportedCRS", set.CRS)
 	w.Optional("WellKnownScaleSet", set.WellKnownScaleSet)
-	for _, id := range slices.Sorted(maps.Keys(set.Matrices)) {
+	for _, id := range orderedMatrices(order, set.Matrices) {
 		m := set.Matrices[id]
 		w.Start("TileMatrix")
 		w.Element("ows:Identifier", id)
 		w.Element("ScaleDenominator", strconv.FormatFloat(m.ScaleDenominator, 'g', -1, 64))
-		w.Element("TopLeftCorner", strconv.FormatFloat(m.TopLeftCorner[0], 'g', -1, 64)+" "+strconv.FormatFloat(m.TopLeftCorner[1], 'g', -1, 64))
+		w.Element("TopLeftCorner", coordinatePair(m.TopLeftCorner[0], m.TopLeftCorner[1]))
 		w.Element("TileWidth", strconv.FormatUint(m.TileWidth, 10))
 		w.Element("TileHeight", strconv.FormatUint(m.TileHeight, 10))
 		w.Element("MatrixWidth", strconv.FormatUint(m.MatrixWidth, 10))
@@ -214,4 +272,15 @@ func writeMatrixSet(w *xmlutil.Writer, name string, set MatrixSet) {
 		w.End()
 	}
 	w.End()
+}
+
+func orderedMatrices[V any](order []string, matrices map[string]V) []string {
+	if order != nil {
+		return order
+	}
+	return slices.Sorted(maps.Keys(matrices))
+}
+
+func coordinatePair(x, y float64) string {
+	return strconv.FormatFloat(x, 'g', -1, 64) + " " + strconv.FormatFloat(y, 'g', -1, 64)
 }

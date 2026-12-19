@@ -3,10 +3,12 @@ package wms_test
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/mapseekai/ogc-api/kvp"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/wms"
 )
@@ -116,6 +118,106 @@ func TestUnknownAxisAndInfo(t *testing.T) {
 	}
 	if _, e = wms.Parse(strings.ReplaceAll(q, "I=255", "I=256"), wms.Options{}); e == nil {
 		t.Fatal("pixel boundary accepted")
+	}
+}
+
+func TestParsedValuesWithWMSSingleVersionPolicy(t *testing.T) {
+	opts := wms.Options{Versions: []string{"1.3.0"}}
+	policy := wms.ParsePolicy{
+		AllowedOperations: []owscore.Operation{owscore.GetCapabilities, owscore.GetMap},
+		AllowedParameters: map[owscore.Operation][]string{
+			owscore.GetMap: {"SERVICE", "VERSION", "REQUEST", "LAYERS", "STYLES", "CRS", "BBOX", "WIDTH", "HEIGHT", "FORMAT", "TRANSPARENT"},
+		},
+		Defaults:       map[string]string{"VERSION": "1.3.0", "FORMAT": "image/png", "TRANSPARENT": "TRUE"},
+		EmptyAsMissing: []string{"SERVICE", "TRANSPARENT"}, RejectDuplicateParameters: true,
+		RejectLegacyAliases: true, StrictCapabilitiesFormat: true,
+	}
+	input := url.Values{
+		"service": {""}, "request": {"GetMap"}, "layers": {"roads,paths"}, "styles": {"day,"},
+		"crs": {"EPSG:4326"}, "bbox": {"20,100,30,110"}, "width": {"256"}, "height": {"128"}, "transparent": {""},
+	}
+	params, err := kvp.FromValues(input, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wms.ParseParams(params, opts); err == nil || owscore.PublicError(err).Locator != "SERVICE" {
+		t.Fatalf("default mode should reject empty service: %v", err)
+	}
+	r, err := wms.ParseParamsWithPolicy(params, opts, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Version != "1.3.0" || r.RequestedVersion != "" || r.Map.Format != "image/png" ||
+		!r.Map.Transparent || !reflect.DeepEqual(r.Map.Styles, []string{"day", ""}) ||
+		r.Map.Bounds != [4]float64{100, 20, 110, 30} || r.Map.Parameters.Has("VERSION") ||
+		!r.Map.Parameters.Has("SERVICE") {
+		t.Fatalf("effective map request %+v", r.Map)
+	}
+	base := strings.ReplaceAll(mapQuery("1.3.0"), "STYLES=,", "STYLES=day,")
+	for _, tc := range []struct {
+		name, raw, locator string
+		kind               owscore.Kind
+	}{
+		{"missing capabilities service", "SERVICE=&REQUEST=GetCapabilities", "SERVICE", owscore.MissingParameter},
+		{"format mismatch", "SERVICE=WMS&REQUEST=GetCapabilities&FORMAT=application/json", "FORMAT", owscore.InvalidFormat},
+		{"legacy name", "REQUEST=capabilities", "REQUEST", owscore.InvalidParameter},
+		{"duplicate unknown key", base + "&x-custom=1&X-CUSTOM=2", "X-CUSTOM", owscore.InvalidParameter},
+		{"unsupported fields", base + "&X-CUSTOM=1&SLD_BODY=2", "SLD_BODY", owscore.InvalidParameter},
+		{"wrong style count", strings.ReplaceAll(base, "STYLES=day,", "STYLES=day"), "STYLES", owscore.InvalidParameter},
+		{"older version", strings.ReplaceAll(base, "VERSION=1.3.0", "VERSION=1.1.1"), "VERSION", owscore.VersionMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := wms.ParseWithPolicy(tc.raw, opts, policy)
+			if err == nil || owscore.PublicError(err).Kind != tc.kind || owscore.PublicError(err).Locator != tc.locator {
+				t.Fatalf("expected %s %s, got %v", tc.kind, tc.locator, err)
+			}
+		})
+	}
+	if _, err := wms.ParseParamsWithPolicy(params, wms.Options{Limits: owscore.Limits{MaxQueryBytes: 64}}, policy); err == nil ||
+		owscore.PublicError(err).Kind != owscore.TooLarge {
+		t.Fatalf("policy bypassed the consumer's input budget: %v", err)
+	}
+}
+
+func TestDecodedEmptyLists(t *testing.T) {
+	fields := []kvp.DecodedParameter{
+		{Name: "SERVICE", Value: "WMS"}, {Name: "VERSION", Value: "1.3.0"}, {Name: "REQUEST", Value: "GetMap"},
+		{Name: "LAYERS", Items: []string{}}, {Name: "STYLES"}, {Name: "CRS", Value: "CRS:84"},
+		{Name: "BBOX", Value: "0,0,1,1"}, {Name: "WIDTH", Value: "1"}, {Name: "HEIGHT", Value: "1"}, {Name: "FORMAT", Value: "image/png"},
+	}
+	params, err := kvp.FromDecoded(fields, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = wms.ParseParamsWithPolicy(params, wms.Options{}, wms.ParsePolicy{})
+	if err == nil || owscore.PublicError(err).Kind != owscore.InvalidParameter || owscore.PublicError(err).Locator != "LAYERS" {
+		t.Fatalf("empty decoded list: %v", err)
+	}
+	fields[3].Items = []string{"roads"}
+	fields[4].Items = []string{}
+	params, err = kvp.FromDecoded(fields, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := wms.ParseParamsWithPolicy(params, wms.Options{}, wms.ParsePolicy{})
+	if err != nil || len(req.Map.Styles) != 1 || req.Map.Styles[0] != "" {
+		t.Fatalf("empty decoded styles: %v, %v", req, err)
+	}
+}
+
+func TestWMSPolicyErrorOrder(t *testing.T) {
+	const raw = "SERVICE=WMS&REQUEST=GetFeatureInfo&VERSION="
+	policy := wms.ParsePolicy{AllowedOperations: []owscore.Operation{owscore.GetMap}}
+	if _, err := wms.ParseWithPolicy(raw, wms.Options{}, policy); err == nil || owscore.PublicError(err).Locator != "VERSION" {
+		t.Fatalf("the default order should reject the empty VERSION first: %v", err)
+	}
+	aliases := wms.ParsePolicy{OperationBeforeVersion: true, RejectLegacyAliases: true}
+	if _, err := wms.ParseWithPolicy("SERVICE=WMS&REQUEST=capabilities&VERSION=bad", wms.Options{Versions: []string{"1.3.0"}}, aliases); err == nil || owscore.PublicError(err).Locator != "REQUEST" {
+		t.Fatalf("legacy alias should fail before version: %v", err)
+	}
+	policy.OperationBeforeVersion = true
+	if _, err := wms.ParseWithPolicy(raw, wms.Options{}, policy); err == nil || owscore.PublicError(err).Locator != "REQUEST" {
+		t.Fatalf("the configured order should reject the unavailable operation first: %v", err)
 	}
 }
 

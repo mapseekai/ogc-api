@@ -34,6 +34,9 @@ type FilterOptions struct {
 	Operators           []cql2.Operator
 	Languages           []cql2.Language
 	PropertyComparisons bool
+	// QuotedPropertyNames allows double-quoted declared names in CQL2 Text.
+	// Names must be nonempty UTF-8 without NUL.
+	QuotedPropertyNames bool
 	Limits              cql2.Limits
 	// AdditionalCRS explicitly enables non-default filter literal coordinate systems.
 	// Output CRS support alone never enables these operations. In Features Options
@@ -167,7 +170,7 @@ func (o FilterOptions) parserOptions(crs common.CRS) cql2.Options {
 	for name, field := range o.Queryables {
 		properties[name] = field.Type
 	}
-	return cql2.Options{Properties: properties, Operators: o.Operators, PropertyComparisons: o.PropertyComparisons, CRS: crs.URI, CRSDefinition: crs, Limits: o.Limits}
+	return cql2.Options{Properties: properties, Operators: o.Operators, PropertyComparisons: o.PropertyComparisons, QuotedPropertyNames: o.QuotedPropertyNames, CRS: crs.URI, CRSDefinition: crs, Limits: o.Limits}
 }
 
 func (o FilterOptions) parse(values common.Query) (*Filter, error) {

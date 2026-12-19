@@ -1,0 +1,70 @@
+package wcs
+
+import (
+	"context"
+	"errors"
+	"net/http"
+
+	"github.com/mapseekai/ogc-api/internal/xmlutil"
+	"github.com/mapseekai/ogc-api/owscore"
+	"github.com/mapseekai/ogc-api/response"
+)
+
+const (
+	// ExceptionMediaType is the WCS 1.0.0 media type for service reports.
+	ExceptionMediaType = "application/vnd.ogc.se_xml"
+	// CoverageNotDefined indicates that a requested offering is unavailable.
+	CoverageNotDefined owscore.Kind = "CoverageNotDefined"
+
+	exceptionNamespace = "http://www.opengis.net/ogc"
+	exceptionFallback  = `<?xml version="1.0" encoding="UTF-8"?><ServiceExceptionReport xmlns="http://www.opengis.net/ogc" version="1.2.0"><ServiceException code="NoApplicableCode">The service could not complete the request</ServiceException></ServiceExceptionReport>`
+)
+
+func exceptionPlan(status int, err error) *response.Plan {
+	e := owscore.PublicError(err)
+	code, defaultStatus := classifyException(e)
+	if status == 0 {
+		status = defaultStatus
+	}
+	w := xmlutil.New(64 << 10)
+	w.Start("ServiceExceptionReport", xmlutil.A("xmlns", exceptionNamespace), xmlutil.A("version", "1.2.0"))
+	attrs := []xmlutil.Attr{xmlutil.A("code", string(code))}
+	if e.Locator != "" {
+		attrs = append(attrs, xmlutil.A("locator", e.Locator))
+	}
+	w.Element("ServiceException", e.Message, attrs...)
+	w.End()
+	data, encodeErr := w.Bytes()
+	if encodeErr != nil {
+		status, data = http.StatusInternalServerError, []byte(exceptionFallback)
+	}
+	plan := response.New(status, response.Bytes(ExceptionMediaType, data))
+	plan.ProtocolError = e
+	plan.Headers["Cache-Control"] = "no-store"
+	return plan
+}
+
+func classifyException(e *owscore.Error) (owscore.Kind, int) {
+	switch e.Kind {
+	case CoverageNotDefined, owscore.NotFound:
+		return CoverageNotDefined, http.StatusNotFound
+	case owscore.MissingParameter, owscore.InvalidParameter, owscore.UnsupportedOperation, owscore.InvalidFormat:
+		return e.Kind, http.StatusBadRequest
+	case owscore.TooLarge:
+		return owscore.InvalidParameter, http.StatusRequestURITooLong
+	case owscore.InvalidCRS:
+		return owscore.InvalidParameter, http.StatusBadRequest
+	case owscore.Forbidden:
+		return owscore.Internal, http.StatusForbidden
+	case owscore.Unavailable:
+		return owscore.Internal, http.StatusServiceUnavailable
+	}
+	if errors.Is(e, context.DeadlineExceeded) {
+		return owscore.Internal, http.StatusGatewayTimeout
+	}
+	return owscore.Internal, http.StatusInternalServerError
+}
+
+func coverageUnavailable() *owscore.Error {
+	return owscore.Fail(CoverageNotDefined, "COVERAGE", "The requested coverage is unavailable")
+}

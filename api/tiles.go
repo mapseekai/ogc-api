@@ -18,7 +18,7 @@ func (e *Engine) tileResponse(ctx context.Context, input Input, collection colle
 	if err := values.Only("f"); err != nil {
 		return nil, operation, err
 	}
-	media, err := common.Negotiate(input.Accept, values["f"], binding.service.Formats)
+	media, err := e.negotiate(input.Accept, values["f"], binding.service.Formats)
 	if err != nil {
 		return nil, operation, err
 	}

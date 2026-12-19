@@ -17,6 +17,10 @@ func (o Options) Defaults() Options {
 		policy := o.CRS.Defaults()
 		o.CRS = &policy
 	}
+	if o.Datetime != nil {
+		policy := *o.Datetime
+		o.Datetime = &policy
+	}
 	if o.Filter != nil {
 		policy := o.Filter.Defaults()
 		o.Filter = &policy
@@ -84,7 +88,7 @@ func ParseQuery(values common.Query, options Options) (Query, error) {
 	if err := values.Only(allowed...); err != nil {
 		return Query{}, err
 	}
-	limit, err := pageLimit(values, options.DefaultLimit, options.MaxLimit)
+	limit, err := values.PageLimit(options.DefaultLimit, options.MaxLimit)
 	if err != nil {
 		return Query{}, err
 	}
@@ -121,7 +125,11 @@ func ParseQuery(values common.Query, options Options) (Query, error) {
 		}
 	}
 	if raw, ok := values["datetime"]; ok {
-		interval, err := common.ParseDatetime(raw)
+		parse := common.ParseDatetime
+		if options.Datetime != nil {
+			parse = options.Datetime.Parse
+		}
+		interval, err := parse(raw)
 		if err != nil {
 			return Query{}, err
 		}
@@ -146,32 +154,4 @@ func (o Options) withDefaults() Options {
 		o.MaxLimit = 1000
 	}
 	return o
-}
-
-// OGC API Features 1.0.1 /req/core/fc-limit-response-1 requires clamping,
-// including arbitrarily large positive decimal integers, rather than rejecting them.
-func pageLimit(values common.Query, fallback, maximum uint64) (uint64, error) {
-	raw, present := values["limit"]
-	if !present {
-		return fallback, nil
-	}
-	if raw == "" {
-		return 0, common.Invalid("limit")
-	}
-	var value uint64
-	for _, character := range raw {
-		if character < '0' || character > '9' {
-			return 0, common.Invalid("limit")
-		}
-		digit := uint64(character - '0')
-		if value > maximum/10 || value == maximum/10 && digit > maximum%10 {
-			value = maximum
-		} else {
-			value = value*10 + digit
-		}
-	}
-	if value == 0 {
-		return 0, common.Invalid("limit")
-	}
-	return value, nil
 }

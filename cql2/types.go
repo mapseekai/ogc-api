@@ -163,6 +163,9 @@ type Options struct {
 	Properties          map[string]Type
 	Operators           []Operator
 	PropertyComparisons bool
+	// QuotedPropertyNames allows double-quoted declared names in CQL2 Text.
+	// Names must be nonempty UTF-8 without NUL.
+	QuotedPropertyNames bool
 	CRS                 string
 	// CRSDefinition is required for a non-default CRS and must match CRS exactly.
 	// Zero retains standard CRS84/CRS84h handling. It never enables an authority

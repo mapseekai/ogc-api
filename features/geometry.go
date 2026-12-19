@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/mapseekai/ogc-api/common"
 )
@@ -12,7 +13,7 @@ import (
 // Output validation checks representation structure, not topology or the
 // correctness of a coordinate operation. Properties remain provider-defined;
 // the reader must transform every geometry-valued property, not just geometry.
-func validateOutputGeometry(raw json.RawMessage, crs common.CRS, depth int) error {
+func validateOutputGeometry(raw json.RawMessage, crs *common.CRS, depth int, strict bool) error {
 	if depth > 32 {
 		return fmt.Errorf("provider geometry nesting exceeds limit")
 	}
@@ -20,13 +21,24 @@ func validateOutputGeometry(raw json.RawMessage, crs common.CRS, depth int) erro
 		Type        string            `json:"type"`
 		Coordinates json.RawMessage   `json:"coordinates"`
 		Geometries  []json.RawMessage `json:"geometries"`
-		BBox        []float64         `json:"bbox"`
+		BBox        json.RawMessage   `json:"bbox"`
 	}
 	if err := json.Unmarshal(raw, &geometry); err != nil {
 		return fmt.Errorf("provider returned invalid geometry: %w", err)
 	}
 	if geometry.BBox != nil {
-		if err := crs.ValidateBBox(geometry.BBox); err != nil {
+		var bbox []float64
+		if err := json.Unmarshal(geometry.BBox, &bbox); err != nil || strict && bytes.Contains(geometry.BBox, []byte("null")) {
+			return fmt.Errorf("provider geometry bbox must contain only numbers")
+		}
+		var err error
+		if strict && *crs == (common.CRS{}) {
+			*crs = geographicCRS(len(bbox) / 2)
+		}
+		if bbox != nil {
+			err = crs.ValidateBBox(bbox)
+		}
+		if err != nil {
 			return fmt.Errorf("provider geometry bbox: %w", err)
 		}
 	}
@@ -35,7 +47,7 @@ func validateOutputGeometry(raw json.RawMessage, crs common.CRS, depth int) erro
 			return fmt.Errorf("provider geometry collection has no geometries array")
 		}
 		for _, member := range geometry.Geometries {
-			if err := validateOutputGeometry(member, crs, depth+1); err != nil {
+			if err := validateOutputGeometry(member, crs, depth+1, strict); err != nil {
 				return err
 			}
 		}
@@ -46,10 +58,14 @@ func validateOutputGeometry(raw json.RawMessage, crs common.CRS, depth int) erro
 	if !ok {
 		return fmt.Errorf("provider returned an unsupported geometry type")
 	}
-	return validateOutputCoordinates(geometry.Coordinates, level, crs, true)
+	kind := ""
+	if strict {
+		kind = geometry.Type
+	}
+	return validateOutputCoordinates(geometry.Coordinates, level, crs, true, kind)
 }
 
-func validateOutputCoordinates(raw json.RawMessage, level int, crs common.CRS, root bool) error {
+func validateOutputCoordinates(raw json.RawMessage, level int, crs *common.CRS, root bool, kind string) error {
 	var values []json.RawMessage
 	if err := json.Unmarshal(raw, &values); err != nil || values == nil {
 		return fmt.Errorf("provider geometry coordinates must be arrays")
@@ -62,13 +78,30 @@ func validateOutputCoordinates(raw json.RawMessage, level int, crs common.CRS, r
 		}
 		return nil
 	}
+	if level == 1 {
+		switch kind {
+		case "LineString", "MultiLineString":
+			if len(values) < 2 {
+				return fmt.Errorf("provider line requires at least two positions")
+			}
+		case "Polygon", "MultiPolygon":
+			var first, last []float64
+			if len(values) < 4 || json.Unmarshal(values[0], &first) != nil ||
+				json.Unmarshal(values[len(values)-1], &last) != nil || !slices.Equal(first, last) {
+				return fmt.Errorf("provider ring requires at least four positions and identical endpoints")
+			}
+		}
+	}
 	if level > 0 {
 		for _, value := range values {
-			if err := validateOutputCoordinates(value, level-1, crs, false); err != nil {
+			if err := validateOutputCoordinates(value, level-1, crs, false, kind); err != nil {
 				return err
 			}
 		}
 		return nil
+	}
+	if *crs == (common.CRS{}) {
+		*crs = geographicCRS(len(values))
 	}
 	if len(values) != crs.Dimensions {
 		return fmt.Errorf("provider geometry coordinate dimension differs from output CRS")
@@ -93,4 +126,13 @@ func validateOutputCoordinates(raw json.RawMessage, level int, crs common.CRS, r
 		}
 	}
 	return nil
+}
+
+func geographicCRS(dimensions int) common.CRS {
+	uri := common.CRS84
+	if dimensions == 3 {
+		uri = common.CRS84h
+	}
+	crs, _ := common.CRSByURI(uri)
+	return crs
 }

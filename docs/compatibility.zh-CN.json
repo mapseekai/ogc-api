@@ -11,6 +11,16 @@
       "请求、目录、XML 与端到端测试"
     ],
     [
+      "WFS GetCapabilities / DescribeFeatureType / GetFeature",
+      "2.0.0，只读",
+      "GET KVP 和 POST XML、GML 3.2、GeoJSON、ResourceId 和标量比较"
+    ],
+    [
+      "WCS GetCapabilities / DescribeCoverage / GetCoverage",
+      "1.0.0，GET KVP",
+      "原生 CRS 下北向上网格的窗口查询，GeoTIFF 由宿主编码"
+    ],
+    [
       "OGC API Common",
       "1.0 · JSON 资源发现 / OpenAPI 3.0.3 文档",
       "资源、快照、缓存与 HTTP 回归"

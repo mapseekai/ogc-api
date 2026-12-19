@@ -3,6 +3,7 @@ package common
 import (
 	"math"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,6 +82,35 @@ func (q Query) Integer(name string, fallback, min, max uint64) (uint64, error) {
 	return number, nil
 }
 
+// PageLimit parses a positive decimal limit and caps it at maximum.
+// A missing limit uses fallback. Callers must supply 0 < fallback <= maximum.
+// Clamping also applies when the decimal value exceeds uint64.
+func (q Query) PageLimit(fallback, maximum uint64) (uint64, error) {
+	raw, present := q["limit"]
+	if !present {
+		return fallback, nil
+	}
+	if raw == "" {
+		return 0, Invalid("limit")
+	}
+	var value uint64
+	for _, character := range raw {
+		if character < '0' || character > '9' {
+			return 0, Invalid("limit")
+		}
+		digit := uint64(character - '0')
+		if value > maximum/10 || value == maximum/10 && digit > maximum%10 {
+			value = maximum
+		} else {
+			value = value*10 + digit
+		}
+	}
+	if value == 0 {
+		return 0, Invalid("limit")
+	}
+	return value, nil
+}
+
 // ParseBBox reads a four- or six-coordinate bounding box. CRS84 longitude may
 // cross the antimeridian; other axes must remain ordered. Values must be finite.
 func ParseBBox(value string, geographic bool) ([]float64, error) {
@@ -132,12 +162,50 @@ func ValidateBBox(bbox []float64, geographic bool) error {
 	return nil
 }
 
+// DatetimeOptions parses strict RFC 3339 syntax with either case of T and Z.
+type DatetimeOptions struct {
+	// AllowLeapSecond accepts :60 at the end of June or December in UTC.
+	// This checks the time window, not a historical table of leap seconds.
+	AllowLeapSecond bool
+}
+
+var strictTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
+// Parse accepts instants and inclusive intervals with at most one open end.
+// Leap seconds map to the following second, retaining fractional precision up to nanoseconds.
+func (o DatetimeOptions) Parse(value string) (Interval, error) {
+	return parseDatetime(value, o.timestamp)
+}
+
+func (o DatetimeOptions) timestamp(raw string) (time.Time, error) {
+	if !strictTimestamp.MatchString(raw) {
+		return time.Time{}, Invalid("datetime")
+	}
+	raw = strings.ToUpper(raw)
+	if raw[17:19] != "60" || !o.AllowLeapSecond {
+		return time.Parse(time.RFC3339Nano, raw)
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw[:17]+"59"+raw[19:])
+	if err != nil {
+		return time.Time{}, err
+	}
+	utc := t.UTC()
+	if utc.Hour() != 23 || utc.Minute() != 59 || !(utc.Month() == time.June && utc.Day() == 30 || utc.Month() == time.December && utc.Day() == 31) {
+		return time.Time{}, Invalid("datetime")
+	}
+	return utc.Add(time.Second), nil
+}
+
 // ParseDatetime accepts RFC3339 instants and open/closed intervals from OGC API Features.
 func ParseDatetime(value string) (Interval, error) {
+	return parseDatetime(value, func(raw string) (time.Time, error) { return time.Parse(time.RFC3339Nano, raw) })
+}
+
+func parseDatetime(value string, timestamp func(string) (time.Time, error)) (Interval, error) {
 	var interval Interval
 	start, end, bounded := strings.Cut(value, "/")
 	if !bounded {
-		t, err := time.Parse(time.RFC3339Nano, value)
+		t, err := timestamp(value)
 		if err != nil {
 			return interval, Invalid("datetime")
 		}
@@ -147,7 +215,7 @@ func ParseDatetime(value string) (Interval, error) {
 		if value == ".." || value == "" {
 			return nil, nil
 		}
-		t, err := time.Parse(time.RFC3339Nano, value)
+		t, err := timestamp(value)
 		return &t, err
 	}
 	var err error

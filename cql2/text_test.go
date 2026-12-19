@@ -325,6 +325,42 @@ func FuzzTextCharacterEscapes(f *testing.F) {
 	})
 }
 
+func TestQuotedPropertyNames(t *testing.T) {
+	for _, tc := range []struct{ text, name string }{{`"道路 名称"`, "道路 名称"}, {`"a""b"`, `a"b`}} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := tc.text + " = 'x'"
+			o := cql2.Options{Properties: map[string]cql2.Type{tc.name: cql2.String}}
+			if _, err := cql2.Parse(input, cql2.Text, o); !errors.Is(err, cql2.ErrInvalid) {
+				t.Fatal("default accepted extended identifier")
+			}
+			o.QuotedPropertyNames = true
+			name, _ := json.Marshal(tc.name)
+			want, err := cql2.Parse(`{"op":"=","args":[{"property":`+string(name)+`},"x"]}`, cql2.JSON, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Limits = cql2.Limits{MaxBytes: len(input), MaxNodes: 3}
+			got, err := cql2.Parse(input, cql2.Text, o)
+			if err != nil || !reflect.DeepEqual(got, want) || got.Args[0].Property != tc.name || got.Args[0].PropertyType != cql2.String {
+				t.Fatalf("%+v %v", got, err)
+			}
+			o.Limits.MaxBytes--
+			if _, err := cql2.Parse(input, cql2.Text, o); !errors.Is(err, cql2.ErrInvalid) {
+				t.Fatal("ignored byte limit")
+			}
+			o.Limits = cql2.Limits{MaxNodes: 2}
+			if _, err := cql2.Parse(input, cql2.Text, o); !errors.Is(err, cql2.ErrInvalid) {
+				t.Fatal("ignored node limit")
+			}
+		})
+	}
+	for _, input := range []string{`"" = 1`, `"a b" = 1`, `"a b = 1`, `a b = 1`} {
+		if _, err := cql2.Parse(input, cql2.Text, cql2.Options{QuotedPropertyNames: true, Properties: map[string]cql2.Type{"another": cql2.String}}); !errors.Is(err, cql2.ErrInvalid) {
+			t.Fatal(input)
+		}
+	}
+}
+
 func textCharacterLiteral(value string) string {
 	var out strings.Builder
 	out.WriteByte('\'')

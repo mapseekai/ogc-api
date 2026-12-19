@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"time"
 
 	"github.com/mapseekai/ogc-api/common"
@@ -18,9 +19,16 @@ import (
 // Use errors.Is on EncodeFeature errors and errors reading a Stream body.
 var ErrFeatureTooLarge = errors.New("feature exceeds response limit")
 
+// ErrCollectionTooLarge indicates that a complete FeatureCollection exceeds its byte budget.
+var ErrCollectionTooLarge = errors.New("feature collection exceeds response limit")
+
 // EncodeFeature validates and encodes one feature, with bounded raw geometry/property inputs.
 // maxBytes limits the encoded feature, not a complete collection. Zero is not unlimited.
 func EncodeFeature(feature Feature, maxBytes int) ([]byte, error) {
+	return encodeFeature(feature, maxBytes, false)
+}
+
+func encodeFeature(feature Feature, maxBytes int, strict bool) ([]byte, error) {
 	if maxBytes <= 0 || len(feature.Geometry) > maxBytes || len(feature.Properties) > maxBytes {
 		return nil, ErrFeatureTooLarge
 	}
@@ -36,15 +44,20 @@ func EncodeFeature(feature Feature, maxBytes int) ([]byte, error) {
 		}
 	}
 	if len(feature.Geometry) > 0 && !bytes.Equal(bytes.TrimSpace(feature.Geometry), []byte("null")) {
-		var geometry struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(feature.Geometry, &geometry) != nil || geometry.Type == "" {
-			return nil, fmt.Errorf("provider returned invalid geometry")
-		}
-		if feature.CRS != (common.CRS{}) {
-			if err := validateOutputGeometry(feature.Geometry, feature.CRS, 1); err != nil {
+		if strict || feature.CRS != (common.CRS{}) {
+			crs := feature.CRS
+			if strict && crs == (common.CRS{}) && feature.BBox != nil {
+				crs = geographicCRS(len(feature.BBox) / 2)
+			}
+			if err := validateOutputGeometry(feature.Geometry, &crs, 1, strict); err != nil {
 				return nil, err
+			}
+		} else {
+			var geometry struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(feature.Geometry, &geometry) != nil || geometry.Type == "" {
+				return nil, fmt.Errorf("provider returned invalid geometry")
 			}
 		}
 	}
@@ -87,38 +100,80 @@ func EncodeFeature(feature Feature, maxBytes int) ([]byte, error) {
 	return data, nil
 }
 
+// EncodeCollection consumes and closes page, including on cancellation or failure.
+// It returns no bytes unless every feature, the metadata and Close succeed.
+// All limits must be positive. Use Stream to avoid buffering a complete page.
+func EncodeCollection(ctx context.Context, page Page, links []common.Link, limit uint64, maxFeatureBytes, maxBytes int) (data []byte, err error) {
+	if links == nil {
+		links = []common.Link{}
+	}
+	if maxBytes <= 0 || jsonutil.CheckSize(links, maxBytes) != nil {
+		return nil, errors.Join(ErrCollectionTooLarge, page.Close())
+	}
+	stream, err := newCollectionStream(ctx, page, links, limit, min(maxFeatureBytes, maxBytes))
+	if err != nil {
+		return nil, errors.Join(err, page.Close())
+	}
+	defer func() {
+		if closeErr := stream.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err != nil {
+			data = nil
+		}
+	}()
+	stream.validateGeometry = true
+	data, err = io.ReadAll(io.LimitReader(stream, min(int64(maxBytes), math.MaxInt64-1)+1))
+	if len(data) > maxBytes || maxBytes < maxFeatureBytes && errors.Is(err, ErrFeatureTooLarge) {
+		return nil, ErrCollectionTooLarge
+	}
+	return data, err
+}
+
 // Stream transfers Page ownership into a pull-based GeoJSON response without goroutines.
 // A read buffers at most one encoded feature. Later iterator/encoding failures abort
 // the stream and must be recorded by the transport via Plan.Finish, never replaced with 200 JSON.
 // The caller must close the original page if this constructor returns an error.
 func Stream(ctx context.Context, page Page, links []common.Link, limit uint64, maxFeatureBytes int) (response.Payload, error) {
+	stream, err := newCollectionStream(ctx, page, links, limit, maxFeatureBytes)
+	if err != nil {
+		return response.Payload{}, err
+	}
+	return response.Stream(common.GeoJSON, stream, response.UnknownLength), nil
+}
+
+func newCollectionStream(ctx context.Context, page Page, links []common.Link, limit uint64, maxFeatureBytes int) (*collectionStream, error) {
 	if page.Items == nil || limit == 0 || maxFeatureBytes <= 0 {
-		return response.Payload{}, fmt.Errorf("invalid feature stream contract")
+		return nil, fmt.Errorf("invalid feature stream contract")
 	}
 	if page.CRS != (common.CRS{}) {
 		if err := page.CRS.Validate(); err != nil {
-			return response.Payload{}, fmt.Errorf("provider page CRS: %w", err)
+			return nil, fmt.Errorf("provider page CRS: %w", err)
 		}
 	}
 	stream := &collectionStream{ctx: ctx, page: page, links: links, limit: limit, maxBytes: maxFeatureBytes,
 		buffer: []byte(`{"type":"FeatureCollection","features":[`), timestamp: time.Now().UTC()}
-	return response.Stream(common.GeoJSON, stream, response.UnknownLength), nil
+	return stream, nil
 }
 
 type collectionStream struct {
-	ctx             context.Context
-	page            Page
-	links           []common.Link
-	limit           uint64
-	maxBytes        int
-	hasPendingComma bool
-	buffer          []byte
-	offset          int
-	count           uint64
-	isComplete      bool
-	isClosed        bool
-	timestamp       time.Time
-	failure         error
+	ctx              context.Context
+	page             Page
+	links            []common.Link
+	limit            uint64
+	maxBytes         int
+	validateGeometry bool
+	hasPendingComma  bool
+	buffer           []byte
+	offset           int
+	count            uint64
+	isComplete       bool
+	isClosed         bool
+	timestamp        time.Time
+	failure          error
 }
 
 func (s *collectionStream) Read(dst []byte) (int, error) {
@@ -195,7 +250,7 @@ func (s *collectionStream) advance() error {
 		}
 		feature.CRS = s.page.CRS
 	}
-	data, err := EncodeFeature(feature, s.maxBytes)
+	data, err := encodeFeature(feature, s.maxBytes, s.validateGeometry)
 	if err != nil {
 		return err
 	}

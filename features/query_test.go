@@ -85,6 +85,23 @@ func TestOffsetPaginationIsExplicitAndIndependentOfCursor(t *testing.T) {
 	}
 }
 
+func TestOptionalQuerySyntax(t *testing.T) {
+	options := features.Options{Filter: &features.FilterOptions{Queryables: map[string]features.Queryable{"road name": {Type: cql2.String}}, QuotedPropertyNames: true}, Datetime: &common.DatetimeOptions{AllowLeapSecond: true}}
+	prepared := options.Defaults()
+	options.Datetime.AllowLeapSecond = false
+	options.Filter.QuotedPropertyNames = false
+	values := common.Query{"datetime": "2017-01-01t00:59:60+01:00", "filter": `"road name" = 'Main'`}
+	got, err := features.ParseQuery(values, prepared)
+	if err != nil || got.Datetime == nil || got.Datetime.Start.Unix() != 1483228800 || got.Filter == nil || got.Filter.Expression.Args[0].Property != "road name" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for key, value := range values {
+		if _, err := features.ParseQuery(common.Query{key: value}, options); err == nil {
+			t.Fatal(key)
+		}
+	}
+}
+
 func TestFeatureFilterQueryMixingAndParameterPolicy(t *testing.T) {
 	options := features.Options{FilterProperties: []string{"name"}, Filter: &features.FilterOptions{Queryables: map[string]features.Queryable{"name": {Type: cql2.String}, "count": {Type: cql2.Integer}, "geom": {Type: cql2.GeometryType}}, Operators: []cql2.Operator{cql2.SIntersects}}}
 	values := common.Query{"bbox": "170,-10,-170,10", "datetime": "2024-01-01T00:00:00Z/..", "limit": "2", "cursor": "opaque", "name": "legacy", "filter": "count>=9007199254740993"}

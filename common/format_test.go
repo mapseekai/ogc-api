@@ -31,3 +31,20 @@ func TestContentNegotiation(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestNegotiateIntersection(t *testing.T) {
+	for _, tc := range []struct {
+		accept, format, want string
+		status               int
+	}{
+		{"", "json", common.JSON, 0}, {"*/*", "geojson", common.GeoJSON, 0}, {"application/*", "", common.JSON, 0},
+		{"application/json;q=0,*/*", "json", common.GeoJSON, 0},
+		{"application/geo+json;q=0,*/*", "geojson", "", 406},
+		{"text/plain", "json", "", 406}, {"text/plain", "bogus", "", 400},
+	} {
+		got, err := common.NegotiateIntersection(tc.accept, tc.format, []string{common.JSON, common.GeoJSON})
+		if got != tc.want || (err == nil) != (tc.status == 0) || err != nil && common.PublicError(err).Status != tc.status {
+			t.Errorf("%+v got %s %v", tc, got, err)
+		}
+	}
+}

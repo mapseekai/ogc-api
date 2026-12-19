@@ -20,7 +20,7 @@ GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0
 
 请导入 `github.com/mapseekai/ogc-api/api` 或 `server` 等子包。源码工作区和框架示例需要 Go 1.25.0 或更高版本。请在自己的模块中实现 HTTP 适配层，并在读取或放弃响应后调用 `Plan.Finish`。
 
-[发行说明](docs/release-v0.1.0.zh-CN.md)列出了升级步骤和支持范围。部署前请查看[已知问题](KNOWN_ISSUES.zh-CN.md)和[发布标准](docs/release-policy.zh-CN.md)。本次发布不包含要素写入、WFS、WCS，也不代表具体服务取得 OGC 认证。
+[发行说明](docs/release-v0.1.0.zh-CN.md)列出了升级步骤和支持范围。部署前请查看[已知问题](KNOWN_ISSUES.zh-CN.md)和[发布标准](docs/release-policy.zh-CN.md)。开发版已加入 WFS 和 WCS。已发布的 v0.1.0 不含这两个包，也不支持要素写入。库的测试结果不代表具体服务取得 OGC 认证。
 
 ## 协议与接入
 
@@ -30,6 +30,8 @@ GOWORK=off go get github.com/mapseekai/ogc-api@v0.1.0
 | --- | --- | --- |
 | WMS GetCapabilities / GetMap / GetFeatureInfo | 1.0.0、1.1.0、1.1.1、1.3.0 · GET KVP | 请求、目录、XML 与端到端测试 |
 | WMTS GetCapabilities / GetTile / GetFeatureInfo | 1.0.0 · GET KVP / REST | 请求、目录、XML 与端到端测试 |
+| WFS GetCapabilities / DescribeFeatureType / GetFeature | 2.0.0，只读 | GET KVP 和 POST XML、GML 3.2、GeoJSON、ResourceId 和标量比较 |
+| WCS GetCapabilities / DescribeCoverage / GetCoverage | 1.0.0，GET KVP | 原生 CRS 下北向上网格的窗口查询，GeoTIFF 由宿主编码 |
 | OGC API Common | 1.0 · JSON 资源发现 / OpenAPI 3.0.3 文档 | 资源、快照、缓存与 HTTP 回归 |
 | OGC API Features | Part 1 / 1.0.1 · 只读 GeoJSON 查询 | bbox、datetime、limit 截断、属性过滤、游标及显式 offset 扩展、流式结果；集合目录可选分页 |
 | OGC API Features CRS | Part 2 / 1.0.1 · 显式多坐标系 profile | 原生轴序/维度、独立bbox/输出CRS、Content-Crs；实际转换由Reader负责 |

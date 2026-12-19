@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/internal/admission"
 )
 
@@ -72,6 +73,12 @@ type Config struct {
 	// Returning an error discards the result. It does not replace backend authorization
 	// or transport-time checks needed after Handle returns. The callback must be concurrency-safe.
 	BeforeResponse func(context.Context, Input) error
+	// RequireAccept intersects f with Accept. By default an explicit f takes precedence.
+	RequireAccept bool
+	// CustomizeProblem receives only public fields and must be concurrency-safe.
+	// Return a 4xx or 5xx status. The engine sends application/problem+json
+	// and falls back to the original problem on invalid or oversized output.
+	CustomizeProblem func(common.Problem) common.Problem
 }
 
 // Engine is safe for concurrent Handle calls; providers protect their own shared state.

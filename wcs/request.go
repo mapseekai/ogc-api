@@ -1,0 +1,247 @@
+package wcs
+
+import (
+	"math"
+	"strconv"
+	"strings"
+
+	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/kvp"
+	"github.com/mapseekai/ogc-api/owscore"
+)
+
+const (
+	getCapabilities  = "GetCapabilities"
+	describeCoverage = "DescribeCoverage"
+	getCoverage      = "GetCoverage"
+	nearestNeighbor  = "nearest neighbor"
+)
+
+func parseOperation(params kvp.Params) (string, error) {
+	r := kvp.Reader{Params: params}
+	service := r.String("SERVICE", true, false)
+	if !strings.EqualFold(service, "WCS") {
+		r.SetError(owscore.Invalid("SERVICE"))
+	}
+	request := r.String("REQUEST", true, false)
+	var operation string
+	switch kvp.Key(request) {
+	case "GETCAPABILITIES":
+		operation = getCapabilities
+	case "DESCRIBECOVERAGE":
+		operation = describeCoverage
+	case "GETCOVERAGE":
+		operation = getCoverage
+	default:
+		r.SetError(owscore.Fail(owscore.UnsupportedOperation, "REQUEST", "Unsupported WCS operation"))
+	}
+	capabilities := operation == getCapabilities
+	version := r.String("VERSION", !capabilities, capabilities)
+	if capabilities && version != "" {
+		_, err := owscore.ParseVersion(version)
+		r.SetError(err)
+	}
+	if !capabilities && version != Version {
+		r.SetError(owscore.Invalid("VERSION"))
+	}
+	return operation, r.Err
+}
+
+func (s *Service) window(params kvp.Params) (Window, error) {
+	idList, present, err := params.ListLimit("COVERAGE", 1)
+	if err != nil || (present && idList[0] == "") {
+		return Window{}, owscore.Invalid("COVERAGE")
+	}
+	if !present {
+		return Window{}, owscore.Missing("COVERAGE")
+	}
+	index, found := s.byID[idList[0]]
+	if !found {
+		return Window{}, coverageUnavailable()
+	}
+	c := s.config.Coverages[index]
+	r := kvp.Reader{Params: params}
+	if r.String("CRS", true, false) != c.NativeCRS {
+		r.SetError(owscore.Invalid("CRS"))
+	}
+	if crs := r.String("RESPONSE_CRS", false, false); crs != "" && crs != c.NativeCRS {
+		r.SetError(owscore.Invalid("RESPONSE_CRS"))
+	}
+	format, ok := outputFormat(c.Formats, r.String("FORMAT", true, false))
+	if !ok {
+		r.SetError(owscore.Fail(owscore.InvalidFormat, "FORMAT", "The requested coverage format is unavailable"))
+	}
+	if method := r.String("INTERPOLATION", false, false); method != "" && !strings.EqualFold(method, nearestNeighbor) {
+		r.SetError(owscore.Invalid("INTERPOLATION"))
+	}
+	if media := r.String("EXCEPTIONS", false, false); media != "" && media != ExceptionMediaType {
+		r.SetError(owscore.Invalid("EXCEPTIONS"))
+	}
+	for _, field := range []string{"TIME", "DEPTH", "RESZ"} {
+		if params.Has(field) {
+			r.SetError(owscore.Invalid(field))
+		}
+	}
+	bbox := r.String("BBOX", true, false)
+	if r.Err != nil {
+		return Window{}, r.Err
+	}
+	bounds, ok := parseBounds(bbox)
+	if !ok || !bounds.overlaps(c.NativeGrid.Bounds) {
+		return Window{}, owscore.Fail(owscore.InvalidParameter, "BBOX", "BBOX must be a finite XY extent that intersects the coverage")
+	}
+	lonLat := geographic(c.NativeCRS)
+	if lonLat && !bounds.withinWGS84() {
+		return Window{}, owscore.Fail(owscore.InvalidParameter, "BBOX", "BBOX is outside longitude/latitude limits")
+	}
+	grid, err := outputGrid(params, bounds, s.config.Limits)
+	if err != nil {
+		return Window{}, err
+	}
+	if lonLat && !grid.Bounds.withinWGS84() {
+		field := "RESX"
+		if grid.Bounds.MaxX <= 180 {
+			field = "RESY"
+		}
+		return Window{}, owscore.Fail(owscore.InvalidParameter, field, "Resolution extends the grid outside longitude/latitude limits")
+	}
+	return Window{CoverageID: c.ID, CRS: c.NativeCRS, Grid: grid, Format: format}, nil
+}
+
+func outputGrid(params kvp.Params, bounds Bounds, limits owscore.Limits) (Grid, error) {
+	r := kvp.Reader{Params: params}
+	grid := Grid{Bounds: bounds}
+	budgetField := "WIDTH"
+	if params.Has("RESX") || params.Has("RESY") {
+		if params.Has("WIDTH") || params.Has("HEIGHT") {
+			return Grid{}, owscore.Fail(owscore.InvalidParameter, "RESX", "Choose either WIDTH and HEIGHT or RESX and RESY")
+		}
+		budgetField = "RESX"
+		rx := resolution(&r, "RESX")
+		ry := resolution(&r, "RESY")
+		if r.Err != nil {
+			return Grid{}, r.Err
+		}
+		cols, east := coveringAxis(bounds.MinX, bounds.MaxX, rx)
+		rows, south := coveringAxis(-bounds.MaxY, -bounds.MinY, ry)
+		if cols >= 1<<64 {
+			return Grid{}, owscore.Invalid("RESX")
+		}
+		if rows >= 1<<64 {
+			return Grid{}, owscore.Invalid("RESY")
+		}
+		grid.Width, grid.Height = uint64(cols), uint64(rows)
+		grid.Bounds.MaxX, grid.Bounds.MinY = east, -south
+	} else {
+		grid.Width = r.Uint("WIDTH", true, 0)
+		if grid.Width == 0 {
+			r.SetError(owscore.Invalid("WIDTH"))
+		}
+		grid.Height = r.Uint("HEIGHT", true, 0)
+		if grid.Height == 0 {
+			r.SetError(owscore.Invalid("HEIGHT"))
+		}
+		if r.Err != nil {
+			return Grid{}, r.Err
+		}
+	}
+	if grid.Width > limits.MaxImageWidth || grid.Height > limits.MaxImageHeight || grid.Width > limits.MaxImagePixels/grid.Height {
+		return Grid{}, owscore.Fail(owscore.InvalidParameter, budgetField, "Requested grid exceeds the configured size or pixel limit")
+	}
+	if !grid.valid() {
+		return Grid{}, owscore.Fail(owscore.InvalidParameter, budgetField, "Request produces an invalid grid")
+	}
+	return grid, nil
+}
+
+func outputFormat(formats []Format, wanted string) (Format, bool) {
+	for _, f := range formats {
+		if wanted == f.Name {
+			return f, true
+		}
+	}
+	var match Format
+	for _, f := range formats {
+		if wanted == f.MediaType {
+			if match.Name != "" {
+				return Format{}, false
+			}
+			match = f
+		}
+	}
+	return match, match.Name != ""
+}
+
+func parseBounds(input string) (Bounds, bool) {
+	if strings.Count(input, ",") != 3 {
+		return Bounds{}, false
+	}
+	b := Bounds{}
+	for _, coordinate := range []*float64{&b.MinX, &b.MinY, &b.MaxX, &b.MaxY} {
+		field, remaining, _ := strings.Cut(input, ",")
+		value, ok := decimal(field)
+		if !ok {
+			return Bounds{}, false
+		}
+		*coordinate, input = value, remaining
+	}
+	return b, b.valid()
+}
+
+func resolution(r *kvp.Reader, field string) float64 {
+	number, ok := decimal(r.String(field, true, false))
+	if !ok || number <= 0 {
+		r.SetError(owscore.Invalid(field))
+	}
+	return number
+}
+
+func decimal(raw string) (float64, bool) {
+	value, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	return value, err == nil && !math.IsNaN(value) && !math.IsInf(value, 0) && !strings.ContainsAny(raw, "xX_")
+}
+
+func coveringAxis(start, end, spacing float64) (count, last float64) {
+	count = max(1, math.Ceil((end-start)/spacing))
+	// One coordinate rounding step can make an aligned request appear to need
+	// another row or column. Keep that tolerance smaller than half a pixel.
+	if count > 1 && count < 1<<53 {
+		previous := math.FMA(count-1, spacing, start)
+		if previous >= end || (math.Nextafter(previous, end) == end && end-previous < spacing/2) {
+			return count - 1, end
+		}
+	}
+	last = math.FMA(count, spacing, start)
+	if math.Nextafter(last, end) == end && last-end < spacing/2 {
+		return count, end
+	}
+	return count, max(end, last)
+}
+
+func geographic(crs string) bool {
+	switch crs {
+	case "EPSG:4326", "urn:ogc:def:crs:EPSG::4326", "http://www.opengis.net/def/crs/EPSG/0/4326", "CRS:84", common.CRS84, crs84:
+		return true
+	}
+	return false
+}
+
+func (b Bounds) valid() bool {
+	return b.MinX < b.MaxX && b.MinY < b.MaxY && !math.IsInf(b.MaxX-b.MinX, 0) && !math.IsInf(b.MaxY-b.MinY, 0)
+}
+
+func (b Bounds) overlaps(other Bounds) bool {
+	return b.MinX < other.MaxX && b.MaxX > other.MinX && b.MinY < other.MaxY && b.MaxY > other.MinY
+}
+
+func (b Bounds) withinWGS84() bool {
+	return b.MinX >= -180 && b.MaxX <= 180 && b.MinY >= -90 && b.MaxY <= 90
+}
+
+func (g Grid) valid() bool {
+	return g.Width > 0 && g.Height > 0 && g.Bounds.valid() && g.resX() > 0 && g.resY() > 0
+}
+
+func (g Grid) resX() float64 { return (g.Bounds.MaxX - g.Bounds.MinX) / float64(g.Width) }
+
+func (g Grid) resY() float64 { return (g.Bounds.MaxY - g.Bounds.MinY) / float64(g.Height) }

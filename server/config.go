@@ -4,11 +4,13 @@ package server
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/mapseekai/ogc-api/exception"
 	"github.com/mapseekai/ogc-api/internal/admission"
 	"github.com/mapseekai/ogc-api/kvp"
 	"github.com/mapseekai/ogc-api/owscore"
@@ -87,11 +89,21 @@ type Config struct {
 	Observer              Observer
 }
 
+// Options configures opt-in compatibility for classic OGC protocols. NewWithOptions
+// copies maps and slices. Exception callbacks must be safe for concurrent calls.
+type Options struct {
+	WMSParsing      wms.ParsePolicy
+	WMTSParsing     wmts.ParsePolicy
+	WMSCapabilities wms.CapabilitiesMetadata
+	Exceptions      map[owscore.Protocol]exception.Policy
+}
+
 // Engine shares immutable protocol configuration across concurrent requests.
 // Catalog providers, content handlers and observers must protect their own shared state.
 type Engine struct {
 	gate       admission.Gate
 	config     Config
+	options    Options
 	rest       *wmts.Router
 	restPrefix string
 }
@@ -100,6 +112,14 @@ type Engine struct {
 // Runtime catalogs are checked when constructed as snapshots. The returned Engine may be
 // shared if all supplied callbacks are concurrency-safe.
 func New(config Config) (*Engine, error) {
+	return NewWithOptions(config, Options{})
+}
+
+// NewWithOptions configures compatibility for engine parsing, WMS capability
+// metadata, and protocol exceptions. The WMTS catalog metadata is published
+// with NewSnapshotWithWMTSMetadata. Managed WMS capabilities require GetMap
+// to be allowed whenever GetCapabilities is enabled.
+func NewWithOptions(config Config, options Options) (*Engine, error) {
 	if config.Catalog == nil {
 		return nil, fmt.Errorf("a catalog provider is required")
 	}
@@ -124,6 +144,9 @@ func New(config Config) (*Engine, error) {
 	if err := config.WMS.Validate(); err != nil {
 		return nil, err
 	}
+	if err := options.validate(); err != nil {
+		return nil, err
+	}
 	if config.WMSURL != "" {
 		if err := validateURL(config.WMSURL); err != nil {
 			return nil, fmt.Errorf("WMS URL: %w", err)
@@ -146,6 +169,11 @@ func New(config Config) (*Engine, error) {
 	if config.CapabilitiesMode == "" {
 		config.CapabilitiesMode = Managed
 	}
+	operations := options.WMSParsing.AllowedOperations
+	if config.WMSURL != "" && config.CapabilitiesMode == Managed &&
+		slices.Contains(operations, owscore.GetCapabilities) && !slices.Contains(operations, owscore.GetMap) {
+		return nil, fmt.Errorf("managed WMS capabilities require GetMap in AllowedOperations")
+	}
 	if config.CapabilitiesMode != Managed && config.CapabilitiesMode != Encoded {
 		return nil, fmt.Errorf("unknown capabilities mode")
 	}
@@ -155,7 +183,7 @@ func New(config Config) (*Engine, error) {
 	if config.MaxConcurrent == 0 {
 		config.MaxConcurrent = 1024
 	}
-	e := &Engine{config: config, gate: admission.New(config.MaxConcurrent)}
+	e := &Engine{config: config, options: options.clone(), gate: admission.New(config.MaxConcurrent)}
 	if len(config.RESTTemplates) > 0 {
 		if config.WMTSURL == "" {
 			return nil, fmt.Errorf("REST resources require a WMTS service")
@@ -214,6 +242,52 @@ type Event struct {
 // Panics propagate; before handoff, the engine closes owned content without emitting
 // another observer event. A finish event occurs only for a plan actually handed off.
 type Observer func(Event)
+
+func (o Options) validate() error {
+	if err := o.WMSParsing.Validate(); err != nil {
+		return err
+	}
+	if err := o.WMTSParsing.Validate(); err != nil {
+		return err
+	}
+	if url := o.WMSCapabilities.OnlineResource; url != "" {
+		if err := validateURL(url); err != nil {
+			return fmt.Errorf("WMS OnlineResource: %w", err)
+		}
+	}
+	for op, url := range o.WMSCapabilities.OperationEndpoints {
+		if op != owscore.GetCapabilities && op != owscore.GetMap && op != owscore.GetFeatureInfo {
+			return fmt.Errorf("unsupported WMS operation endpoint %q", op)
+		}
+		if url != "" {
+			if err := validateURL(url); err != nil {
+				return fmt.Errorf("WMS %s endpoint: %w", op, err)
+			}
+		}
+	}
+	for protocol, policy := range o.Exceptions {
+		if protocol != owscore.WMS && protocol != owscore.WMTS {
+			return fmt.Errorf("unsupported exception protocol %q", protocol)
+		}
+		if err := policy.Validate(protocol); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (o Options) clone() Options {
+	o.Exceptions = maps.Clone(o.Exceptions)
+	o.WMSCapabilities.OperationEndpoints = maps.Clone(o.WMSCapabilities.OperationEndpoints)
+	o.WMSParsing.AllowedOperations = slices.Clone(o.WMSParsing.AllowedOperations)
+	o.WMSParsing.AllowedParameters = maps.Clone(o.WMSParsing.AllowedParameters)
+	for operation, params := range o.WMSParsing.AllowedParameters {
+		o.WMSParsing.AllowedParameters[operation] = slices.Clone(params)
+	}
+	o.WMSParsing.Defaults = maps.Clone(o.WMSParsing.Defaults)
+	o.WMSParsing.EmptyAsMissing = slices.Clone(o.WMSParsing.EmptyAsMissing)
+	return o
+}
 
 func validateURL(raw string) error {
 	u, err := url.Parse(raw)

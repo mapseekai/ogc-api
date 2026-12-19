@@ -12,6 +12,8 @@ The tables in this guide and the [project README](../README.md) use [compatibili
 | --- | --- | --- |
 | WMS GetCapabilities / GetMap / GetFeatureInfo | 1.0.0, 1.1.0, 1.1.1, 1.3.0 | GET with key-value pairs, XML capabilities and exceptions |
 | WMTS GetCapabilities / GetTile / GetFeatureInfo | 1.0.0 | KVP and REST, tile grids and limits |
+| WFS GetCapabilities / DescribeFeatureType / GetFeature | 2.0.0, read-only | GET KVP and POST XML, GML 3.2, GeoJSON, ResourceId and scalar comparisons |
+| WCS GetCapabilities / DescribeCoverage / GetCoverage | 1.0.0, GET KVP | Native-CRS windows on north-up grids and host-encoded GeoTIFF |
 | OGC API Common | 1.0 | JSON discovery and an OpenAPI 3.0.3 description |
 | OGC API Features | Part 1, 1.0.1 | Read-only GeoJSON, bbox, datetime, property filters, capped limits, cursors, optional offsets and collection paging |
 | OGC API Features CRS | Part 2, 1.0.1 | Opt-in native axes, separate bbox and output CRS, Content-Crs. The Reader transforms coordinates. |
@@ -73,3 +75,26 @@ Zero fields in `owscore.Limits` select these defaults.
 WMS 1.0.0 returns `WMTException` for `EXCEPTIONS=WMS_XML`. Its default image exception path can return an empty body. Later versions use `ServiceExceptionReport`. WMTS uses an OWS `ExceptionReport` with status codes specific to the operation and binding.
 
 Resource APIs use JSON problems. See the [route reference](ogc-api.md), [CRS rules](features-crs.md), [CQL2 subset](features-filtering.md), [pagination extensions](pagination.md), and [conditional responses](conditional-responses.md).
+
+## Read-only WFS and WCS
+
+Build a separate endpoint for each authorized catalog. Both packages return a response plan. Finish the plan after sending the body or abandoning the transfer.
+
+| Endpoint | Host contract | Scope |
+| --- | --- | --- |
+| [wfs.New](../wfs/engine.go) | Declare the application namespace, collections, and fields. The Reader evaluates the selection and returns a page with a total. | One feature type per GetFeature query. Use CRS84 or CRS84h coordinates. Send zero features for hits. |
+| [wcs.New](../wcs/service.go) | Publish a native grid and formats. The Reader reads, resamples, and encodes the requested window. | Two-dimensional north-up grids. Use longitude first for EPSG:4326. Choose WIDTH and HEIGHT or RESX and RESY. |
+
+WFS maps reserved and invalid field names with `wfs.XMLName`. Reverse the mapping with `wfs.OriginalName`. Reader callbacks use original names. Keep feature IDs stable across pages. WCS accepts a window with positive overlap. Fill cells outside the coverage with no-data.
+
+Run `OGC_TEST_GDAL=1 go test -count=1 ./wfs ./wcs` with `ogrinfo`, `gdal_create`, and `gdalinfo` installed to verify paged WFS reads over loopback HTTP and a GeoTIFF round trip.
+
+## WMS and WMTS publication options
+
+Call `EncodeCapabilitiesWithMetadata` in each protocol package. In WMS, select `NamedRootLayer` for a single 1.3.0 layer. Use `OnlineResource` for the service URL and `OperationEndpoints` for request URLs. In WMTS, set `WGS84Bounds` per layer. Each supplied `MatrixOrder` lists all IDs in one matrix set exactly once. Limits follow the same order.
+
+Use `kvp.FromValues` for decoded multivalues or `kvp.FromDecoded` for pre-split lists with literal commas. Bound raw input before decoding. Pass the result to `ParseParamsWithPolicy`. For raw input use `ParseWithPolicy`. The zero policy retains the original parsing rules. Use `exception.EncodeWithPolicy` to customize the report version, public fields, response media type, and HTTP status.
+
+For the managed server, use `server.NewWithOptions` to bind parsing rules, WMS metadata and exception policies. Set WMTS publication metadata with `server.NewSnapshotWithWMTSMetadata`. Pass a decoded `kvp.Params` to `Engine.HandleParams`.
+
+Managed WMS discovery requires GetMap whenever GetCapabilities is enabled. WMTS can use `IgnoreEmptyAcceptLists` to ignore a single empty ACCEPTVERSIONS or ACCEPTFORMATS value. Duplicates still fail.

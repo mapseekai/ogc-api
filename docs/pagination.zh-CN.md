@@ -20,7 +20,7 @@ Query/AST 可在 Reader 返回后继续持有；没有池化回收。Page 返回
 
 ## `/collections` 静态分页
 
-设置 `api.Catalog.CollectionPaging = &api.CollectionPaging{DefaultLimit: 10, MaxLimit: 1000}`。两个零值分别选择10/1000，DefaultLimit 大于 MaxLimit 在发布时拒绝。仅接受 f、limit、offset；目录 limit 必须在1..MaxLimit，超限**拒绝**，这与 Features 既有 clamp 有意不同。
+设置 `api.Catalog.CollectionPaging = &api.CollectionPaging{DefaultLimit: 10, MaxLimit: 1000}`。两个零值分别选择10/1000，DefaultLimit 大于 MaxLimit 在发布时拒绝。仅接受 f、limit、offset；目录 limit 默认只接受 1 到 MaxLimit。启用 `CollectionPaging.ClampLimit` 后，超限的正十进制整数按 MaxLimit 截断。
 
 静态目录按已发布的排序索引切页，不执行后端读取。返回 collections、links、numberReturned 和可选 numberMatched；空页编码为 `[]`。静态 next 只在确有后续资源时生成，整满尾页也没有 next；超尾页为空且不生成 next。self 规范化显式 limit/offset；next/prev 保留 f/limit。未设置 CollectionPaging 时，旧的完整预编码目录、参数策略和表示不变。
 
@@ -31,11 +31,11 @@ Query/AST 可在 Reader 返回后继续持有；没有池化回收。Page 返回
 - `Collections(ctx, scope, CollectionQuery)` 一次读取所请求的有界页。
 - `Collection(ctx, scope, id)` 只读取一个描述，供 `/collections/{id}` 使用；不是先 List 全目录再搜索。
 
-**当前发现页不能充当授权路由表。** 宿主在独立、可缓存的授权 Snapshot 中注册全部允许的 ID 与能力绑定（富元数据可以只有 ID），并将对应的 metadata Provider 一并发布。每个请求只选择一次 Snapshot，之后 List、Get、items 和 queryables 都使用同一授权/能力视图。页外已注册授权 ID 仍可访问，其他 ID 在调用 Get 之前404；Provider 返回未注册 ID、重复 ID 或错 ID 会被拒绝。新 ID、能力或权限视图须发布新 Snapshot；Provider 不能扩展它们。
+**当前发现页不能充当授权路由表。** 默认情况下，宿主在独立、可缓存的授权 Snapshot 中注册全部允许的 ID 与能力绑定（富元数据可以只有 ID），并将对应的 metadata Provider 一并发布。每个请求只选择一次 Snapshot，之后 List、Get、items 和 queryables 都使用同一授权/能力视图。页外已注册授权 ID 仍可访问，其他 ID 在调用 Get 之前404；Provider 返回未注册 ID、重复 ID 或错 ID 会被拒绝。新 ID、能力或权限视图须发布新 Snapshot；Provider 不能扩展它们。
 
 协议在每次 List/Get 后按文档预算验证并复制富元数据，基于 Snapshot 生成能力/路由链接；Provider 可补充非路由公共链接，不能伪造新 items/map/queryables 等能力。Features CRS 元数据仍须符合该 Snapshot 的显式 Reader 选项。Queryables 的字段、类型与能力声明仍由发布的 FilterOptions 决定，而不是从富描述推断。
 
-这是按页/ID 的**富元数据读取**契约，不是动态任意 ID 注册、租户授权引擎或通用目录服务；轻量 ID/能力索引仍须注册和缓存。Provider 必须绑定同一可见域/发布代，按可信 Context/Scope 鉴权，不信任 URL 中的身份。不能在请求间改变它的授权集合；更新用 AtomicCatalog 发布新视图，旧 Provider 的退役由宿主等待在途请求结束。
+仅配置 Provider 时，这是按页/ID 的**富元数据读取**契约，不是动态任意 ID 注册、租户授权引擎或通用目录服务；轻量 ID/能力索引仍须注册和缓存。Provider 必须绑定同一可见域/发布代，按可信 Context/Scope 鉴权，不信任 URL 中的身份。不能在请求间改变它的授权集合；更新用 AtomicCatalog 发布新视图，旧 Provider 的退役由宿主等待在途请求结束。
 
 ## 权限过滤空页、数量与缓存
 
@@ -54,3 +54,9 @@ Reader/HTTP handler 方法没有变化；新增 Options/Query/Page/Catalog 字�
 OpenAPI 仅在相应功能启用时提供参数。共用 items 路径若有任一集合支持 offset，会提示只适用于已启用集合；每个集合仍单独校验。该扩展不自动加入 `/conformance`，不能据此声称 CITE 认证。
 
 `features/query_test.go` 验证精确整数、显式开启及互斥；`api/features_test.go` 验证显式续页/清理；`test/citefeatures/main_test.go` 的真实 HTTP Reader 在全部谓词后应用 offset，覆盖首中满尾空页、最大整数及过滤/CRS链接保留。`api/collections_test.go` 验证有界静态/惰性页、空权限页、跨 scope/页外路由、304撤权和在途原子替换，`api/catalog_test.go`/`openapi_test.go` 验证配置所有权与发布契约。
+
+## 按需解析集合能力
+
+同时设置 `Catalog.ResolveCollection` 和 `CollectionPaging.Provider`。目录提供当前页可见的 ID 和续页位置。解析函数按可信 scope 和 ID 返回元数据与能力绑定。直接访问单个集合时只调用一次解析函数，跳过列表和 Provider 的 `Collection` 方法。不可见的 ID 应返回 `common.ErrNotFound`。引擎按公开地址重建链接，每次请求都会先解析权限，再判断 ETag。
+
+嵌套分组使用包含完整公开前缀的 `Catalog.BaseURL`，例如 `https://example.org/gis/groups/north/roads`。调用 `api.EncodeDiscovery` 时只传当前已授权的集合绑定。它根据这份视图生成入口、符合性文档和 OpenAPI，不调用解析函数。权限变化后重新生成文档。要保留空标题和描述，启用 `Catalog.PreserveEmptyText`。

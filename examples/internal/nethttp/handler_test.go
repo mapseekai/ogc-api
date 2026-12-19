@@ -2,15 +2,19 @@ package nethttp_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mapseekai/ogc-api/adaptertest"
 	"github.com/mapseekai/ogc-api/api"
+	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/examples/demo"
 	"github.com/mapseekai/ogc-api/examples/internal/nethttp"
 	"github.com/mapseekai/ogc-api/owscore"
@@ -79,6 +83,61 @@ func TestBusinessTimeoutReturnsXMLOverTCP(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), "ExceptionReport") {
 		t.Fatalf("status=%d bytes=%d read-error=%v, expected complete XML error", result.StatusCode, len(data), err)
 	}
+}
+
+func TestAPIProblemNegotiation(t *testing.T) {
+	var calls atomic.Int32
+	snapshot, err := api.NewSnapshot(api.Catalog{Title: "Demo", BaseURL: "https://public.example", CollectionPaging: &api.CollectionPaging{Provider: countingDirectory{&calls}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := api.New(api.Config{Catalog: api.Static(snapshot), RequireAccept: true, CustomizeProblem: func(p common.Problem) common.Problem {
+		p.Type = "https://public.example/errors"
+		p.Title = "Request failed"
+		p.Detail = "Public detail"
+		if p.Status == 500 {
+			p.Status = 502
+		}
+		return p
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := httptest.NewServer(nethttp.APIHandler(engine, "public"))
+	defer host.Close()
+	for _, tc := range []struct {
+		query, accept string
+		status        int
+		reads         int32
+	}{
+		{"json", "text/plain", 406, 0}, {"bogus", "*/*", 400, 0}, {"json", "application/json;q=0,*/*", 406, 0}, {"json", "application/json", 502, 1},
+	} {
+		req, err := http.NewRequest("GET", host.URL+"/collections?f="+tc.query, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept", tc.accept)
+		resp, err := host.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		var problem common.Problem
+		if err != nil || json.Unmarshal(body, &problem) != nil || strings.Contains(string(body), "private upstream") || problem.Type != "https://public.example/errors" || problem.Title != "Request failed" || problem.Detail != "Public detail" || problem.Status != tc.status || resp.StatusCode != tc.status || resp.Header.Get("Content-Type") != common.ProblemJSON || resp.Header.Get("Vary") != "Accept" || calls.Load() != tc.reads {
+			t.Fatalf("%+v: %d %v %s reads=%d", tc, resp.StatusCode, resp.Header, body, calls.Load())
+		}
+	}
+}
+
+type countingDirectory struct{ calls *atomic.Int32 }
+
+func (d countingDirectory) Collections(context.Context, string, api.CollectionQuery) (api.CollectionPage, error) {
+	d.calls.Add(1)
+	return api.CollectionPage{}, errors.New("private upstream")
+}
+func (d countingDirectory) Collection(context.Context, string, string) (common.Collection, error) {
+	panic("unexpected collection read")
 }
 
 func start(t *testing.T, engine *server.Engine) string {

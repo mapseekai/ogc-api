@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"unicode/utf8"
 )
 
 type Writer struct {
@@ -12,6 +13,19 @@ type Writer struct {
 	enc   *xml.Encoder
 	stack []xml.StartElement
 	err   error
+}
+
+// ValidText reports whether XML 1.0 can represent the text without replacement.
+func ValidText(value string) bool {
+	if !utf8.ValidString(value) {
+		return false
+	}
+	for _, char := range value {
+		if (char < 0x20 && char != '\t' && char != '\n' && char != '\r') || char == 0xfffe || char == 0xffff {
+			return false
+		}
+	}
+	return true
 }
 
 func New(max int) *Writer {
