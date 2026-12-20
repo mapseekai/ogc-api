@@ -10,6 +10,40 @@ import (
 	"github.com/mapseekai/ogc-api/processes"
 )
 
+func TestExecuteOutputsJSONRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name, doc string
+		count     int
+		omitted   bool
+	}{
+		{"omitted", `{}`, 0, true},
+		{"empty", `{"outputs":{}}`, 0, false},
+		{"single", `{"outputs":{"one":{}}}`, 1, false},
+		{"multiple", `{"outputs":{"one":{},"two":{}}}`, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request, err := processes.Decode(context.Background(), strings.NewReader(tc.doc), 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var restored processes.Execute
+			if err := json.Unmarshal(data, &restored); err != nil {
+				t.Fatal(err)
+			}
+			if tc.omitted && string(data) != "{}" {
+				t.Errorf("expected omitted outputs, got %s", data)
+			}
+			if (restored.Outputs == nil) != tc.omitted || len(restored.Outputs) != tc.count {
+				t.Fatalf("selection changed from %s to %s", tc.doc, data)
+			}
+		})
+	}
+}
+
 func TestNormalizeDefaultTransmission(t *testing.T) {
 	for _, modes := range [][]string{nil, {}} {
 		s := processes.Service{
@@ -53,6 +87,12 @@ func TestAsyncPreference(t *testing.T) {
 		{`example="a\", respond-async, b"`, false},
 		{`example="open, respond-async`, false},
 		{`wait=3; respond-async`, false},
+		{`respond-async=""`, true},
+		{"\tRespond-Async \t= \"\"\t;key=value", true},
+		{`respond-async=" "`, false},
+		{`respond-async=yes`, false},
+		{`respond-async=`, false},
+		{"re\u017fpond-async", false},
 		{`example="a,b", Respond-Async; x="1,2"`, true},
 	} {
 		if s.Async(tc.header) != tc.want {

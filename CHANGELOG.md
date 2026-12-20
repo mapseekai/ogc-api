@@ -4,6 +4,12 @@ English · [简体中文](CHANGELOG.zh-CN.md)
 
 ## Unreleased
 
+[v0.2.1 release notes (unreleased)](docs/release-v0.2.1.md)
+
+- Require matching media parameters even for empty values. Ignore empty `Accept` list elements while preserving `q=0` exclusions.
+- Treat `Prefer: respond-async=""` like `respond-async`. Match ASCII preference names only. Describe the optional `Preference-Applied` header in OpenAPI.
+- Preserve explicit `"outputs":{}` across JSON storage. Keep streamed output data intact at `MaxDocumentBytes = math.MaxInt`.
+- Wait for capacity to recover in stream failure tests when the finish observer is still running.
 - Check JSON negotiation and cancellation before dismissing a job. Honor `respond-async` only as a separate preference and acknowledge it only when applied.
 - Reject `datetime` values and WFS timestamps that would lose precision beyond nanoseconds. Reject malformed hours, offsets, and decimal separators.
 - Default an empty output transmission list to `value` in `Service.Normalize`. Return 500 for invalid stored output selections and keep 400 for invalid client selections.

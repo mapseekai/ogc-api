@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"strings"
@@ -81,6 +82,46 @@ func TestAllOutputsCloseAcrossFailurePaths(t *testing.T) {
 			if counts != [3]int{1, 1, 1} {
 				t.Fatal("duplicate cleanup")
 			}
+		}
+	}
+}
+
+func TestDocumentStreamLimits(t *testing.T) {
+	const data = "hello"
+	const expected = `{"copy":{"encoding":"base64","mediaType":"text/plain","value":"aGVsbG8="}}`
+	selection := request("document", map[string]string{"copy": "value"})
+	for _, length := range []int64{int64(len(data)), response.UnknownLength} {
+		for _, limit := range []int{len(expected) - 1, len(expected), 8 << 20, math.MaxInt - 1, math.MaxInt} {
+			t.Run(fmt.Sprintf("length=%d/limit=%d", length, limit), func(t *testing.T) {
+				body := &countedBody{Reader: strings.NewReader(data)}
+				results := processes.Results{"copy": {Content: response.Stream("text/plain", body, length)}}
+				plan, err := processes.EncodeResults(context.Background(), selection, results, limit)
+				if plan != nil {
+					got, readErr := io.ReadAll(plan.Body)
+					if finishErr := plan.Finish(int64(len(got)), readErr); finishErr != nil {
+						t.Fatal(finishErr)
+					}
+					var doc struct {
+						Copy struct{ Value []byte }
+					}
+					if err := json.Unmarshal(got, &doc); err != nil {
+						t.Fatal(err)
+					}
+					if plan.Status != 200 || string(doc.Copy.Value) != data {
+						t.Errorf("encoded result: %d %s", plan.Status, got)
+					}
+				}
+				if limit < len(expected) {
+					if err == nil || plan != nil {
+						t.Error("accepted oversized document")
+					}
+				} else if err != nil || plan == nil {
+					t.Errorf("expected document, got %v", err)
+				}
+				if body.closes != 1 {
+					t.Errorf("stream closed %d times", body.closes)
+				}
+			})
 		}
 	}
 }

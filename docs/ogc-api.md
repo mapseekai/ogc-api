@@ -129,9 +129,11 @@ Register a validator for each process. The engine checks structure, duplicate ke
 
 Use `Executor` for synchronous work. For `Prefer: respond-async`, register a `Submitter` and an external job reader. Successful submission returns 201, `Location`, and job status. Give jobs a lifetime independent of the submission context. The job system owns persistence, recovery, and concurrency limits.
 
+Omit `outputs` to request all declared outputs. To run a process without returning any outputs, send `"outputs":{}`. In document mode this returns `{}`. When storing `processes.Execute`, preserve the difference between a nil map and an empty map. See the [job migration notes](release-v0.2.1.md).
+
 If you omit `OutputTransmission` or leave it empty, `Service.Normalize` defaults to `value` before and after `Prepare`. Declare `reference` explicitly to allow links.
 
-With both execution modes available, `Prefer: wait=1, respond-async` selects a job. A quoted extension such as `Prefer: example="alpha, respond-async, beta"` leaves the request synchronous. An async-only process always submits a job. The engine sends `Preference-Applied: respond-async` only when it honors that preference.
+With both execution modes available, `Prefer: wait=1, respond-async` and `Prefer: respond-async=""` both select a job. The preference name must use ASCII characters. A quoted extension such as `Prefer: example="alpha, respond-async, beta"` leaves the request synchronous. An async-only process always submits a job. The engine sends `Preference-Applied: respond-async` only when it honors that preference.
 
 | Selection | Result |
 | --- | --- |
@@ -147,7 +149,7 @@ Use streams or references for large binary results. The library never fetches re
 
 A client that requests an unknown output at execution gets 400. If a saved output no longer exists when the client reads `/jobs/{id}/results`, the engine returns 500. Inspect `Plan.ProtocolError` on the server and compare the saved selection with the current process description.
 
-Send `Accept: application/json` with `DELETE /jobs/{id}`. Unknown or hidden jobs return 404. For a visible job, an incompatible `Accept` returns 406 before dismissal. The engine checks the request context immediately before calling `Dismiss`. If the connection drops after dispatch, check the job status before retrying.
+Send `Accept: application/json` with `DELETE /jobs/{id}`. Unknown or hidden jobs return 404. For a visible job, an incompatible `Accept` returns 406 before dismissal. For example, `Accept: application/json;q=0, application/json;profile=""` requires an explicit empty `profile` and excludes plain JSON. The engine checks the request context immediately before calling `Dismiss`. If the connection drops after dispatch, check the job status before retrying.
 
 ## Replace a catalog
 

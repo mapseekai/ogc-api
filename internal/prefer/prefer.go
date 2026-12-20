@@ -1,7 +1,10 @@
 // Package prefer interprets HTTP execution preferences for OGC processes.
 package prefer
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // Execution reports whether to submit a job and whether to acknowledge
 // respond-async. An async-only service can submit without a preference.
@@ -39,6 +42,18 @@ func respondAsync(header string) bool {
 }
 
 func isAsync(item string) bool {
-	name, _, _ := strings.Cut(item, ";")
-	return strings.EqualFold(strings.Trim(name, " \t"), "respond-async")
+	preference, _, _ := strings.Cut(item, ";")
+	name, value, assigned := strings.Cut(preference, "=")
+	// RFC 7240 section 2 treats a quoted empty value as an absent value.
+	if assigned && strings.Trim(value, " \t") != `""` {
+		return false
+	}
+	name = strings.Trim(name, " \t")
+	// HTTP tokens are ASCII. Unicode folding also matches the long s.
+	for i := 0; i < len(name); i++ {
+		if name[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return strings.EqualFold(name, "respond-async")
 }

@@ -86,7 +86,7 @@ func (s *Snapshot) addProcessPaths(paths openPaths) {
 	paths["/processes/{processId}"] = map[string]any{"get": openOperation("process", "Process inputs, outputs and execution capabilities", []string{common.JSON}, []any{processID}, "")}
 	prefer := map[string]any{
 		"name": "Prefer", "in": "header", "schema": map[string]any{"type": "string"},
-		"description": "respond-async requests external asynchronous submission when available",
+		"description": `Use respond-async or respond-async="" to request asynchronous submission when available.`,
 	}
 	execution := resultOperation("execute", "Validate and execute or submit a process", []any{processID, prefer})
 	execution["requestBody"] = map[string]any{
@@ -99,7 +99,17 @@ func (s *Snapshot) addProcessPaths(paths openPaths) {
 		asynchronous = asynchronous || service.Submitter != nil
 	}
 	if asynchronous {
-		responses["201"] = map[string]any{"description": "External job accepted", "headers": map[string]any{"Location": map[string]any{"schema": map[string]any{"type": "string", "format": "uri"}}}, "content": map[string]any{common.JSON: map[string]any{"schema": map[string]any{"type": "object"}}}}
+		responses["201"] = map[string]any{
+			"description": "External job accepted",
+			"headers": map[string]any{
+				"Location": map[string]any{"schema": map[string]any{"type": "string", "format": "uri"}},
+				"Preference-Applied": map[string]any{
+					"description": "Present only when the server honors respond-async.",
+					"schema":      map[string]any{"type": "string", "enum": []string{"respond-async"}},
+				},
+			},
+			"content": map[string]any{common.JSON: map[string]any{"schema": map[string]any{"type": "object"}}},
+		}
 	}
 
 	paths["/processes/{processId}/execution"] = map[string]any{"post": execution}
@@ -142,8 +152,11 @@ func executionSchema() map[string]any {
 		"format":           format,
 	})
 	return object(map[string]any{
-		"inputs":   map[string]any{"type": "object", "additionalProperties": true},
-		"outputs":  map[string]any{"type": "object", "additionalProperties": output},
+		"inputs": map[string]any{"type": "object", "additionalProperties": true},
+		"outputs": map[string]any{
+			"type": "object", "additionalProperties": output,
+			"description": "Omit outputs to select all declared outputs. Send {} to select none.",
+		},
 		"response": map[string]any{"type": "string", "enum": []string{"raw", "document"}, "default": "raw"},
 	})
 }

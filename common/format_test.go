@@ -1,6 +1,7 @@
 package common_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mapseekai/ogc-api/common"
@@ -18,6 +19,17 @@ func TestContentNegotiation(t *testing.T) {
 		{"image/*;q=0.5,application/json;q=0.8", []string{"image/png", common.JSON}, common.JSON},
 		{"application/json;q=NaN", []string{common.JSON}, ""},
 		{"text/html", []string{common.JSON}, ""},
+		{`application/json;q=0, application/json;profile=""`, []string{common.JSON}, ""},
+		{`application/json;q=0, application/json;profile=""`, []string{common.JSON, `application/json;profile=""`}, `application/json;profile=""`},
+		{`application/json;profile="";q=0, */*`, []string{common.JSON}, common.JSON},
+		{`application/json;profile="x"`, []string{common.JSON}, ""},
+		{", application/json", []string{common.JSON}, common.JSON},
+		{"application/json, ", []string{common.JSON}, common.JSON},
+		{"text/html, ,\t, application/json", []string{common.JSON}, common.JSON},
+		{"*/*,,application/json;q=0,", []string{common.JSON}, ""},
+		{`, application/json;profile="a,b", ,`, []string{`application/json;profile="a,b"`}, `application/json;profile="a,b"`},
+		{", ,", []string{common.JSON}, ""},
+		{"application/json, invalid", []string{common.JSON}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.accept, func(t *testing.T) {
@@ -29,6 +41,18 @@ func TestContentNegotiation(t *testing.T) {
 	}
 	if got, err := common.Negotiate("text/html", "json", []string{common.GeoJSON}); err != nil || got != common.GeoJSON {
 		t.Fatal(got, err)
+	}
+}
+
+func TestAcceptLimitIncludesEmptyElements(t *testing.T) {
+	const limit = 8192
+	header := strings.Repeat(",", limit-len(common.JSON)) + common.JSON
+	offered := []string{common.JSON}
+	if got, err := common.Negotiate(header, "", offered); err != nil || got != common.JSON {
+		t.Fatalf("at limit: got %q, %v", got, err)
+	}
+	if _, err := common.Negotiate(header+",", "", offered); err == nil {
+		t.Error("accepted an oversized header")
 	}
 }
 

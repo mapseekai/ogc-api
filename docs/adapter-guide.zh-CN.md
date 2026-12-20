@@ -48,7 +48,7 @@ mux.Handle("/tiles/", nethttp.Handler(engine, server.Endpoint{
 
 路径参数逐段解码，字面 `+` 保留为标识内容。提取池化框架的请求数据时，先取得本次请求自有的字符串，再交给引擎。
 
-`Accept`、`If-None-Match`、`Accept-Encoding` 和 `Prefer` 可以分多行发送。按接收顺序用逗号和空格拼接同名字段。第一行 `Accept: */*` 后若还有 `Accept: application/json;q=0`，客户端就排除了 JSON。执行过程时还要传入请求体和 `Content-Type`。
+`Accept`、`If-None-Match`、`Accept-Encoding` 和 `Prefer` 可以分多行发送。按接收顺序用逗号和空格拼接同名字段。第一行 `Accept: */*` 后若还有 `Accept: application/json;q=0`，客户端就排除了 JSON。保留引号内的逗号。引擎在 8192 字节限制内忽略 `Accept` 列表中的空项。只有逗号和空格的列表会返回 406。执行过程时还要传入请求体和 `Content-Type`。
 
 ```go
 accept := strings.Join(r.Header.Values("Accept"), ", ")
