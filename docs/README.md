@@ -37,7 +37,7 @@ Factual lookup tables for protocol rules, packages, tooling, and limits.
 - [Public Go packages](public-api.md). Exported packages, stability boundaries, and the API comparison scope.
 - [Set up the development workspace](dependency-baseline.md). Required Go versions, pinned tools, workspace modules, and check commands.
 - [Contribution conventions](code-style.md). Formatting, naming, import grouping, and testing rules.
-- [Known issues](../KNOWN_ISSUES.md). Active limitations and conformance gaps in `v0.2.1`.
+- [Known issues](../KNOWN_ISSUES.md). Active limitations and conformance gaps in `v0.2.2`.
 
 ## Architecture and decisions
 
@@ -52,6 +52,7 @@ Explanations of how the library works and why key tradeoffs were chosen.
 
 Read the latest release notes and [changelog](../CHANGELOG.md) before upgrading.
 
+- [v0.2.2 release notes](release-v0.2.2.md). Standalone collection documents, CQL2 Text extensions, decoded requests, and protocol output options.
 - [v0.2.1 release notes](release-v0.2.1.md). Process output selection (`omitzero`), HTTP negotiation, job dismissal, and strict timestamp parsing.
 - [v0.2.0 release notes](release-v0.2.0.md). Read-only WFS 2.0.0 and WCS 1.0.0, WMS and WMTS hooks, and opt-in OGC API profiles.
 - [v0.1.0 release notes](release-v0.1.0.md). First stable Go module release.

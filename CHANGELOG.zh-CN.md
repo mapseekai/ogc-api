@@ -2,6 +2,13 @@
 
 [English](CHANGELOG.md) · 简体中文
 
+## [v0.2.2](docs/release-v0.2.2.zh-CN.md)，2026 年 12 月 20 日
+
+- 直接编码已授权的集合、分页目录和 OpenAPI 操作。资源式 API 和 WCS 可接收已解码的查询参数。
+- CQL2 可按需解析字段类型、区分错误类别、定位字面量并将表达式编码为 Text。算术、ILIKE 和函数签名等扩展需要显式启用。
+- WFS 可映射 XML 过滤引用并保留经过校验的 GeoJSON 要素。WFS 和 WCS 提供独立的异常编码入口。
+- WMS 保留参数校验失败的具体原因。WMTS 可在 ResourceURL 中发布固定查询参数。
+
 ## [v0.2.1](docs/release-v0.2.1.zh-CN.md)，2026 年 12 月 20 日
 
 - 媒体参数即使值为空也必须匹配。忽略 `Accept` 列表空项，同时保留 `q=0` 排除规则。

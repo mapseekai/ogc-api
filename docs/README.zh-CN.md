@@ -37,7 +37,7 @@
 - [Go 公共包与兼容策略](public-api.zh-CN.md)。导出的包列表、稳定性边界和 API 比较范围。
 - [搭建开发环境](dependency-baseline.zh-CN.md)。Go 版本要求、固定工具版本、工作区模块和检查命令。
 - [代码规范](code-style.zh-CN.md)。格式化、命名、导入分组和测试约定。
-- [已知问题](../KNOWN_ISSUES.zh-CN.md)。`v0.2.1` 中仍存在的限制和符合性缺口。
+- [已知问题](../KNOWN_ISSUES.zh-CN.md)。`v0.2.2` 中仍存在的限制和符合性缺口。
 
 ## 架构与设计说明
 
@@ -52,6 +52,7 @@
 
 升级前请阅读最新发行说明和[变更记录](../CHANGELOG.zh-CN.md)。
 
+- [v0.2.2 发行说明](release-v0.2.2.zh-CN.md)。独立发布集合目录、CQL2 Text 扩展、已解码请求和协议输出选项。
 - [v0.2.1 发行说明](release-v0.2.1.zh-CN.md)。过程输出选择（`omitzero`）、HTTP 内容协商、撤销作业和严格时间校验。
 - [v0.2.0 发行说明](release-v0.2.0.zh-CN.md)。新增只读 WFS 2.0.0 与 WCS 1.0.0、WMS 和 WMTS 扩展钩子及可选 OGC API profile。
 - [v0.1.0 发行说明](release-v0.1.0.zh-CN.md)。首个稳定版 Go 模块。
