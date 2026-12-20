@@ -1,14 +1,14 @@
-# v0.2.0 已知问题
+# v0.2.1 已知问题
 
-[English](KNOWN_ISSUES.md) · 简体中文 · [发行说明](docs/release-v0.2.0.zh-CN.md)
+[English](KNOWN_ISSUES.md) · 简体中文 · [发行说明](docs/release-v0.2.1.zh-CN.md)
 
 请按[协议支持表](docs/compatibility.zh-CN.md)选择操作。下列套件计数来自历史运行。本次发布检查覆盖 Go 库与示例，未对具体部署进行 OGC 认证。
 
-## v0.2.0 的过程作业
+## 从 v0.2.0 迁移过程作业
 
 撤销作业时请发送 `Accept: application/json`。即使客户端排除了普通 JSON，v0.2.0 服务端也可能已经撤销作业。重试前请先查询状态。在 64 位系统上，建议保留 8 MiB 默认文档上限或按业务需要设置小于 `math.MaxInt` 的上限，以免流内容变成空值。
 
-若使用 `encoding/json` 保存 `processes.Execute`，v0.2.0 会丢弃显式的 `"outputs":{}`。当客户端不选择任何输出时，请另存原请求。更新存储逻辑前请参阅 [v0.2.1 计划修复的问题与迁移步骤](docs/release-v0.2.1.zh-CN.md)。
+若使用 `encoding/json` 保存 `processes.Execute`，v0.2.0 会丢弃显式的 `"outputs":{}`。当客户端不选择任何输出时，请另存原请求。更新存储逻辑前请参阅 [v0.2.1 已修复的问题与迁移步骤](docs/release-v0.2.1.zh-CN.md)。
 
 ## WFS 与 WCS 互操作
 

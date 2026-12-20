@@ -2,9 +2,7 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
-## Unreleased
-
-[v0.2.1 release notes (unreleased)](docs/release-v0.2.1.md)
+## [v0.2.1](docs/release-v0.2.1.md), December 20, 2026
 
 - Require matching media parameters even for empty values. Ignore empty `Accept` list elements while preserving `q=0` exclusions.
 - Treat `Prefer: respond-async=""` like `respond-async`. Match ASCII preference names only. Describe the optional `Preference-Applied` header in OpenAPI.

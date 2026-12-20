@@ -2,7 +2,7 @@
 
 English · [简体中文](release-v0.2.1.zh-CN.md) · [Known issues](../KNOWN_ISSUES.md)
 
-**Unreleased.** This patch changes how the library negotiates HTTP responses, saves process output selections and validates time filters. If you store jobs as JSON, check your encoder before upgrading.
+December 20, 2026. This patch changes how the library negotiates HTTP responses, saves process output selections and validates time filters. If you store jobs as JSON, check your encoder before upgrading.
 
 ## Process results and stored jobs
 
@@ -33,7 +33,7 @@ Send two-digit hours, a decimal point for fractional seconds and valid UTC offse
 
 ## Upgrade from v0.2.0
 
-The core still requires Go 1.24.0 and uses only the standard library. Import paths and provider methods stay the same. After the tag is available through your Go proxy, run these commands in a module that imports a [public package](public-api.md).
+The core still requires Go 1.24.0 and uses only the standard library. Import paths and provider methods stay the same. Run these commands in a module that imports a [public package](public-api.md).
 
 ```sh
 GOWORK=off go get github.com/mapseekai/ogc-api@v0.2.1
@@ -43,6 +43,6 @@ GOWORK=off go test ./...
 
 Expect `all modules verified` and a passing test suite. The [README example](../README.md#add-the-library-to-a-go-module) prints `200 Roads`.
 
-From the repository root, use Go 1.25 or later and run `go test ./... ./examples/gin/... ./examples/fiber3/...`. The workspace uses local sources. Standalone Gin and Fiber builds stay on v0.2.0 until the [post-release update](release-policy.md). The stream tests now allow a bounded wait for capacity after a disconnect. The engine still releases the slot after the finish observer returns.
+From the repository root, use Go 1.25 or later and run `go test ./... ./examples/gin/... ./examples/fiber3/...`. The workspace uses local sources. In the v0.2.1 tag, the standalone Gin and Fiber examples pin v0.2.0. Run the upgrade commands in each example module to test the published patch. The stream tests now allow a bounded wait for capacity after a disconnect. The engine still releases the slot after the finish observer returns.
 
 See the [resource API guide](ogc-api.md) and [protocol matrix](compatibility.md). The historical WMTS and Features results still apply. WFS and WCS have local interoperability tests and no official ETS result.

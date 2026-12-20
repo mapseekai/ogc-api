@@ -34,7 +34,7 @@ English · [简体中文](README.zh-CN.md)
 
 ## Release and conformance records
 
-- [v0.2.1 release notes (unreleased)](release-v0.2.1.md)
+- [v0.2.1 release notes](release-v0.2.1.md)
 - [v0.2.0 release notes](release-v0.2.0.md)
 - [v0.1.0 release notes](release-v0.1.0.md)
 - [Known issues](../KNOWN_ISSUES.md)
