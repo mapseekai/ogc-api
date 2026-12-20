@@ -2,90 +2,59 @@
 
 [English](standards-decisions.md) · 简体中文 · [文档目录](README.zh-CN.md)
 
-协议行为由 WMS、WMTS 的版本规则和仓库实现共同说明。本页给出主要语义、源码位置以及标准与参考项目入口。
+本页记录 `ogc-api` 遵循的协议标准、避免协议歧义的关键线协议决策，以及设计时对照的上游参考项目。精确的版本矩阵见[协议支持说明](compatibility.zh-CN.md)。
 
-## 标准入口
+## WMS 与 WMTS 标准入口
 
-| 协议 | 版本  | 标准标识     |
-| ---- | ----- | ------------ |
-| WMS  | 1.0.0 | OGC 00-028   |
-| WMS  | 1.1.0 | OGC 01-047r2 |
-| WMS  | 1.1.1 | OGC 01-068r3 |
-| WMS  | 1.3.0 | OGC 06-042   |
-| WMTS | 1.0.0 | OGC 07-057r7 |
+操作与异常规则遵循已发布的 [WMS](https://www.ogc.org/standards/wms/) 和 [WMTS](https://www.ogc.org/standards/wmts/) 规范。
 
-官方标准与发布材料：[WMS](https://www.ogc.org/standards/wms/)、[WMTS](https://www.ogc.org/standards/wmts/)。仓库固定的 XML 定义及文件摘要见 [schemas.lock.json](schemas.lock.json)。
+| 协议 | OGC 文档标识 |
+| --- | --- |
+| WMS 1.0.0 | 00-028 |
+| WMS 1.1.0 | 01-047r2 |
+| WMS 1.1.1 | 01-068r3 |
+| WMS 1.3.0 | 06-042 |
+| WMTS 1.0.0 | 07-057r7 |
 
-## 参数与列表
+## 线协议参数、轴序与能力文档
 
-参数名使用 ASCII 大小写折叠，图层、样式和矩阵等标识值按原样保存。`kvp.Params` 保留原始 Query，支持单值、列表与完整参数集合读取。
-
-图层和样式列表在原始字面逗号处分隔，再解码各项。`LAYERS=a%2Cb,c` 对应 `a,b` 与 `c` 两个图层标识。`ListLimit` 在展开前检查元素数量，样式列表保留空项和位置关系。
-
-BBOX 先解码，再读取四个有限数值。版本和整数使用独立的数值解析规则，WMS 1.3.0 的 `FEATURE_COUNT` 按该版本规则采用默认值 1。
-
-实现：[kvp/params.go](../kvp/params.go)、[wms/request.go](../wms/request.go)。
-
-## 坐标轴与矩阵
-
-WMS 1.3.0 的轴序由具体 CRS 确定。`EPSG:4326` 采用纬度、经度的传输顺序，`CRS:84` 采用经度、纬度。`WireBBox`、`Bounds` 和 `Normalized` 分别记录原始范围、解释后的范围与处理状态。
-
-轴信息可通过 `Catalog.Axes` 扩充。业务方使用明确轴序的请求范围执行数据读取或地图处理。
-
-WMTS 的 `TileMatrix` 是目录中的字符串键。瓦片位置由矩阵宽高与图层 Limits 共同约束，查询像素由瓦片宽高约束。矩阵访问与资源宣告复用同一组校验函数。
-
-实现：[wms/catalog.go](../wms/catalog.go)、[wmts/catalog.go](../wmts/catalog.go)。
-
-## 版本与能力文档
-
-WMS Capabilities 根据数字版本顺序协商；内容操作使用明确版本的请求模型。WMTS Capabilities 通过 `AcceptVersions` 处理版本选择，通过 `Sections` 选择文档部分。
-
-历史 WMS 编码器分别组织操作节点、格式节点、OnlineResource 和异常结构。WMS 1.1.1 维度使用 `Dimension` / `Extent`，其中 Extent 输出 `default` 和 `nearestValue`；WMS 1.3.0 使用对应 Dimension 属性。
-
-公开地址由可信配置提供。WMTS 的 `ResourceURL` 与解析路由共用模板，按完整目录选择适用资源。
-
-实现：[wms/capabilities.go](../wms/capabilities.go)、[wmts/capabilities.go](../wmts/capabilities.go)、[wmts/rest.go](../wmts/rest.go)。
+- **参数与列表。** 参数名进行 ASCII 大小写折叠，图层、样式和矩阵标识保留原样。`kvp.Params` 保留原始 Query，供调用方读取单值、列表和完整参数集合。列表先按原始字面逗号切分，再做 URL 解码，因此 `LAYERS=a%2Cb,c` 会解析为 `a,b` 和 `c`。`ListLimit` 在分配元素前拒绝超限列表，样式列表保留空项位置。实现见 [kvp/params.go](../kvp/params.go) 与 [wms/request.go](../wms/request.go)。
+- **坐标轴与边界框。** `WireBBox` 保留请求顺序，`Bounds` 保留解释后的 XY 范围，`Normalized` 标识归一化状态。WMS 1.3.0 的轴序由 CRS 决定（`EPSG:4326` 为纬度在前、经度在后，`CRS:84` 为经度在前、纬度在后）。更早版本沿用旧的 XY 顺序。其他二维轴定义通过 `Catalog.Axes` 扩展。
+- **WMTS 矩阵。** `TileMatrix` 标识保留字符串。瓦片坐标按矩阵宽高和图层 `Limits` 校验，查询像素按瓦片宽高校验。请求校验与 REST 资源宣告复用 [wmts/catalog.go](../wmts/catalog.go) 中的同一组函数。
+- **能力文档与版本。** WMS `GetCapabilities` 按数值版本协商，内容操作按显式版本解析。WMTS `GetCapabilities` 处理 `AcceptVersions` 和 `Sections`。WMS 1.1.1 输出 `Dimension` 与 `Extent`（含 `default` 和 `nearestValue`），WMS 1.3.0 使用对应的 `Dimension` 属性。公开的 REST URL 与请求匹配共用同一套模板。实现见 [wms/capabilities.go](../wms/capabilities.go)、[wmts/capabilities.go](../wmts/capabilities.go) 与 [wmts/rest.go](../wmts/rest.go)。
 
 ## 异常与响应
 
-WMS 1.0.0 的 `WMS_XML` 文档使用 `WMTException`。WMS 1.1.x / 1.3.0 采用版本化 `ServiceExceptionReport`，WMTS 采用 OWS `ExceptionReport`。
+WMS 1.0.0 在 `EXCEPTIONS=WMS_XML` 时返回 `WMTException`。WMS 1.1.x 和 1.3.0 使用版本化 `ServiceExceptionReport`，WMTS 使用 OWS `ExceptionReport`。编码器根据协议、版本和绑定方式选择 XML 结构与 HTTP 状态码。
 
-异常编码按协议、版本和访问方式选择状态码与 XML。`owscore.Error` 分别保存客户端消息和内部原因，`Plan.ProtocolError` 记录协议结果。
+`owscore.Error` 分开保存面向客户端的消息和内部原因，`Plan.ProtocolError` 记录协议结果。后端返回 `response.Payload`，引擎构造 `response.Plan`，宿主调用一次 `Finish` 关闭资源并执行完成回调。错误文档使用独立的 1 秒读取窗口，同时继承父请求取消。实现见 [exception/encode.go](../exception/encode.go)、[response/plan.go](../response/plan.go) 与 [server/engine.go](../server/engine.go)。
 
-内容由 Payload 交给 Plan，宿主执行发送。`Finish` 保证一次关闭与完成回调，错误文档的独立读取窗口继承父请求取消。
+## 资源式 API 决策
 
-实现：[exception/encode.go](../exception/encode.go)、[response/plan.go](../response/plan.go)、[server/engine.go](../server/engine.go)。
+| 标准来源 | 决策 |
+| --- | --- |
+| [Common 1.0](https://docs.ogc.org/is/19-072/19-072.html) | 从授权快照生成链接与发现文档。Landing Page 类标识使用 `/conf/landing-page`，`conformance` 使用完整 OGC 关系 URI。 |
+| [Features 1.0.1](https://docs.ogc.org/is/17-069r4/17-069r4.html) | 按 `/req/core/fc-limit-response-1` 截断超限正数 `limit` 而非报错。接受四或六个 `bbox` 坐标。组合服务中同时提供短 `conformance` 关系与 Common 的完整 URI。 |
+| [Features Part 2](features-crs.zh-CN.md) | `bbox` 解释与输出 CRS 保持独立。 |
+| [Features Part 3](features-filtering.zh-CN.md) | 将受限 CQL2 子集解析为类型化表达式，由后端评估谓词。 |
+| [Tiles 1.0](https://docs.ogc.org/is/20-057/20-057.html) | 发布带显式限制的规则集合网格。 |
+| [Maps 1.0](https://docs.ogc.org/is/20-058/20-058.html) | 只给定宽或高时，由渲染器负责保持像素纵横比。 |
+| [Coverages 草案](https://docs.ogc.org/DRAFTS/19-087.html) | 将读取子集固定在 19-087 1.0.0rc4，不自动跟随可变草案。 |
+| [Processes 1.0](https://docs.ogc.org/is/18-062r2/18-062r2.html) | 默认返回 raw 输出，通过 `Prefer` 协商异步执行。提交返回 201，未完成结果返回 `result-not-ready`。 |
 
-## 参考代码
+文档结构参考 [Processes 官方 Schema](https://schemas.opengis.net/ogcapi/processes/part1/1.0/openapi/schemas/)，HTTP 缓存语义见[条件响应接入](conditional-responses.zh-CN.md)。越界瓦片与越界像素（`PointIJOutOfRange`）的区分见 [WMTS 套件差异说明](cite-results-2026-10-15.zh-CN.md)。
 
-| 项目                                                             | 对照内容                                     |
-| ---------------------------------------------------------------- | -------------------------------------------- |
-| [MapProxy](https://github.com/mapproxy/mapproxy)                 | WMS 历史版本、请求规则、WMTS 路径和 XML 组织 |
-| [go-tileproxy](https://github.com/flywave/go-tileproxy)          | Go 请求模型和 WMS/WMTS 操作处理              |
-| [ogc-osgeo](https://github.com/flywave/ogc-osgeo)                | OGC XML 与坐标标识模型                       |
-| [ogc-specifications](https://github.com/PDOK/ogc-specifications) | 协议结构与参数解析                           |
+## 本地 XML 校验
 
-源码对照记录使用 commit 和文件 SHA-256 固定在 [references.lock.json](references.lock.json)。协议实现采用当前仓库的 Go 模型、标准库编码和共享规则，运行依赖由各模块清单记录。
+运行 `make schema` 即可离线校验 XML 夹具。`scripts/validate_xml.py` 通过本地 XML Catalog 和 `xmllint --nonet`，依据 [schemas.lock.json](schemas.lock.json) 中固定的 Schema 和 DTD 校验文档。WMS 1.0.0 异常检查良构性，其余夹具按版本化 DTD 或 XSD 校验，共覆盖 14 份黄金 XML（普通能力文档、带维度能力文档与异常文档）。仅凭 XML 良构无法证明符合协议规范。
 
-## XML 验证
+## 实现参考
 
-测试使用仓库内固定的 Schema/DTD，文件保留上游内容与声明。`scripts/validate_xml.py` 通过本地 XML Catalog 和 `xmllint --nonet` 完成版本化校验。
+| 项目 | 对照内容 |
+| --- | --- |
+| [MapProxy](https://github.com/mapproxy/mapproxy) | WMS 历史版本、请求规则、WMTS 路径与 XML 组织 |
+| [go-tileproxy](https://github.com/flywave/go-tileproxy) | Go 请求模型以及 WMS 和 WMTS 操作处理 |
+| [ogc-osgeo](https://github.com/flywave/ogc-osgeo) | OGC XML 与坐标标识模型 |
+| [ogc-specifications](https://github.com/PDOK/ogc-specifications) | 协议结构与参数解析 |
 
-WMS 1.0.0 异常采用 XML 良构性验证，其他夹具按对应 DTD/XSD 校验。验证记录包含普通能力文档、带维度能力文档和异常文档，共 14 份黄金 XML。
-
-
-## 2026-10-14 资源式 API 扩展
-
-- OGC API Common 1.0：<https://docs.ogc.org/is/19-072/19-072.html>。
-- OGC API Features 1.0.1：<https://docs.ogc.org/is/17-069r4/17-069r4.html>；`/req/core/fc-limit-response-1`要求limit超过上限时截断，不报错；BBox为四或六个坐标。
-- OGC API Tiles 1.0：<https://docs.ogc.org/is/20-057/20-057.html>。
-- OGC API Maps 1.0：<https://docs.ogc.org/is/20-058/20-058.html>；只给定宽/高时，实际Renderer负责保持像素纵横比。
-- OGC API Coverages草案：<https://docs.ogc.org/DRAFTS/19-087.html>，本次固定1.0.0rc4读取profile，不自动跟随可变草案内容。
-- OGC API Processes 1.0：<https://docs.ogc.org/is/18-062r2/18-062r2.html>；response默认raw，异步通过Prefer协商，提交返回201，未完成结果使用result-not-ready异常。
-- Processes官方Schema：<https://schemas.opengis.net/ogcapi/processes/part1/1.0/openapi/schemas/>。
-
-借鉴pygeoapi的协议/实现分离、GeoRust ogcapi的类型与能力拆分；本库仍保持标准库依赖、Go小接口和外部实现。未复制其数据库驱动或内置调度运行时。
-
-开发与复核采用本地golang-patterns、golang-pro、go-concurrency-patterns、golang-testing、idiomatic-go和concurrency-safety技能，并以仓库规则、官方标准、goimports、Staticcheck、go vet及race结果作为落地依据。
-
-Common 1.0的Landing Page类标识使用`/conf/landing-page`，Conformance链接使用完整OGC关系URI。Features 1.0.1使用短`conformance`关系；组合服务同时提供两种关系，相关差异有固定回归测试。
+资源式 API 借鉴了 pygeoapi 的协议实现分离和 GeoRust `ogcapi` 的类型与能力拆分，未复制其数据库驱动或内置调度器。上游提交与文件 SHA-256 摘要固定在 [references.lock.json](references.lock.json)。核心模块仅依赖 Go 标准库，并通过 `goimports`、Staticcheck、`go vet` 和 race 检查验证。

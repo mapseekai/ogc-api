@@ -2,52 +2,66 @@
 
 [English](README.md) · 简体中文
 
-首次使用请先[运行示例](../README.zh-CN.md#快速开始)。升级前请阅读[变更记录](../CHANGELOG.zh-CN.md)。
+本页按任务类型组织全部文档，方便快速查找指南、参考表、架构说明和历史记录。
 
-## 入门
+## 快速上手
 
-- [资源式 OGC API 接入](ogc-api.zh-CN.md)
-- [Web 框架接入指南](adapter-guide.zh-CN.md)
-- [业务接入指南](provider-guide.zh-CN.md)
-- [Go 公共包与兼容策略](public-api.zh-CN.md)
+首次使用 `ogc-api` 时，按以下三步阅读：
 
-## 服务配置
+1. [运行示例服务](../README.zh-CN.md#运行示例服务)，请求一次本地接口。
+2. 阅读[发布 OGC API 服务](ogc-api.zh-CN.md)或[接入 WMS 或 WMTS 后端](provider-guide.zh-CN.md)，把自己的数据接进来。
+3. 阅读[接入 HTTP 服务](adapter-guide.zh-CN.md)，将引擎挂载到 `net/http`、Gin 或 Fiber。
 
-- [Features Part 2 多坐标系请求](features-crs.zh-CN.md)
-- [Features Part 3 过滤请求 profile](features-filtering.zh-CN.md)
-- [Features 与集合目录分页扩展](pagination.zh-CN.md)
-- [条件读取与空结果接入](conditional-responses.zh-CN.md)
-- [并发、资源预算与实现替换](high-concurrency.zh-CN.md)
+## 任务指南
 
-## 协议与架构
+面向具体接入、配置和验证任务的步骤文档。
 
-- [协议能力](compatibility.zh-CN.md)
-- [架构说明](architecture.zh-CN.md)
-- [标准语义与实现来源](standards-decisions.zh-CN.md)
-- [复用设计记录](ponytail-review.zh-CN.md)
+- [发布 OGC API 服务](ogc-api.zh-CN.md)。构造目录，绑定 Features、Tiles、Maps、Coverages 或 Processes，并在不中断在途请求的情况下替换快照。
+- [接入 HTTP 服务](adapter-guide.zh-CN.md)。转发路径与请求头，流式发送 `response.Plan`，正确调用 `Finish`，并运行真实 TCP 契约测试。
+- [接入 WMS 或 WMTS 后端](provider-guide.zh-CN.md)。注册图层、样式、维度和瓦片矩阵集，在回调中返回字节切片或流。
+- [配置 Features 多坐标系请求](features-crs.zh-CN.md)。开启原生轴序，区分 `bbox-crs` 与输出 `crs`，返回 `Content-Crs`。
+- [使用 CQL2 过滤要素](features-filtering.zh-CN.md)。声明可查询字段，将 CQL2 Text 或 JSON 解析为类型化表达式，并设置过滤预算。
+- [分页读取要素与目录](pagination.zh-CN.md)。为要素、集合、处理过程和作业配置游标或可选的 offset 分页。
+- [处理条件读取与空结果](conditional-responses.zh-CN.md)。转发 `If-None-Match` 与 `Accept-Encoding`，返回 304 或可选的 204，并合并 `Vary`。
+- [并发配置与资源预算](high-concurrency.zh-CN.md)。设置并发准入、超时和内存预算，并排空被替换的后端。
+- [运行 OGC 符合性测试](cite.zh-CN.md)。使用 CITE 宿主和本地 ETS 工具测试服务。
 
-## 开发与验证
+## 参考手册
 
-- [开发环境与工具](dependency-baseline.zh-CN.md)
-- [全局代码规范](code-style.zh-CN.md)
-- [CITE 测试接入指南](cite.zh-CN.md)
+供查阅协议规则、公共包、工具版本与当前限制的客观文档。
 
-## 发布与符合性记录
+- [协议支持说明](compatibility.zh-CN.md)。WMS、WMTS、WFS、WCS 和 OGC API 的版本矩阵、线协议规则、轴序、维度与默认限制。
+- [Go 公共包与兼容策略](public-api.zh-CN.md)。导出的包列表、稳定性边界和 API 比较范围。
+- [搭建开发环境](dependency-baseline.zh-CN.md)。Go 版本要求、固定工具版本、工作区模块和检查命令。
+- [代码规范](code-style.zh-CN.md)。格式化、命名、导入分组和测试约定。
+- [已知问题](../KNOWN_ISSUES.zh-CN.md)。`v0.2.1` 中仍存在的限制和符合性缺口。
 
-- [v0.2.1 发行说明](release-v0.2.1.zh-CN.md)
-- [v0.2.0 发行说明](release-v0.2.0.zh-CN.md)
-- [v0.1.0 发行说明](release-v0.1.0.zh-CN.md)
-- [已知问题](../KNOWN_ISSUES.zh-CN.md)
-- [Go 模块发布标准](release-policy.zh-CN.md)
+## 架构与设计说明
 
-- [v0.1.0-rc.2 升级指南](release-v0.1.0-rc.2.zh-CN.md)
-- [v0.1.0-rc.1 — 核心库技术预览](release-v0.1.0-rc.1.zh-CN.md)
-- [发布就绪评估 — 2026-10-15](release-readiness-2026-10-15.zh-CN.md)
-- [官方符合性测试记录 — 2026-10-15](cite-results-2026-10-15.zh-CN.md)
-- [发布就绪评估 — 2026-10-14](release-readiness-2026-10-14.zh-CN.md)
+解释内部工作方式及关键取舍的原因。
 
-## 历史测试报告
+- [架构说明](architecture.zh-CN.md)。`api.Engine` 和 `server.Engine` 的请求流、快照发布与响应所有权。
+- [标准语义与实现来源](standards-decisions.zh-CN.md)。实现所依据的标准文档、固定 Schema 和协议语义。
+- [复用设计记录](ponytail-review.zh-CN.md)。各协议包共享的辅助逻辑及边界。
+- [Go 模块发布标准](release-policy.zh-CN.md)。版本规则以及库检查与 OGC 服务认证的界限。
 
+## 发行说明
+
+升级前请阅读最新发行说明和[变更记录](../CHANGELOG.zh-CN.md)。
+
+- [v0.2.1 发行说明](release-v0.2.1.zh-CN.md)。过程输出选择（`omitzero`）、HTTP 内容协商、撤销作业和严格时间校验。
+- [v0.2.0 发行说明](release-v0.2.0.zh-CN.md)。新增只读 WFS 2.0.0 与 WCS 1.0.0、WMS 和 WMTS 扩展钩子及可选 OGC API profile。
+- [v0.1.0 发行说明](release-v0.1.0.zh-CN.md)。首个稳定版 Go 模块。
+- [v0.1.0-rc.2 升级指南](release-v0.1.0-rc.2.zh-CN.md)。过程分页链接、Schema 声明和契约测试。
+- [v0.1.0-rc.1 核心库技术预览](release-v0.1.0-rc.1.zh-CN.md)。Go 核心库首个技术预览版的范围说明。
+
+## 历史验证与审查记录
+
+按时间点保留的测试、审查和发布评估记录，仅供追溯。
+
+- [发布就绪评估（2026-10-15）](release-readiness-2026-10-15.zh-CN.md)
+- [官方符合性测试记录（2026-10-15）](cite-results-2026-10-15.zh-CN.md)
+- [发布就绪评估（2026-10-14）](release-readiness-2026-10-14.zh-CN.md)
 - [ogc-api 修复与五轮深度复核报告](fix-review-20261014.zh-CN.md)
 - [2026-10-14 升级验证](upgrade-test-report.zh-CN.md)
 - [Go 代码质量检查](go-review.zh-CN.md)

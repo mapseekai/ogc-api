@@ -18,7 +18,7 @@ Import [a public subpackage](public-api.md), such as `api` or `server`. The [lan
 
 ## Changes since rc.2
 
-The runtime code and public declarations are unchanged. Keep existing provider methods and import paths. This release adds a regression test for WMTS pixel limits and documents the distinction between library releases and service certification. If upgrading from rc.1, review the [paging, caching and error changes](release-v0.1.0-rc.2.md#upgrade-from-rc1).
+The runtime code and public declarations are unchanged. Keep existing provider methods and import paths. This release adds a regression test for WMTS pixel limits and documents the distinction between library releases and service certification. If upgrading from rc.1, review the [paging, caching, and error changes](release-v0.1.0-rc.2.md#upgrade-from-rc1).
 
 Use Go 1.25 or later for the source workspace and framework examples. At tagging, the standalone Gin and Fiber modules pin rc.2. The workspace uses the local core. To test v0.1.0 independently, run the following in a disposable checkout from the repository root.
 
@@ -36,6 +36,6 @@ The module is still at major version zero. Pin the version and check the [change
 
 ## What the release covers
 
-The [protocol matrix](compatibility.md) lists WMS, WMTS, discovery, read-only Features, collection tiles, maps, draft coverage reads and processes. Applications supply authorization, storage, filtering, coordinate transformations, rendering and durable job management. Feature writes, WFS and WCS are outside this release.
+The [protocol matrix](compatibility.md) lists WMS, WMTS, discovery, read-only Features, collection tiles, maps, draft coverage reads, and processes. Applications supply authorization, storage, filtering, coordinate transformations, rendering, and durable job management. Feature writes, WFS, and WCS are outside this release.
 
 The [release policy](release-policy.md) separates Go engineering checks from deployment conformance. The [known issues](../KNOWN_ISSUES.md) retain the WMTS exception discrepancy, official Features failures and development-suite limits. No new official ETS run or OGC certification is claimed. Preserve the [third-party notices](../THIRD_PARTY_NOTICES.md) when redistributing the validation files.

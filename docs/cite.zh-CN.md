@@ -1,37 +1,20 @@
-# CITE 测试接入指南
+# 运行 OGC 符合性测试
 
 [English](cite.md) · 简体中文 · [文档目录](README.zh-CN.md)
 
-本页说明如何将由 `ogc-api`、业务 Provider 和宿主接入层组成的服务接入 OGC 测试套件。测试环境使用与目录声明一致的数据、地图内容和瓦片内容。
+解读历史结果前，请先阅读[Go 模块发布标准](release-policy.zh-CN.md)和[已知问题](../KNOWN_ISSUES.zh-CN.md)。认证结论针对具体部署的服务，涵盖其适配层、后端和数据。
 
-## 历史测试的适用范围
+请使用具有固定公网地址和测试数据的独立部署，并确保 [OGC CITE 平台](https://cite.opengeospatial.org/)可以访问。每次运行都要记录产品提交、套件版本、运行环境、数据版本、启用的符合性类别和原始报告。
 
-v0.1.0 按 [Go 模块发布标准](release-policy.zh-CN.md)发布。该版本未重跑官方 ETS。部署前请检查[已知问题](../KNOWN_ISSUES.zh-CN.md)，并按实际服务、后端与数据验证所声明的符合性类别。以下计数和路径对应历史测试批次。
+引用历史批次时请注意以下边界：
 
-- 2026-10-14—15 的[官方结果记录](cite-results-2026-10-15.zh-CN.md)使用 `8a8ff6146747b928a93accab61d1c2c3c250f6ee` 加当时本地改动，早于 v0.1.0。WMTS ETS 1.11 的 2 个直接失败、13 个跳过、3 个继承失败和 9 个 CONTINUE 均保留；Maps/Coverages 是开发套件，不是正式认证套件。
-- 后续 Features Part 1/Part 2 运行须区别官方 ETS 1.9（tag commit `e7c8a96deff936f7ae9c4cbbafb900ce65371d2c`）、官方普通 classpath/TEAM Engine、PR 候选与独立仓库的非官方本地修订。官方原版 FAIL 不能被本地修正版 PASS 抵消。`1.9-local-crs3d-integrated-r6` 不是官方发行版。
-- 另行恢复的历史证据包保留 2026-10-30—31 的 Features 官方/本地原始 XML 与冻结锁；精确产品/ETS 提交、结果与证据索引见[候选说明的后续 Features 记录](release-v0.1.0-rc.1.zh-CN.md#2026-10-3031-features-历史对照)。历史本地 ETS JAR、官方 AIO 和 fixture 二进制按包省略清单另备，不能仅从 runner 或报告存在推导本次复验成功。
-- Features Part 3/CQL2 是有限解析/发现 profile；现有 Features ETS 1.9 结果不能作为 Part 3 官方验证。本版本没有 Part 3 官方 ETS 通过证据，也不声明该服务符合性已获认证。
+- 2026-10-14 至 15 的[官方结果记录](cite-results-2026-10-15.zh-CN.md)早于 v0.1.0，基于 `8a8ff6146747b928a93accab61d1c2c3c250f6ee` 加当时本地改动。WMTS ETS 1.11 的 2 个直接失败、13 个跳过、3 个继承失败和 9 个 `CONTINUE` 均保留。Maps 和 Coverages 结果来自开发套件，不是正式认证套件。
+- 后续 Features Part 1 与 Part 2 运行须区分官方 ETS 1.9（`e7c8a96deff936f7ae9c4cbbafb900ce65371d2c`）、官方普通 classpath 或 TEAM Engine 运行、PR 候选与非官方本地修订。本地修正版通过不能抵消官方失败。`1.9-local-crs3d-integrated-r6` 不是官方发行版。
+- Features Part 3（CQL2）属于受限解析与发现 profile。现有 Features ETS 1.9 结果不构成 Part 3 验证。
 
-## 官方套件
+## 检查服务发现
 
-| 套件         | 入口                                                       | 服务准备                                    |
-| ------------ | ---------------------------------------------------------- | ------------------------------------------- |
-| WMS 1.3.0    | [ets-wms13](https://opengeospatial.github.io/ets-wms13/)   | 按测试选项配置图层、CRS、图像格式和查询能力 |
-| WMTS 1.0.0   | [ets-wmts10](https://opengeospatial.github.io/ets-wmts10/) | 配置能力文档和套件规定的测试瓦片            |
-| OGC 测试平台 | [CITE](https://cite.opengeospatial.org/)                   | 提供测试执行器可访问的服务地址              |
-
-WMS 套件提供 Blue Lake 数据集及对应图层说明。WMTS 套件提供 `noDataSquare.png`，并规定 `TransparentNodata` 图层、`Default_style` 样式、同名矩阵集、矩阵 `0` 和行列 `0/0` 的测试响应。数据配置按各套件的说明固定。
-
-## 服务配置
-
-通过 `server.NewSnapshot` 注册测试目录，使用 `server.Handlers` 连接实际地图与瓦片 Provider。`WMSURL`、`WMTSURL` 和 `RESTBaseURL` 设置为测试执行器可以访问的受控地址。
-
-使用 `GetCapabilities` 核对公开的图层、样式、格式、坐标系、矩阵集、维度和操作。业务 Provider 按相同配置提供地图、瓦片或查询结果。
-
-## 本地预检
-
-服务在 `127.0.0.1:18080` 运行时，可执行以下能力文档检查：
+将 `WMSURL`、`WMTSURL` 和 `RESTBaseURL` 设为测试执行器可访问的地址。本地服务监听 18080 端口时，抓取并校验两份能力文档。
 
 ```bash
 curl --fail \
@@ -46,34 +29,22 @@ xmllint --nonet --noout /tmp/ogc-wms-capabilities.xml
 xmllint --nonet --noout /tmp/ogc-wmts-capabilities.xml
 ```
 
-仓库自身的协议、流和固定 XML 夹具可通过 `./scripts/check.sh --consumers` 一并验证。
+核对图层名、格式、维度、坐标系、网格标识和 REST 模板是否与宣告操作一致。运行套件前先各请求一张瓦片和一幅地图。也可以先执行 `./scripts/check.sh --consumers` 验证仓库夹具。
 
-## 执行与记录
+## 准备并启动测试宿主
 
-在测试平台选择与服务一致的套件版本，填写该执行环境可访问的 GetCapabilities URL，并按服务声明选择测试选项。固定 Provider 数据集、源码版本和部署配置，保存测试会话和原始输出。
+[CITE 示例](../examples/cite/)需要外部夹具。再分发任何夹具前请查阅[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
-| 记录项 | 内容                               |
-| ------ | ---------------------------------- |
-| 套件   | 名称、发行版或 commit、测试选项    |
-| 服务   | 源码版本、访问地址、宿主配置       |
-| 数据   | 数据集版本、图层、样式、矩阵及维度 |
-| 执行   | 时间、会话标识、执行器环境         |
-| 结果   | 各测试项原始状态、断言和报告       |
-
-协议解析、目录与 XML 的检查定位到核心包；图像尺寸、地理范围、样式和像素内容的检查定位到 Provider；网络访问与响应写出定位到宿主。按这个分工记录和复验结果。
-
-## 专用官方数据宿主
-
-`examples/cite` 使用标准库读取官方 PNG/worldfile、Polygon/MultiPolygon JSON，并复用当前协议引擎与示例 HTTP helper。准备阶段需要 `unzip` 和 GDAL 的 `ogr2ogr`；协议模块和运行宿主没有新增第三方依赖。
-
-使用官方 `ets-wms13` 仓库 `9a45b91e8e1dc600f574002ac89342b20bac3106` 中的 `src/site/resources/png-worldfiles-wms-1.3.0.zip`，提取 PNG/PGW 到数据目录。对 BasicPolygons、Buildings、Forests、Lakes、NamedPlaces、Ponds 逐个转换原始 Shapefile，例如：
+1. 检出 [ets-wms13](https://github.com/opengeospatial/ets-wms13) 的 `9a45b91e8e1dc600f574002ac89342b20bac3106` 提交。将 `src/site/resources/png-worldfiles-wms-1.3.0.zip` 中的 PNG 和 PGW 文件解压到 `data/`。
+2. 在仓库根目录使用 GDAL 转换 Blue Lake 的六个 Shapefile（`BasicPolygons`、`Buildings`、`Forests`、`Lakes`、`NamedPlaces` 和 `Ponds`），假设 `ets-wms13/` 检出在同级目录。
+3. 从 [ets-wmts10](https://github.com/opengeospatial/ets-wmts10) 的 `b259ee6eb551b171597a33d901cf6d45d156931e` 提交复制 `src/main/resources/nodataSquare.png` 到 `data/`，保持文件名大小写不变。
 
 ```bash
 ogr2ogr -f GeoJSON data/Lakes.json \
   ets-wms13/src/main/resources/data/shapefile/Lakes.shp -t_srs OGC:CRS84
 ```
 
-从官方 `ets-wmts10` 仓库 `b259ee6eb551b171597a33d901cf6d45d156931e` 的 `src/main/resources/nodataSquare.png` 复制同名文件到数据目录。启动时提供该目录和执行器可访问的公开 origin：
+在隔离测试网络中启动宿主并绑定所有网卡。如果容器执行器使用不同的网关主机名，请替换 `OGC_PUBLIC_URL`。
 
 ```bash
 OGC_CITE_DATA="$PWD/data" \
@@ -82,17 +53,19 @@ OGC_PUBLIC_URL=http://host.docker.internal:18088 \
 go run ./examples/cite
 ```
 
-宿主发布 `/wms`（1.3.0）、`/wms11`（1.1.1）、`/wmts`（KVP）、`/wmts/1.0.0/WMTSCapabilities.xml`（REST）、`/tiles/`、`/info/`、`/samples/`、`/sampleinfo/`、`/tilesapi/` 和 `/processapi/`。
+| 路由 | 测试数据或操作 |
+| --- | --- |
+| `/wms`、`/wms11` | WMS 1.3.0 与 1.1.1 |
+| `/wmts`、`/wmts/1.0.0/WMTSCapabilities.xml` | WMTS KVP 与 REST 发现 |
+| `/tiles/`、`/info/`、`/samples/`、`/sampleinfo/` | REST 瓦片、示例图层与要素查询 |
+| `/tilesapi/` | 覆盖赤道、极区和日期线两侧的七个合成点及 `WebMercatorQuad` 瓦片 |
+| `/processapi/` | 回显处理过程，提供 JSON `message` 与纯文本 `copy` 输出、有界内存作业（`pause` 0 至 5 秒）以及宿主本地 `/processapi/input` 引用 |
 
-Features/Tiles 使用 `/tilesapi`：七个合成点覆盖赤道、极区和日期线两侧，支持真实 bbox、datetime、limit/cursor 查询；瓦片使用注册的 WebMercatorQuad。WMTS 另有三个受限矩阵级别、Time 默认值/current 和不可查询图层。每种表示提供唯一 REST 地址，以便套件能替换相应维度。
+WMS 1.3.0 使用 `basic=basic&queryable=queryable`，WMS 1.1.1 REST 包装器使用 `profile=queryable`。WMTS 请核对 `TransparentNodata` 图层、`Default_style` 样式、矩阵 `0`、行 0 和列 0。Maps 和 Coverages 使用组合示例 `/ogc`。Maps 开发套件须传入正数 `noofcollections` 上限（例如 `100000`），其部分实现不会把 `-1` 解释为全部集合。
 
-Processes 使用 `/processapi`：`message` 输入产生 JSON `message` 和纯文本 `copy` 两个输出，可选 `text` 输入覆盖文本副本并验证非法格式输入；同步/异步执行共用有界内存 Jobs，pause 可选输入限制为0—5秒，以验证运行中状态和结果未就绪响应；支持原始字符串、qualified value 和宿主 `/processapi/input` 引用。引用只允许该宿主资源，不抓取任意 URL。此夹具不提供持久化、调度或完整 job-list 过滤类。
+## 执行完整 WMTS REST 与要素查询测试
 
-WMS 1.3 参数为 `basic=basic&queryable=queryable`；WMS 1.1.1 REST 包装器使用 `profile=queryable` 并内部转换为 `queryable_profile`。推荐元数据与必需 Basic/Queryable 分开记录。Maps/Coverages 使用组合示例 `/ogc`：数据集与集合地图显示真实 Origin 要素，支持 PNG/JPEG/TIFF 和集合选择；覆盖为原点单元20°C，提供 CIS JSON、CoverageJSON 及一致的 domainset/rangetype。示例公开 API 启用 CORS，生产宿主自行决定访问策略。Maps 开发套件的 `noofcollections` 须使用正数上限（本次100000），其部分实现不能把-1解释为全部集合。
-
-## 完整 WMTS 执行入口
-
-官方 ETS 1.11 的 REST API `wmts-auto.xml` 固定关闭 REST 和 GetFeatureInfo。完整测试使用官方 TEAM Engine 6.0.0-RC2 控制台 `test.sh`、原始 `WMTS_ETS.xml` 和官方表单：
+官方 ETS 1.11 的自动表单 `wmts-auto.xml` 固定关闭 REST 和 `GetFeatureInfo`。完整测试需使用官方 TEAM Engine 6.0.0-RC2 控制台，并提供两份 XML 表单。
 
 ```bash
 TE_BASE=/root/te_base sh test.sh \
@@ -102,21 +75,15 @@ TE_BASE=/root/te_base sh test.sh \
   -form=/root/wmts-full-all-tests-form.xml
 ```
 
-第一个 `<values>` 表单填写 `capabilities-url`，将 `fail-early`、`include-CommonOperations-tests`、`include-GetCapabilities-tests`、`include-GetTile-tests`、`include-GetFeatureInfo-tests`、`include-kvp-get-encoding`、`include-restful-encoding` 设置为 `on`。第二个表单把官方 `wmtsFunctions.xml` 声明的 `whichServer...tests/Tests` 选择字段设为 `all`；本次完整表单已保存于批次产物目录。
+第一份 `<values>` 表单填写 `capabilities-url`，并开启 `fail-early`、`include-CommonOperations-tests`、`include-GetCapabilities-tests`、`include-GetTile-tests`、`include-GetFeatureInfo-tests`、`include-kvp-get-encoding` 和 `include-restful-encoding`。第二份表单将 `wmtsFunctions.xml` 中声明的 `whichServer...tests` 或 `Tests` 选择字段设为 `all`。
 
-运行 `viewlog.sh -session=<实际会话> -html` 生成 EARL 和 HTML，保留完整原始会话。导出器不能完整表示 CONTINUE 时，原始日志仍是判定依据。失败前提导致的后续组未执行和没有正式套件的标准范围，需要在发布结论中明确列出。
-
-2026-10-15 继续修复的 Maps/Coverages 原版开发定义结果为15/0/9和5/0/0；图像还经 GDAL 独立解码，CIS 元数据及完整覆盖使用官方 JSON Schema 校验。9项跳过和未启用的人工视觉断言不算通过，也不等同正式认证。最新证据见 `.artifacts/cite-20261015-maps/`。
+运行 `viewlog.sh -session=<会话标识> -html` 生成 EARL 和 HTML 报告，并保留完整原始分片日志。由于导出器可能遗漏 `CONTINUE`，判定应以原始日志为准。分别记录直接失败、继承失败、跳过和未决项。详见[10 月 15 日测试记录](cite-results-2026-10-15.zh-CN.md)。
 
 ## Features Part1/Part2与本地整合验证
 
-`test/citefeatures`是测试专用Reader宿主，根API提供2D集合，`/three-dimensional/`提供真实高度数据；两套必须完整报告，不能删数据换绿。Part3/CQL2仍是解析/发现能力，fixture不声明其服务符合性。官方Features ETS1.9范围是Part1及可选Part2，不是Part3/CQL2认证套件。
+运行官方 1.9 JAR（`e7c8a96deff936f7ae9c4cbbafb900ce65371d2c`）时使用[多坐标系验证命令](features-crs.zh-CN.md#验证坐标系处理)，并将 classpath 与 AIO 结果分开保存。`test/citefeatures` 在根 API 提供 2D 集合，在 `/three-dimensional/` 提供真实高度数据，两套须完整报告，不得删数据换绿。`test/citefeatures/run_ets.py` 仅接受固定 SHA-256 的官方原版 1.9 AIO。
 
-`test/citefeatures/run_ets.py`仅接受固定SHA256的官方原版1.9 AIO，不接受本地修改包。官方AIO、官方普通classpath/TEAM Engine、原样PR267候选和本地r3的原始结果分别保留；原AIO的资源错误与官方Java的六值/数值断言缺口不能混为一谈，详情见[多坐标系契约](features-crs.zh-CN.md#真实http与官方ets)。
-
-本地修正属于**另一个ETS仓库**，从官方1.9固定base整合，最新已恢复历史冻结为`1.9-local-crs3d-integrated-r6`（2026-10-31，ETS提交`721215892cc587c87b32c58e69f2f7b735d5af29`，产品提交`2ca754a0d0f66160a0d080b9c557237f2de593be`）；其`local-verification/`包含最终双仓库编排，不进入本Go库依赖。外部`integration-lock.json`固定两个最终HEAD与实际JAR哈希，避免脚本引用旧archive或陈旧绝对路径。两个仓库冻结后生成该锁，不将自身commit哈希写入其自身树。
-
-在本产品仓库根目录，使用明确的本地路径运行：
+复现历史本地对照需要独立的 ETS 仓库（`1.9-local-crs3d-integrated-r6`，ETS 提交 `721215892cc587c87b32c58e69f2f7b735d5af29`，产品提交 `2ca754a0d0f66160a0d080b9c557237f2de593be`）、匹配的 `integration-lock.json`、两份 JAR 和空输出目录。在产品仓库根目录执行以下命令。
 
 ```sh
 GO_BINARY=/path/to/go/bin/go python3 "$LOCAL_ETS_ROOT/local-verification/run_all.py" \
@@ -125,9 +92,16 @@ GO_BINARY=/path/to/go/bin/go python3 "$LOCAL_ETS_ROOT/local-verification/run_all
   --output "$NEW_RESULT_DIRECTORY"
 ```
 
-入口先拒绝HEAD/dirty/工件哈希不匹配，构建当前冻结产品而非旧二进制，同一shell网络环境内原子取得loopback动态端口并启动fixture，通过本次nonce/PID/源码revision的就绪文件与HTTP身份验证，逐组检查child活性，运行两API全部集合的官方原版与明确非官方本地修正版，再运行20个已知坐标/高度/链接控制与15个固定bbox控制。`--validate-only`只检查来源，不运行测试。工具链准备、Maven完整verify、独立脚本单测和结果布局见ETS仓库的`local-verification/README.md`。
+入口会先校验 HEAD、工作区是否干净和工件哈希，再从冻结产品构建夹具并在动态回环端口上运行两套测试。传 `--validate-only` 仅检查来源。任何原官方失败都会使入口非零退出，即使本地修正版通过。详见[候选说明的后续 Features 记录](release-v0.1.0-rc.1.zh-CN.md#2026-10-3031-features-历史对照)。
 
-任何原官方FAIL都使汇总入口非零退出，即使本地修正版没有FAIL；这不是执行器setup失败的自动豁免。保留各变体TestNG/configuration结果，SKIP仍为未覆盖，不能用空结果证明正相交。源码HEAD、fixture构建VCS、JAR与锁哈希随日志保存。没有自动下载、远程部署、上游提交或认证申请。
+## 记录结果与定位职责
 
+| 记录项 | 内容 |
+| --- | --- |
+| 套件 | 名称、发行版或提交、测试选项 |
+| 服务 | 源码提交、可访问地址与宿主配置 |
+| 数据 | 数据集版本、图层、样式、矩阵与维度 |
+| 执行 | 时间、会话标识与执行器环境 |
+| 结果 | 各测试项原始状态、断言与报告 |
 
-叶runner按实际TestNG方法/配置结果核对必需计数，零测试、缺报告、错误XML或计数矛盾均非零退出；顶层再次独立读取原XML，并核对控制报告完整性/显式成功，不能仅信进程exit0。新叶runner单测加入完整check门禁（原34项另加该项）。旧原版/本地反例与报告均保留。
+协议解析、目录与 XML 问题归入核心包。图像尺寸、地理范围、样式与像素内容问题归入后端 Provider。网络访问与响应写出问题归入宿主适配层。

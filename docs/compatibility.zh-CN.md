@@ -1,10 +1,10 @@
-# 协议能力
+# 协议支持说明
 
 [English](compatibility.md) · 简体中文 · [文档目录](README.zh-CN.md)
 
 下表列出已实现的操作。测试覆盖情况和部署限制见[已知问题](../KNOWN_ISSUES.zh-CN.md)。
 
-本页列出 WMS / WMTS 的版本、操作和访问方式。能力表由 [compatibility.json](compatibility.zh-CN.json) 维护，`scripts/compatibility.py` 同步检查本页与 README。
+本页与 [README](../README.zh-CN.md) 中的能力表由 [compatibility.zh-CN.json](compatibility.zh-CN.json) 维护，通过 `scripts/compatibility.py` 同步校验。独立测试覆盖见[符合性测试记录](cite-results-2026-10-15.zh-CN.md)。
 
 <!-- compatibility:start -->
 
@@ -28,96 +28,64 @@
 
 <!-- compatibility:end -->
 
-## 版本与请求参数
+## WMS 请求
 
-| 版本             | 参数与编码规则                                                            |
-| ---------------- | ------------------------------------------------------------------------- |
-| WMS 1.0.0        | `WMTVER`，`map` / `capabilities` / `feature_info`，旧格式名称及版本化 XML |
-| WMS 1.1.0、1.1.1 | `SRS`、`X/Y`，对应版本的 Capabilities 和异常文档                          |
-| WMS 1.3.0        | `CRS`、`I/J`，按 CRS 轴序解释 BBOX                                        |
-| WMTS 1.0.0       | KVP 与 REST，字符串矩阵标识、行列号及维度                                 |
+| 版本 | 地图参数 | 要素查询像素 | EPSG:4326 范围顺序 |
+| --- | --- | --- | --- |
+| 1.0.0 | `WMTVER`、`REQUEST=map`、旧格式名 | `X`、`Y` | 经度、纬度 |
+| 1.1.0 与 1.1.1 | `SRS` | `X`、`Y` | 经度、纬度 |
+| 1.3.0 | `CRS` | `I`、`J` | 纬度、经度 |
 
-WMS `GetCapabilities` 按数值版本进行协商，内容请求按指定版本解析。WMTS `GetCapabilities` 使用 `AcceptVersions`，支持 `Sections`、`AcceptFormats` 和 `UpdateSequence` 参数处理。`Sections=all` 作为 `All` 的兼容别名接受，其他节名仍按规范拼写校验。
+`GetCapabilities` 按数值版本进行协商。内容请求使用指定版本。同时提供 `VERSION` 和 `WMTVER` 时以 `VERSION` 为准。1.1.1 版也接受历史操作别名 `map` 和 `feature_info`。
 
-同时提供 `VERSION` 和 `WMTVER` 时，以 `VERSION` 为准。WMS 1.1.1 接受历史 `map` / `feature_info` 操作别名。WMTS KVP `GetFeatureInfo` 必须提供原瓦片的 `FORMAT`；REST 信息资源使用模板固定的 `INFOFORMAT`。宿主应把 HTTP Accept 传给 `server.Input.Accept`，以便 WMTS REST 返回正确的406与 Vary。
+WMS 1.3.0 的 `CRS:84` 采用经度在前。[解析器](../wms/request.go)将原始顺序保留在 `WireBBox`，将解释后的 XY 范围保存在 `Bounds`。使用 `Bounds` 前应先检查 `Normalized`。其他二维坐标系通过 `Catalog.Axes` 提供轴定义。`Layer.BoundingBoxes` 接收各投影 CRS 的 XY 边界框，库不做隐式重投影。编码器负责输出对应版本的轴序，根图层宣告公共坐标系和合并后的地理范围。
 
-## WMS 地图与查询
+图层和样式列表先按原始字面逗号切分，再逐项解码。编码后的 `%2C` 属于标识符本身。样式列表保留空项位置。参数名进行 ASCII 大小写折叠，值保留原样。
 
-`GetMap` 解析有序图层和样式列表、坐标系、BBOX、宽高、格式、透明度和背景色。`GetFeatureInfo` 在地图请求基础上增加查询图层、像素列行、结果格式和要素数量。
+## WMTS 请求
 
-`WireBBox` 保存请求中的轴顺序，`Bounds` 保存解释后的 XY 范围，`Normalized` 标识归一化状态。WMS 1.3.0 的内置轴信息覆盖 `EPSG:4326`、`CRS:84`、`EPSG:3857` 和实现中列出的标识别名。应用通过 `Catalog.Axes` 提供更多二维 CRS 的轴信息。
+`GetCapabilities` 支持 `AcceptVersions`、`Sections`、`AcceptFormats` 和 `UpdateSequence`。服务端接受 `all` 作为 `All` 的兼容别名，其他节名按规范拼写校验。
 
-| 示例                       | BBOX 输入顺序 |
-| -------------------------- | ------------- |
-| WMS 1.1.1，`SRS=EPSG:4326` | 经度、纬度    |
-| WMS 1.3.0，`CRS=EPSG:4326` | 纬度、经度    |
-| WMS 1.3.0，`CRS=CRS:84`    | 经度、纬度    |
+矩阵标识为字符串。行列号按矩阵宽高与图层 Limits 校验，查询像素按瓦片宽高校验。KVP `GetFeatureInfo` 必须同时提供原瓦片的 `FORMAT` 和 `INFOFORMAT`。
 
-实现见 [wms/request.go](../wms/request.go)。
-
-`Layer.BoundingBoxes` 接收各 CRS 下的 XY 边界框，编码器按版本和轴序输出。已声明的地理 CRS 可使用 `GeographicBounds`；投影 CRS 不做隐式重投影，须由宿主提供边界框。根图层广告公共 CRS 和合并后的地理范围。
-
-## WMTS 矩阵与路径
-
-`TileMatrixSet` 与 `TileMatrix` 保留字符串标识。目录按 `MatrixWidth`、`MatrixHeight` 和图层 `MatrixLink.Limits` 检查行列，按 `TileWidth`、`TileHeight` 检查查询像素。
-
-REST 模板支持每个路径段一个 `{Name}` 占位符，并可带固定前后缀。格式通过 `Fixed` 指定；额外维度通过 `Dimensions` 声明。查询参数与路径绑定值执行一致性校验。
-
-`Router.Resources(layerID, catalog, baseURL, featureInfo)` 根据完整目录生成资源地址，检查固定样式、矩阵、范围和格式。能力文档与请求匹配共用模板。
-
-实现见 [wmts/rest.go](../wmts/rest.go) 和 [wmts/catalog.go](../wmts/catalog.go)。
+[REST 模板](../wmts/rest.go)允许每个路径段包含一个占位符以及固定前后缀。固定格式在 `Fixed` 中声明，额外维度在 `Dimensions` 中声明。查询参数须与路径绑定值一致。宿主应将 `Accept` 传入 `server.Input.Accept`，以便 REST 请求正确返回 406 和 `Vary`。`Router.Resources` 使用同一套模板和完整目录匹配请求并生成资源地址，实现见 [wmts/catalog.go](../wmts/catalog.go)。
 
 ## 维度
 
-维度支持枚举值、默认值和 `current`；WMTS 还识别 `default` 选择。WMS 多值维度、时间区间及近邻选择通过声明与 `Dimension.Validate` 回调组合。
+维度名可使用 `Time`、`Elevation` 或业务名称，避开协议保留字。声明支持默认值、允许值和 `current`。WMTS 还接受 `default`，并为每个维度选择一个值，结果保存在 `TileRequest.Dimensions`。
 
-WMS 1.1.0、1.1.1、1.3.0 具有对应的维度 XML 结构。带维度服务可通过 `wms.Options.Versions` 选择这三个版本。WMTS 每次瓦片请求选择一个维度值，结果保存在 `TileRequest.Dimensions`。
-
-维度名使用协议保留字之外的标识，例如 `Time`、`Elevation` 或业务自定义名称。目录与 REST 使用同一保留字规则。
+WMS 通过 `Dimension.Validate` 回调支持时间区间、多值和近邻匹配。维度 XML 随版本变化，带维度服务可通过 `wms.Options.Versions` 选择 1.1.0、1.1.1 或 1.3.0。
 
 ## 参数和资源限额
 
-参数名进行 ASCII 大小写折叠，标识值保留原样。解析层区分缺失值、空值和具体值，保留原始参数。图层和样式按原始逗号切分，`%2C` 作为标识内容保留。
+`owscore.Limits` 中的零值字段采用 [owscore/types.go](../owscore/types.go) 定义的默认值。
 
-`owscore.Limits` 提供部署级限额，零值字段采用以下默认值：
+| 配置项 | 默认值 |
+| --- | ---: |
+| `MaxQueryBytes` | 65,536 字节 |
+| `MaxPathBytes` | 16,384 字节 |
+| `MaxParameters` | 256 |
+| `MaxLayers` | 64 |
+| `MaxImageWidth` 与 `MaxImageHeight` | 各 8,192 像素 |
+| `MaxImagePixels` | 16,777,216 |
+| `MaxCapabilitiesBytes` | 8,388,608 字节 |
 
-| 配置项                             |         默认值 |
-| ---------------------------------- | -------------: |
-| `MaxQueryBytes`                    |    65,536 字节 |
-| `MaxPathBytes`                     |    16,384 字节 |
-| `MaxParameters`                    |            256 |
-| `MaxLayers`                        |             64 |
-| `MaxImageWidth` / `MaxImageHeight` |  各 8,192 像素 |
-| `MaxImagePixels`                   |     16,777,216 |
-| `MaxCapabilitiesBytes`             | 8,388,608 字节 |
+`LAYERS`、`STYLES` 和 `QUERY_LAYERS` 在分配列表元素前先检查数量。
 
-`LAYERS`、`STYLES`、`QUERY_LAYERS` 在列表展开前检查数量。默认值定义在 [owscore/types.go](../owscore/types.go)。
+## 异常与资源式 API
 
-## 内容与异常
+WMS 1.0.0 在 `EXCEPTIONS=WMS_XML` 时返回 `WMTException`，默认图像异常路径可能返回空正文。后续版本使用各自版本的 `ServiceExceptionReport`。WMTS 使用 OWS `ExceptionReport`，状态码随操作和绑定方式确定。
 
-业务回调提供图片、瓦片和查询内容，引擎校验媒体类型并组织响应。内容支持字节切片、已知长度流、动态长度流和空内容。
+资源式 API 使用 JSON 问题响应，支持协商 `application/json` 或 `application/problem+json`（默认后者，并返回 `Vary: Accept`）。各标准的精确范围如下。
 
-响应元信息包括 `Content-Type`、`Content-Encoding`、`Content-Length`、`ETag`、`Last-Modified` 和 `Cache-Control`。GET 用于内容获取，HEAD 可通过配置启用。
+- Common 涵盖资源发现、JSON、缓存和 OpenAPI 文档生成。OpenAPI 生成与完整的 OAS 符合性分开记录。
+- Features 涵盖 Part 1（1.0.1）只读查询，支持四或六维 bbox、时间交集、属性过滤和上限截断，游标为扩展。可按集合显式启用 Part 3 受限 CQL2 解析与 Part 2 多 CRS 元数据，实际过滤执行与坐标转换由 Reader 负责。
+- Tiles 涵盖规则二维矩阵上的集合瓦片读取，支持字符串矩阵 ID、独立瓦片像素尺寸和矩阵 Limits。可变矩阵宽度和动态重分块不在范围内。
+- Maps 在启用 `Catalog.Map` 时提供数据集与集合地图，支持有序 `collections` 选择、bbox 和缩放参数。默认 `CRS84` 地图省略可选 `Content-Crs`，其他 CRS 保留带尖括号 URI。发现链接通过 `Accept` 协商表示，旧 `f` 参数仍可使用。
+- Coverages 涵盖 19-087 1.0.0rc4 草案读取子集、轴子集、字段选择、schema 以及成对发布的 CIS `DomainSet` 和 `RangeType` 资源。开发套件通过不等同正式认证。
+- Processes 涵盖执行文档、同步与异步执行（异步须绑定外部 `JobReader`）、raw、document 与 multipart 输出、结果引用和基于游标的作业列表。回调、完整作业过滤类和自动抓取远程输入引用不在范围内。原始多输出请求按 Part 1 要求 29 返回 `multipart/related`，不随外层 `Accept` 改变。
 
-WMS 1.0.0 的显式 XML 异常使用 `EXCEPTIONS=WMS_XML`，根节点为 `WMTException`；默认图像异常模式采用空错误内容路径。WMS 1.1.x 和 1.3.0 使用各自的 `ServiceExceptionReport` 编码。WMTS 输出 OWS `ExceptionReport`，状态码结合操作和访问方式确定。
-
-内部诊断与面向客户端的消息分别处理，协议结果与传输结果分别保存在 Plan 和观察事件中。
-
-
-## 资源式 OGC API 的精确范围
-
-- Common：资源发现、JSON、缓存和 OpenAPI 文档；生成文档与完整 OAS conformance 分开记录。
-- Features：Part1/1.0.1只读查询、四/六维BBox、时间交集、属性过滤与limit截断；cursor为扩展。可逐集合显式启用有限Part3/CQL2解析/queryables及Part2多CRS协议profile，形成统一typed请求；不执行数据库/空间求值或重投影，不自动宣称服务器符合性。写操作、未声明的CQL2扩展及通用坐标转换不在本库范围。
-- Tiles：集合瓦片、规则二维矩阵、字符串矩阵ID、独立像素尺寸和矩阵Limits。可变矩阵宽度、动态重分块不在当前规则网格模型内。
-- Maps：数据集与集合地图、collections 有序选择、bbox/scaling 参数及返回元信息。Catalog.Map 显式启用数据集端点，限于已发布集合地图；渲染、重投影和编码仍由 Renderer 执行，不自动声明全部 Maps 类。默认 CRS84 地图省略可选 Content-Crs，其他 CRS 保留带尖括号 URI。地图发现链接通过 Accept 协商表示，旧 f 参数请求仍可使用。
-- Coverages：19-087/1.0.0rc4 草案读取、轴子集、字段选择、schema，以及成对发布的 CIS DomainSet/RangeType 资源；不将草案开发套件通过宣称为正式标准认证。
-- Processes：标准执行文档、同步/异步能力、raw/document/multipart、结果引用、外部作业状态与结果；作业列表为limit/cursor profile。回调、完整作业过滤类和自动reference输入抓取没有在本次实现。
-
-版本来源、协议边界和生命周期契约见 [资源式 API 接入](ogc-api.zh-CN.md)。新增异步能力必须同时提供外部JobReader，目录不根据空接口或未绑定能力发布路由。
-
-Processes 原始多输出由执行文档选择各输出格式，并按 Part 1 要求29返回 `multipart/related`，不以外层 Accept 改变该固定封装。单输出和 document 仍校验 Accept。引擎编码的异常支持协商 `application/json` / `application/problem+json`，默认保留后者，并返回 `Vary: Accept`。
-
-条件/编码输入、200/204/304 策略和宿主交付前复核详见 [条件响应接入](conditional-responses.zh-CN.md)。
+路由与行为细节见[资源式 API 接入](ogc-api.zh-CN.md)、[多坐标系规则](features-crs.zh-CN.md)、[CQL2 子集](features-filtering.zh-CN.md)、[分页扩展](pagination.zh-CN.md)以及[条件响应接入](conditional-responses.zh-CN.md)。
 
 ## 只读 WFS 与 WCS
 
@@ -126,7 +94,7 @@ Processes 原始多输出由执行文档选择各输出格式，并按 Part 1 �
 | 入口 | 宿主职责 | 支持范围 |
 | --- | --- | --- |
 | [wfs.New](../wfs/engine.go) | 声明应用命名空间、集合和字段。Reader 按条件查询，返回当前页和匹配总数。 | GetFeature 每次查询一种要素类型。坐标采用 CRS84 或 CRS84h。hits 仅返回总数。 |
-| [wcs.New](../wcs/service.go) | 发布原生网格和格式。Reader 按窗口读取、重采样并编码。 | 二维北向上网格。EPSG:4326 经度在前。尺寸参数使用 WIDTH 和 HEIGHT，或 RESX 和 RESY。 |
+| [wcs.New](../wcs/service.go) | 发布原生网格和格式。Reader 按窗口读取、重采样并编码。 | 二维北向上网格。EPSG:4326 经度在前。尺寸参数使用 `WIDTH` 和 `HEIGHT`，或 `RESX` 和 `RESY`。 |
 
 WFS 使用 `wfs.XMLName` 映射保留字段和非法 XML 名称，调用 `wfs.OriginalName` 可还原。Reader 使用原始字段名。跨页查询应保持要素 ID 稳定。WCS 接受与覆盖有正面积交集的窗口。覆盖之外的像元由宿主填入无数据值。
 
@@ -142,4 +110,4 @@ WFS 的 `Timestamp` 字段接受 RFC 3339 时间点，使用大写 `T`，时区�
 
 使用托管引擎时，可在 `server.NewWithOptions` 中设置解析规则、WMS 元数据和异常策略。WMTS 发布元数据由 `server.NewSnapshotWithWMTSMetadata` 设置。已解码的 `kvp.Params` 传给 `Engine.HandleParams`。
 
-托管 WMS 开放 GetCapabilities 时也必须开放 GetMap。WMTS 可启用 `IgnoreEmptyAcceptLists` 忽略单个空 ACCEPTVERSIONS 或 ACCEPTFORMATS，重复参数仍会报错。
+托管 WMS 开放 GetCapabilities 时也必须开放 GetMap。WMTS 可启用 `IgnoreEmptyAcceptLists` 忽略单个空 `ACCEPTVERSIONS` 或 `ACCEPTFORMATS`，重复参数仍会报错。

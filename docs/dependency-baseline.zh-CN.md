@@ -1,43 +1,41 @@
-# 开发环境与工具
+# 搭建开发环境
 
 [English](dependency-baseline.md) · 简体中文 · [文档目录](README.zh-CN.md)
 
-本页汇总仓库清单中固定的版本、工作区组织和检查入口。核心运行配置来自 `go.mod`，框架版本来自示例模块，开发工具来自 `Makefile`、`scripts/` 和 CI 工作流。
+工作区开发需要 Go 1.25.0 或更高版本。根模块脱离工作区时支持 Go 1.24.0。另需安装带 venv 的 Python 3、Make 和 `xmllint`（Ubuntu 下由 `libxml2-utils` 提供）。
 
 ## Go 模块
 
-| 模块                                  | `go` 声明 | 用途                       |
-| ------------------------------------- | --------- | -------------------------- |
-| 根模块 `github.com/mapseekai/ogc-api` | 1.24.0    | 协议、目录、引擎与响应接口 |
-| `examples/fiber3`                     | 1.25.0    | Fiber 接入与测试           |
-| `examples/gin`                        | 1.25.0    | Gin 接入与测试             |
-| `go.work`                             | 1.25.0    | 三个模块的源码联调         |
+| 模块 | `go` 声明 | 用途 |
+| --- | --- | --- |
+| 根模块 `github.com/mapseekai/ogc-api` | 1.24.0 | 协议、目录、引擎与响应接口 |
+| `examples/fiber3` | 1.25.0 | Fiber 接入与测试 |
+| `examples/gin` | 1.25.0 | Gin 接入与测试 |
+| `go.work` | 1.25.0 | 三个模块的本地源码联调 |
 
-核心模块使用 Go 标准库。Fiber/Gin 的依赖分别由示例模块管理，标准 HTTP 示例复用标准库接入实现。
+核心模块只使用 Go 标准库。Gin 和 Fiber 示例模块各自管理框架依赖，标准 HTTP 示例复用共享的 `net/http` 辅助实现。
 
-示例声明核心依赖 `v0.2.1`，两个示例模块的 `go.sum` 均保留该版本源码和 `go.mod` 的校验和。根目录执行 `go run ./examples/fiber3` 或 `go run ./examples/gin` 时，`go.work` 将该版本映射到本地源码。进入示例目录执行 `GOWORK=off go build -mod=readonly .` 和 `GOWORK=off go test -mod=readonly ./...` 可验证已发布版本。整理依赖时不要临时替换为本地模块，以免丢失这些校验和。
-
-CI 配置 Ubuntu 上的 Go 1.25.x / 1.26.x / 1.27.x 完整检查矩阵，各版本独立完成；根模块另以 Go 1.24.0、`GOWORK=off` 和 `CGO_ENABLED=0` 验证最低版本。定义见 [check.yml](../.github/workflows/check.yml)。
+CI 在 Ubuntu 上运行 Go 1.25.x、1.26.x 和 1.27.x 完整检查矩阵。仅 Go 1.27.x 任务运行 `apidiff`。[工作流](../.github/workflows/check.yml)同时使用 Go 1.24.0、`GOWORK=off` 和 `CGO_ENABLED=0` 测试根模块。
 
 ## 固定依赖与开发工具
 
-| 组件 | 版本或入口 | 职责 |
+| 组件 | 固定版本 | 用途 |
 | --- | --- | --- |
-| Fiber | `github.com/gofiber/fiber/v3 v3.5.0` | Fiber 示例 |
+| Fiber | `github.com/gofiber/fiber/v3 v3.5.0` | Fiber 示例模块 |
 | fasthttp | `github.com/valyala/fasthttp v1.73.0` | Fiber 底层 HTTP 与流生命周期 |
-| Gin | `github.com/gin-gonic/gin v1.12.0` | Gin 示例 |
-| goimports | `golang.org/x/tools v0.51.0` | Go 源码格式与导入分组 |
-| Staticcheck | `honnef.co/go/tools v0.8.2` | Go 静态分析 |
-| apidiff | `golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9` | 比较 Go 导出声明 |
+| Gin | `github.com/gin-gonic/gin v1.12.0` | Gin 示例模块 |
+| goimports | `golang.org/x/tools v0.51.0` | 导入分组与 Go 源码格式 |
+| Staticcheck | `honnef.co/go/tools v0.8.2` | 兼容 Go 1.27 导出数据的静态分析 |
+| apidiff | `golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9` | 比较 Go 公开导出声明 |
 | Ruff | 0.9.10 | Python 脚本格式 |
 | Python 3 | `scripts/` | 检查编排、XML 与兼容表校验 |
-| xmllint | 系统工具 | 本地 DTD/XSD 校验 |
+| xmllint | 系统工具 | 本地 DTD 与 XSD 校验 |
 
-传递依赖和校验和记录在对应的 `go.mod` / `go.sum` 中。
+传递依赖和校验和记录在各模块的 `go.mod` 与 `go.sum` 中。
 
-## 环境准备
+## 安装工具
 
-准备 Go、Python 3、Make 和 xmllint。Python 格式工具与 Go 分析工具按下列命令安装：
+在仓库根目录执行以下命令。
 
 ```bash
 python3 -m venv .artifacts/tools-venv
@@ -47,44 +45,27 @@ export PATH="$PWD/.artifacts/tools-venv/bin:$PATH"
 make tools
 ```
 
-`make tools` 使用 Go 1.27.2 构建 goimports、Staticcheck 和 apidiff，安装到 `.artifacts/tools`。工具构建通过 `GOWORK=off` 隔离工作区，并通过 `GOTOOLCHAIN` 选择构建工具链。开发工作区最低 Go 1.25.0。
+[Makefile](../Makefile) 使用 `GOTOOLCHAIN=go1.27.2` 和 `GOWORK=off` 将 `goimports`、`staticcheck` 和 `apidiff` 安装到 `.artifacts/tools`。首次运行需要允许 Go 下载该工具链。[Staticcheck 2026.2.2（v0.8.2）](https://github.com/dominikh/go-tools/releases/tag/2026.2.2) 支持 Go 1.27.2 导出数据，`goimports` 使用配套的 `x/tools v0.51.0` 标签。Staticcheck、`go vet`、测试、race、fuzz、构建与消费者验证仍使用调用环境选择的 Go 版本。可用 `GOIMPORTS` 和 `STATICCHECK` 覆盖工具路径。
 
-[Staticcheck 2026.2.2（v0.8.2）](https://github.com/dominikh/go-tools/releases/tag/2026.2.2) 支持 Go 1.27.2 的新版导出数据。goimports 使用与该版本 Staticcheck 一致的 x/tools v0.51.0 正式标签。工具源码版本决定其解析能力，构建工具链版本与被分析代码的语言版本分别管理。
+## 选择检查命令
 
-`scripts/check.sh` 将参数传给 `scripts/check.py`。Staticcheck、vet、测试、race、fuzz、构建及独立消费者都使用调用环境选择的 Go 版本，不再对 Staticcheck 单独固定旧工具链。Staticcheck 按各模块 `go.mod` 的语言版本分析，检查报告记录实际 Go 版本。CI 同时输出工具二进制的构建信息，并关闭矩阵快速失败，保留各版本的完整结果。
+| 命令 | 执行内容 |
+| --- | --- |
+| `make fmt` | 同步双语兼容表，格式化 Go、Python 和 Markdown 中的 Go 代码块 |
+| `make test` | 运行工作区全部三个模块的测试 |
+| `make schema` | 按[固定定义](schemas.lock.json)校验 XML 夹具 |
+| `make check` | 运行不含外部消费者的项目检查 |
+| `./scripts/check.sh --consumers` | 增加独立构建、模块校验和外部调用验证 |
+| `make apidiff` | 与[已发布基线](public-api.zh-CN.md)比较公开 API |
+| `make tidy` | 关闭工作区后逐个更新模块清单 |
 
-## 格式约定
+`go run scripts/check_go.go` 检查测试文件配对、声明顺序、辅助函数标记、接收者一致性和公开 GoDoc。检查日志和机器报告写入 `.artifacts/check/`（`report.json` 记录命令、退出码、耗时和日志名）。构建产物位于 `.artifacts/check/build/`。官方 XML Schema 与 DTD 存放在 `testdata/schemas/`，来源和 SHA-256 摘要固定在 [schemas.lock.json](schemas.lock.json)。
 
-`make fmt` 使用 goimports 整理 Go 源码及导入，使用 Ruff 整理 Python 脚本，并通过 gofmt 格式化 Markdown 中的 Go 代码块。能力表由 `scripts/compatibility.py` 生成和校验。
-
-Markdown、JSON 和 YAML 的文本样式由 `.editorconfig` 约定：UTF-8、LF 换行、文件末尾换行和行尾空白清理。编辑文档时沿用现有标题层级、表格和代码块结构，编辑器通过 EditorConfig 应用这些文本设置。
-
-测试与源文件同目录同名，场景、回归、模糊测试和基准测试集中在对应 `_test.go`。文件布局和 Go 规则见 [代码规范](code-style.zh-CN.md)。`go run scripts/check_go.go` 检查测试配对、常量及测试声明顺序、辅助函数标记、接收者一致性和公共 GoDoc。goimports 使用项目路径参数，固定标准库、第三方和项目内包三组导入。
-
-## 常用命令
-
-| 命令                             | 执行内容                                    |
-| -------------------------------- | ------------------------------------------- |
-| `make fmt`                       | 同步能力表，格式化 Go/Python 源码与文档内 Go 示例          |
-| `make test`                      | 遍历工作区全部模块运行测试                  |
-| `make check`                     | 全部模块的代码、格式、fuzz、XML 与基准检查  |
-| `./scripts/check.sh --consumers` | 完整检查并运行独立消费者测试                |
-| `make consumers`                 | 独立检查模块清单、构建和测试示例，再验证外部调用 |
-| `make apidiff` | 比较[公开包](public-api.zh-CN.md)与已发布基线的 Go API，CI 在 Go 1.27.x 执行 |
-| `make schema`                    | 校验版本化 XML 夹具                         |
-| `make tidy`                      | 关闭工作区，按声明的真实依赖逐个执行 go mod tidy |
-
-示例监听地址通过 `OGC_ADDR` 设置，默认 `127.0.0.1:8080`。格式检查可通过 `GOIMPORTS` 指定工具绝对路径，静态检查可通过 `STATICCHECK` 指定工具绝对路径。
-
-## 测试产物
-
-检查日志和机器汇总位于 `.artifacts/check/`，构建结果位于 `.artifacts/check/build/`。官方 XML Schema 与 DTD 保存在 `testdata/schemas/`，其来源和 SHA-256 由 [schemas.lock.json](schemas.lock.json) 固定。
-
-升级框架后，重点复验请求数据生命周期、延迟流发送、Context 取消和真实 TCP 契约。升级工具后，执行格式与 Staticcheck 检查，并保存对应工具链和命令记录。
+文本样式遵循 `.editorconfig`（UTF-8、LF 换行、文件末尾换行与行尾空白清理）。示例默认监听 `127.0.0.1:8080`，可通过 `OGC_ADDR` 覆盖。
 
 ## 运行和排查模糊测试
 
-`make check` 先在普通 Go 测试中运行种子语料，再对 12 个目标逐一执行主动模糊测试，每个目标使用两个工作进程。[检查脚本](../scripts/check.py) 根据 `go env GOVERSION` 选择 `-fuzztime`。旧版 Go 的模糊测试协调器可能在计时结束时返回 `context deadline exceeded`，详见 [Go 问题 75804](https://go.dev/issue/75804) 和 [1.26.12 修复记录](https://go.dev/issue/82362)。
+`make check` 先在普通 Go 测试中运行种子语料，再对 12 个目标逐一执行主动模糊测试，每个目标使用两个工作进程。[检查脚本](../scripts/check.py)根据 `go env GOVERSION` 选择 `-fuzztime`。旧版 Go 的协调器可能在计时结束时返回 `context deadline exceeded`（见 [Go 问题 75804](https://go.dev/issue/75804) 与 [1.26.12 修复记录](https://go.dev/issue/82362)）。
 
 | 工具链 | 每个目标的预算 |
 | --- | --- |
@@ -92,9 +73,9 @@ Markdown、JSON 和 YAML 的文本样式由 `.editorconfig` 约定：UTF-8、LF 
 | Go 1.26.12 及后续稳定版 | `3s` |
 | 开发版、预发布版或无法识别的版本 | 使用 `FUZZ_TARGETS` 中的执行次数 |
 
-次数预算按各目标在两个工作进程下约 3 秒的执行量分别设定。`FuzzParseQuery` 参考[一次 CI 运行](https://github.com/mapseekai/ogc-api/actions/runs/50586078598/job/156089525950)的 100,739 次执行，取 `100000x`。并行执行时实际次数可能略高于预算。检查脚本为每条模糊测试命令设置 120 秒外层超时，包含编译和失败输入缩减。外层超时返回 124，任何失败都会停止检查，不自动重试。
+次数预算按两个工作进程约 3 秒的执行量分别设定。`FuzzParseQuery` 将[一次 CI 运行](https://github.com/mapseekai/ogc-api/actions/runs/50586078598/job/156089525950)的 100,739 次执行取整为 `100000x`。并行工作进程可能略微超出预算。检查脚本为每条模糊测试命令设置 120 秒外层超时，涵盖编译和失败输入缩减。外层超时退出码为 124。任何失败都会停止检查，不自动重试。
 
-在仓库根目录运行策略回归测试，并按 Go 1.25 的预算单独检查查询解析。
+在仓库根目录运行策略测试和 Go 1.25 查询检查。
 
 ```sh
 python3 scripts/check_test.py
@@ -103,21 +84,33 @@ go test -run='^$' -fuzz='^FuzzParseQuery$' -fuzztime=100000x -parallel=2 ./featu
 
 ### 排查失败
 
-1. 本地重跑前先保存 `.artifacts/check/`。CI 矩阵任务失败后，在 14 天内下载 `check-go-<matrix.go>-<run_id>-<run_attempt>`。归档包含已生成的 `report.json`、`check-runner.log`、`fuzz-*.log` 和 `corpus/` 下的新增失败输入。
-2. 在 `report.json` 核对 `analysis_toolchain` 和失败命令，查看 `timed_out` 和最后记录的 `fuzz_executions`。计数为 `null` 表示 Go 没有输出执行总数。即使 Go 报告内部超时，也需要检查是否保存了失败输入。
-3. 若 `samples` 列出了输入，在失败版本的干净工作区中按相对路径从 `corpus/` 复制该文件，进入对应的包目录，执行日志中的 `go test -run` 命令。查询解析也可以在仓库根目录用 `go test -count=1 -run '^FuzzParseQuery$' ./features` 重放全部种子。若没有保存输入，保留首次失败日志并按报告中的原命令复跑。
+1. 本地重跑前先保存 `.artifacts/check/`。CI 矩阵任务失败后，在 14 天内下载 `check-go-<matrix.go>-<run_id>-<run_attempt>`。归档包含 `report.json`、`check-runner.log`、`fuzz-*.log` 和 `corpus/` 下的新增失败输入。
+2. 在 `report.json` 中核对 `analysis_toolchain` 和失败命令，查看 `timed_out` 与最后的 `fuzz_executions` 值。计数为 `null` 表示 Go 未输出执行总数。即使 Go 报告内部超时，也需要检查是否留下了失败输入。
+3. 若 `samples` 列出了输入，从 `corpus/` 复制到失败版本干净工作区的同一相对路径，并在对应包中运行日志里的 `go test -run` 命令。查询解析输入也可通过 `go test -count=1 -run '^FuzzParseQuery$' ./features` 重放全部种子。若没有保存输入，按报告中的原命令复跑并保留原始日志。
 
-## 工具链兼容性验证（2026-10-15）
+## 复现消费者构建
 
-以下为基于 `4100269` 的本地工作树在 Linux AMD64 上执行的结果。完整检查使用 `GOTOOLCHAIN=local ./scripts/check.sh --consumers`，通过 PATH 分别选择下列工具链，并设置 `GOMAXPROCS=3`、`GOFLAGS=-p=3` 限制并行资源。每个版本的 Staticcheck 使用该版本 Go 加载包。
+Gin 和 Fiber 示例模块均依赖 `github.com/mapseekai/ogc-api@v0.2.1`，并在 `go.sum` 中保留该版本校验和。默认情况下，`go.work` 将该版本映射到本地源码。在仓库根目录运行以下命令可验证用户下载到的已发布版本。
+
+```sh
+GOWORK=off CGO_ENABLED=0 go test -count=1 ./...
+(cd examples/gin && GOWORK=off go test -mod=readonly ./...)
+(cd examples/fiber3 && GOWORK=off go test -mod=readonly ./...)
+```
+
+运行 `make consumers` 还会执行独立构建和 `go mod tidy -diff` 检查。整理依赖时不要替换为本地模块路径，以免丢失示例模块中的发布校验和。`replace` 指令应保留在 `go.work` 中。
+
+升级框架后，请复验请求数据生命周期、延迟流发送、Context 取消和真实 TCP 契约。升级工具后，执行格式化与 Staticcheck 检查，并保留工具链版本与命令日志。
+
+## 历史工具链验证（2026-10-15）
+
+基于 `4100269` 的工作树在 Linux amd64 上通过 `GOTOOLCHAIN=local ./scripts/check.sh --consumers`（`GOMAXPROCS=3`、`GOFLAGS=-p=3`）完成了完整验证。
 
 | Go 版本 | 验证范围 | 结果 |
 | --- | --- | --- |
-| 1.24.0 | `GOWORK=off CGO_ENABLED=0 go test -count=1 ./...`，独立核心 | 通过 |
+| 1.24.0 | `GOWORK=off CGO_ENABLED=0 go test -count=1 ./...`（独立核心） | 通过 |
 | 1.25.14 | 三模块完整检查及独立消费者 | 32/32 通过 |
 | 1.26.9 | 三模块完整检查及独立消费者 | 32/32 通过 |
 | 1.27.2 | 三模块完整检查及独立消费者 | 32/32 通过 |
 
-完整检查保留格式、Go 规范、兼容表、三模块 Staticcheck/vet/test/race/纯 Go 构建、10 个 fuzz 目标、XML 校验、独立核心、基准和消费者验证。另已从 Go 1.25.14 环境运行 `make tools`，确认其能选择固定的 Go 1.27.2 构建开发工具。
-
-同一核心源码在 Go 1.27.2 下使用 Staticcheck v0.8.0 可复现 `export data version 5 is greater than maximum supported version 4`；使用 v0.8.2 后通过。各版本的机器报告、日志和工具构建信息保存在 `.artifacts/toolchain-validation/`。
+该历史提交包含 10 个 fuzz 目标。Staticcheck v0.8.0 在 Go 1.27.2 下报 `export data version 5 is greater than maximum supported version 4`，升级至 v0.8.2 后通过。机器报告与日志保存在 `.artifacts/toolchain-validation/`。

@@ -41,7 +41,7 @@ GOWORK=off go mod verify
 GOWORK=off go test ./...
 ```
 
-预期看到 `all modules verified` 且测试全部通过。
+预期看到 `all modules verified` 且测试全部通过。[README 示例程序](../README.zh-CN.md#在-go-模块中安装)输出 `200 Roads`。
 
 从仓库根目录验证源码时，请使用 Go 1.25 及以上版本，运行 `go test ./... ./examples/gin/... ./examples/fiber3/...`。工作区使用本地源码。v0.2.1 标签中的 Gin 和 Fiber 独立示例依赖 v0.2.0。请在各示例模块中执行上方升级命令来验证新版本。断连测试现在会在有限时间内检查并发名额是否恢复。引擎仍在结束观察器返回后释放名额。
 

@@ -14,7 +14,7 @@ GOWORK=off go mod verify
 GOWORK=off go test -mod=readonly ./...
 ```
 
-沿用已有导入路径和后端接口即可。可以运行[入口页示例](../README.md#add-the-library-to-a-go-module)，预期输出为 `200 Roads`。如果应用会缓存响应、构造 URL 或生成客户端，请重点核对以下行为。
+沿用已有导入路径和后端接口即可。可以运行[入口页示例](../README.zh-CN.md#在-go-模块中安装)，预期输出为 `200 Roads`。如果应用会缓存响应、构造 URL 或生成客户端，请重点核对以下行为。
 
 | 涉及范围 | 升级注意事项 |
 | --- | --- |
@@ -42,7 +42,7 @@ Accept: text/html
 
 预览范围见[协议支持表](compatibility.zh-CN.md)。本次不包含 Features 写入、WFS 和 WCS。宿主负责存储、授权、重投影与作业持久化。
 
-[WMTS 历史结果](cite-results-2026-10-15.zh-CN.md)仍有两个 I/J 越界用例直接失败。[Features 历史对照](release-v0.1.0-rc.1.zh-CN.md)分列官方失败和本地修订结果。Maps 和 Coverages 使用开发套件。这些记录早于 rc.2，本次未取得新的认证。
+[WMTS 历史结果](cite-results-2026-10-15.zh-CN.md)仍有两个 I/J 越界用例直接失败。[Features 历史对照](release-v0.1.0-rc.1.zh-CN.md#2026-10-3031-features-历史对照)分列官方失败和本地修订结果。Maps 和 Coverages 使用开发套件。这些记录早于 rc.2，本次未取得新的认证。
 
 模块附带 62 个离线测试资源。再分发源码时请保留[第三方声明和许可原文](../THIRD_PARTY_NOTICES.md)。
 

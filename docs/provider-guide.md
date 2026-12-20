@@ -2,33 +2,33 @@
 
 English · [简体中文](provider-guide.zh-CN.md) · [Documentation](README.md)
 
-Register resources in a catalog and supply callbacks in `server.Handlers`. The engine checks each request against the catalog before it calls your code.
+Use `server.Engine` to publish WMS and WMTS services from your map and tile backends. You need a catalog describing your resources and callbacks for `server.Handlers`. The engine validates every request against the catalog before calling your code.
 
 ## Try the demo endpoints
 
-Start [the combined server](../README.md#run-the-sample-service). Fetch the capabilities document first. Look for the layer named `world`.
+Start [the combined sample service](../README.md#run-the-sample-service). Fetch the capabilities document first and look for the `world` layer.
 
 ```bash
 curl --fail 'http://127.0.0.1:8080/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities' -o wms.xml
 ```
 
-Request the same geographic extent as the README map. WMS 1.3.0 uses latitude first for EPSG:4326, so the first coordinate here is the southern latitude.
+Request a map for the README extent. WMS 1.3.0 puts latitude first for `EPSG:4326`, so the first coordinate is the southern latitude.
 
 ```bash
 curl --fail 'http://127.0.0.1:8080/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=world&STYLES=&CRS=EPSG:4326&BBOX=-5,-10,5,10&WIDTH=400&HEIGHT=200&FORMAT=image/png' -o wms-map.png
 ```
 
-For a 256 by 256 tile, request row 1 and column 2 from the `L00` matrix. Quote the URL so the shell passes every parameter to curl.
+Request row 1 and column 2 from the `L00` matrix to fetch a 256 by 256 tile. Quote the URL so the shell passes every query parameter to `curl`.
 
 ```bash
 curl --fail 'http://127.0.0.1:8080/wmts?SERVICE=WMTS&VERSION=1.0.0&REQUEST=GetTile&LAYER=world&STYLE=default&FORMAT=image/png&TILEMATRIXSET=local&TILEMATRIX=L00&TILEROW=1&TILECOL=2' -o wmts.png
 ```
 
-If an image viewer rejects the file, inspect the response headers and body. WMS can return an XML exception with a successful HTTP status. Compare the requested CRS and format with the capabilities document.
+If an image viewer rejects the output file, inspect the response headers and body. WMS can return an XML exception with a 200 status code. Compare the requested CRS and format against the capabilities document.
 
 ## Build a WMTS engine
 
-This package publishes layer `world` with style `default`. Matrix `L00` has three columns and two rows. Replace the example URL with your public endpoint.
+This package publishes layer `world` with style `default` and matrix `L00` (three columns by two rows). Replace `WMTSURL` with your public endpoint.
 
 ```go
 package integration
@@ -89,22 +89,28 @@ func NewTileEngine(
 }
 ```
 
-Supply a callback that returns a PNG. Test column 2 and row 1 first. Column 3 falls outside the grid.
+Pass a `readTile` callback that reads from your files, cache, or object store and returns a PNG payload. Test column 2 and row 1 first. Column 3 falls outside the grid and is rejected by the engine.
 
-For WMS, pass a `wms.Catalog` as the first argument of `server.NewSnapshot` and supply `GetMap`. To publish both protocols, pass both catalogs. [demo.Config](../examples/demo/demo.go) includes REST templates and all four callbacks.
+For WMS, pass a `*wms.Catalog` as the first argument to `server.NewSnapshot` and register `GetMap`. To serve both protocols from one engine, pass both catalogs. See [demo.Config](../examples/demo/demo.go) for REST templates and all four callbacks.
 
 ## Choose a callback
 
+Each callback takes a `context.Context` and returns `(response.Payload, error)`.
+
 | Handler | Request | Inputs |
 | --- | --- | --- |
-| `GetMap` | `*wms.MapRequest` | Ordered layers, styles, CRS, extent, dimensions, size, format |
-| `GetWMSFeatureInfo` | `*wms.FeatureInfoRequest` | Map, query layers, pixel, output format |
-| `GetTile` | `*wmts.TileRequest` | Layer, style, matrix set, matrix, row, column, dimensions |
-| `GetWMTSFeatureInfo` | `*wmts.FeatureInfoRequest` | Tile, pixel, information format |
+| `GetMap` | `*wms.MapRequest` | Ordered layers, styles, CRS, extent, dimensions, size, and format |
+| `GetWMSFeatureInfo` | `*wms.FeatureInfoRequest` | Map request, query layers, pixel position, and output format |
+| `GetTile` | `*wmts.TileRequest` | Layer, style, matrix set, matrix, row, column, and dimensions |
+| `GetWMTSFeatureInfo` | `*wmts.FeatureInfoRequest` | Tile request, pixel position, and information format |
 
-Preserve the requested order. Check [axis and matrix rules](compatibility.md) before querying storage. Declare values, defaults, and units for each dimension. Use `Dimension.Validate` when the backend resolves intervals or nearest values.
+Preserve the requested order and check [Protocol support](compatibility.md) for axis ordering and matrix rules before querying storage.
+
+Use `owscore.Dimension` to declare units, defaults, allowed values, and `Current`, `MultipleValues`, or `NearestValue` rules. Implement `Validate(context.Context, string)` for custom intervals or nearest values. WMS validation writes resolved values per layer into `MapRequest.LayerDimensions` and populates the default `InfoFormat` for feature info queries. WMTS validation writes values into `TileRequest.Dimensions`. Keep shared validation closures concurrency-safe.
 
 ## Return bytes or a stream
+
+Return in-memory bytes or a streaming reader from your callbacks.
 
 ```go
 package integration
@@ -127,12 +133,40 @@ func PNGStream(body io.ReadCloser, size int64) response.Payload {
 }
 ```
 
-Use the exact byte count when known. Use `response.UnknownLength` for a stream of unknown size. A length of zero means zero bytes. Return the negotiated media type. Keep slices immutable until the plan finishes. After handing off a stream, leave it open for the transport.
+Pass the exact byte count when known so `response.Plan` sets `Content-Length`. Pass `response.UnknownLength` (`-1`) for a stream of unknown size. A length of `0` represents an empty body. `Cache` also supports `LastModified`, and `Payload` supports `ContentEncoding`. The engine validates media types and response header values.
 
-Pass the context to blocking calls so the storage client can stop on cancellation. Keep internal diagnostics out of public errors. See [conditional responses](conditional-responses.md) for 204 and 304.
+Returning a payload transfers ownership to the engine and adapter, even when paired with an error. Keep `response.Bytes` slices immutable until `Plan.Finish` completes, and leave streams open after handoff. Pass `response.Plan` by pointer, finish reading the body before calling `Finish`, and use `OnFinish` for observation or cleanup. Call `Finish` once on every exit path, including HEAD, 204, 304, and send errors.
 
-## Publish changes
+Pass the request context to blocking storage calls so cancellation stops work promptly, and configure connection deadlines such as `WriteTimeout` on the host server. See [Handle conditional reads](conditional-responses.md) for 204 and 304 responses.
 
-Build a snapshot for the caller's authorized view. Provide public service URLs for capabilities documents. Check that every advertised layer, style, grid, and format has a working backend. Register `server.Static` for a fixed catalog. For multiple scopes, select a snapshot using the trusted scope passed to the provider.
+## Publish catalogs and authorize access
 
-Use [adapter tests](adapter-guide.md#test-your-adapter) to verify the HTTP result. For resource APIs, see [Features and collection paging](pagination.md).
+Verify that every advertised layer, style, matrix set, and format has a working backend, and set trusted public service URLs for capabilities documents.
+
+- Use `server.Static` for a fixed catalog.
+- For multiple authorization scopes, implement `CatalogProvider(ctx, scope)` and return a snapshot filtered for the trusted scope. Application identity can travel on the request context.
+- For dynamic updates, swap snapshots with `atomic.Pointer[server.Snapshot]` or your existing cache. Build and validate the next snapshot before replacing the active reference.
+
+By default, `server.Managed` generates Capabilities XML from the catalog and registered handlers. To serve pre-encoded XML, select `server.Encoded` and register `EncodedCapabilities`. That callback receives a `server.CapabilitiesRequest`, and the engine checks the content type, byte limit, XML root element, namespace, and version. When your catalog declares `UpdateSequence`, implement `CompareUpdateSequence(requested, current)` to return a negative number, zero, a positive number, or an error.
+
+## Handle errors, timeouts, and observer events
+
+Use `owscore.Fail(kind, locator, safeMessage)` for client-facing errors. The engine converts internal errors to safe exception documents and keeps internal diagnostics out of client responses.
+
+`Config.Timeout` covers catalog lookup, callbacks, and normal body reading. Error documents receive a separate 1-second read window under the parent request context and still respect parent cancellation.
+
+| Event | Meaning |
+| --- | --- |
+| `start` | Request entered the engine |
+| `business` | Provider callback finished |
+| `handoff` | Response plan passed to the adapter |
+| `finish` | Server-side transfer and cleanup finished |
+
+Make observers concurrency-safe and fast. `ProtocolError` holds the protocol outcome, `Error` holds processing and transfer errors, and `BytesRead` records bytes read from the body. If an external hook panics, the engine closes any payload it still owns before propagating the panic. The adapter cleans up any plan already handed off.
+
+## Next steps
+
+- [Connect an HTTP server](adapter-guide.md) to expose your engine and run TCP adapter tests.
+- [Publish an OGC API](ogc-api.md) to share `tiles.Reader` or `maps.Renderer` with resource APIs.
+- [Page through features and catalogs](pagination.md) to configure `Catalog.CollectionPaging` and `features.Options.OffsetPagination`.
+- [Handle conditional reads](conditional-responses.md) to return 204 and 304 responses.

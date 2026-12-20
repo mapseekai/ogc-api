@@ -14,7 +14,7 @@ GOWORK=off go mod verify
 GOWORK=off go test ./...
 ```
 
-导入 `api`、`server` 等[公开子包](public-api.zh-CN.md)。[入口页示例](../README.md#add-the-library-to-a-go-module)预期输出 `200 Roads`。也可直接运行 `go run github.com/mapseekai/ogc-api/examples/ogcapi@v0.1.0`，按[快速开始](../README.zh-CN.md#快速开始)发送请求。
+导入 `api`、`server` 等[公开子包](public-api.zh-CN.md)。[入口页示例](../README.zh-CN.md#在-go-模块中安装)预期输出 `200 Roads`。也可直接运行 `go run github.com/mapseekai/ogc-api/examples/ogcapi@v0.1.0`，按[运行示例服务](../README.zh-CN.md#运行示例服务)发送请求。
 
 ## 从 rc.2 升级
 

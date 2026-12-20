@@ -20,8 +20,8 @@ Keep existing import paths and provider methods. Use keyed struct literals for c
 
 | Package | Requests and results | Host responsibilities |
 | --- | --- | --- |
-| [wfs](../wfs/engine.go) | WFS 2.0.0 over GET KVP and POST XML. Discover types, describe their schema and read GML 3.2 or GeoJSON. | Authorize a catalog, declare fields and page one feature type per query. Evaluate ResourceId or scalar filters and keep IDs stable. Supply CRS84 or CRS84h coordinates. |
-| [wcs](../wcs/service.go) | WCS 1.0.0 over GET KVP. Describe coverages and retrieve GeoTIFF windows. | Publish a north-up native grid, read and resample the window, fill out-of-coverage cells and encode the raster. |
+| [wfs](../wfs/engine.go) | WFS 2.0.0 over GET KVP and POST XML. Discover types, describe their schema, and read GML 3.2 or GeoJSON. | Authorize a catalog, declare fields, and page one feature type per query. Evaluate ResourceId or scalar filters and keep IDs stable. Supply CRS84 or CRS84h coordinates. |
+| [wcs](../wcs/service.go) | WCS 1.0.0 over GET KVP. Describe coverages and retrieve GeoTIFF windows. | Publish a north-up native grid, read and resample the window, fill out-of-coverage cells, and encode the raster. |
 
 Call `Finish` on each response plan, including interrupted transfers. See the [protocol matrix](compatibility.md) for limits and GDAL checks. Feature writes and locking remain outside these profiles.
 
@@ -30,7 +30,7 @@ Call `Finish` on each response plan, including interrupted transfers. See the [p
 - Use `server.NewWithOptions` for WMS and WMTS parsing and exceptions. Publish a named WMS 1.3.0 root layer or configure WMTS layer bounds and matrix order. Pass decoded parameters through `Engine.HandleParams`.
 - Bind visible collections on demand with `api.Catalog.ResolveCollection`. Build group discovery and OpenAPI documents with `api.EncodeDiscovery`. Keep authorization in the host.
 - Use `features.EncodeCollection` to validate a bounded page before sending headers. Keep `features.Stream` for incremental responses.
-- Enable quoted CQL2 names, strict datetime parsing, leap seconds, combined format and Accept negotiation or custom Problem Details independently. See the [resource API guide](ogc-api.md).
+- Enable quoted CQL2 names, strict datetime parsing, leap seconds, combined format and Accept negotiation, or custom Problem Details independently. See the [resource API guide](ogc-api.md).
 
 ## Examples and verification
 

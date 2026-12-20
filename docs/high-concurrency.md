@@ -2,36 +2,52 @@
 
 English · [简体中文](high-concurrency.zh-CN.md) · [Documentation](README.md)
 
-Set `MaxConcurrent` on `api.Config` or `server.Config`. The zero value selects 1,024 active responses. Admission covers catalog lookup, provider work, and transfer to the client. A slow download holds a slot until `Finish`. When all slots are occupied, new requests receive 503.
+Use this guide to configure concurrency admission, memory budgets, cancellation, and live snapshot replacement for `api.Engine` and `server.Engine`. Choose a limit that fits your database connection pool and the memory cost of active streams.
 
-Choose a limit that fits the connection pool and the memory cost of active streams. Configure server deadlines, connection limits, and request header limits separately.
+## Configure admission limits
 
-## Resource API defaults
+Set `MaxConcurrent` on `api.Config` or `server.Config`. A zero value selects 1,024 active responses. Admission uses an atomic counter with no wait queue and spawns no goroutines for waiters. When all slots are occupied, new requests immediately receive 503 with `Retry-After: 1`.
 
-| Resource | Limit |
-| --- | ---: |
-| Raw query | 64 KiB |
-| Escaped path | 16 KiB |
-| Query parameters | 128 |
-| Protocol request headers | 16 KiB |
-| Process execution body | 1 MiB |
-| Encoded feature | 1 MiB |
-| JSON result document | 8 MiB |
-| Static discovery documents per snapshot | 64 MiB |
+Each slot covers catalog lookup, provider execution, and response delivery until `Plan.Finish`. A slow download keeps holding its slot after the handler returns. `MaxConcurrent` does not cap QPS, accepted TCP connections, or request-body reads, so configure server deadlines, connection limits, header limits, rate limits, and authentication separately.
 
-[WMS and WMTS limits](compatibility.md#default-wms-and-wmts-limits) differ. Allow additional memory for images, database cursors, HTTP buffers, and old snapshots. Encoding budgets include escaped strings, links, and base64 expansion. Raw JSON whitespace counts toward input size.
+## Check default resource limits
+
+| Resource | Default limit | Enforcement point |
+| --- | ---: | --- |
+| Raw query | 64 KiB | Before allocating the parameter map |
+| Escaped path | 16 KiB | Before routing |
+| Query parameters | 128 | Before decoding |
+| Protocol request headers | 16 KiB | Before parameter and catalog handling |
+| Process execution JSON body | 1 MiB | When reading and parsing execution input |
+| Encoded feature | 1 MiB | During single-feature encoding |
+| JSON result document | 8 MiB | During bounded result assembly |
+| Pre-encoded discovery documents per snapshot | 64 MiB | During snapshot construction |
+
+[WMS and WMTS limits](compatibility.md#default-wms-and-wmts-limits) differ. These budgets bound individual requests, features, and snapshots rather than total process RSS or Go heap peaks. Encoding budgets account for feature IDs, links, JSON escaping, and base64 expansion before primary allocations. Whitespace in raw JSON counts toward input size. Reserve extra memory for rendered images, database cursors, HTTP buffers, and draining snapshots.
 
 ## Keep streams cancellable
 
-Use the supplied context for provider I/O and iterator reads. A zero engine timeout inherits the caller's deadline. A timeout cannot interrupt a driver that ignores cancellation. Close upstream resources on early return.
+Features streaming pulls one feature at a time via `Iterator.Next(ctx)` and checks both the requested `Limit` and emitted count. A mid-stream error stops transfer instead of completing a truncated document. Tiles, coverages, maps, and single raw process outputs use `response.Payload`. Multi-output process responses concatenate readers with `io.MultiReader` instead of `io.Pipe` or background goroutines.
 
-The API observer receives `reject` for refused requests and `start`, `business`, `handoff`, and `finish` for accepted work. Observer callbacks run synchronously. Keep them short and concurrency-safe. Record protocol failures separately from transfer errors.
+Use the request context for provider I/O and iterator reads. A zero engine timeout inherits the caller deadline. Engine timeouts cover catalog reads, provider calls, and normal response reads, and the context cancels after `Plan.Finish` rather than when `Handle` returns. A timeout cannot stop a driver that ignores cancellation, so close upstream resources on early return.
+
+Report delivery failures to `Finish`. `BytesRead` counts bytes read into the transport layer, not bytes acknowledged by the client. Do not re-enter `Plan.Finish` from inside its completion callback. Rewriting `OnFinish`, panicking in callbacks, or panicking during `Close` does not skip internal cancellation or slot release.
+
+The API observer receives `reject` for refused requests and `start`, `business`, `handoff`, and `finish` for accepted work. Observer callbacks run synchronously. Keep them short, nonblocking, and concurrency-safe. Record protocol failures separately from transfer errors.
 
 ## Replace providers under load
 
-Use `api.AtomicCatalog` for a resource snapshot. For both engines, see the publication code in [the combined server](../examples/ogcapi/). Wait for the old generation's drain channel before closing its exclusive providers. Shared providers need a separate owner. With deferred Fiber streams, handler return can precede completion. Track `Finish` instead.
+`api.NewSnapshot` copies metadata, validates the catalog, indexes tile matrices, encodes discovery documents, and computes ETags at publication time. Read requests grab one immutable snapshot pointer without copying the catalog or scanning all layers.
+
+Use `api.AtomicCatalog` to swap a resource API snapshot atomically. For both engines together, follow the `publication` pattern in [the combined server](../examples/ogcapi/). Wait for the old generation's drain channel to close before closing its exclusive providers. Shared providers need a separate owner. With deferred Fiber streams, handler return can precede transfer completion, so track `Plan.Finish` instead.
 
 ## Measure the right workload
+
+The repository separates three kinds of evidence:
+
+1. **Admission stress tests.** 2,000 callers hold active responses simultaneously. All 2,000 pass with a limit of 2,048, while a limit of 64 admits 64 and rejects the rest until completion.
+2. **Local TCP contract tests.** 64 pooled HTTP/1.1 clients send 2,000 requests for a fixed in-memory tile to verify status codes, payloads, reads, and cleanup.
+3. **Microbenchmarks.** Parallel metadata, tile request, and 100-feature stream benchmarks report wall time, `B/op`, and `allocs/op`.
 
 ```bash
 go test -race -count=5 -run 'TestTwoThousand|TestAtomic|TestInFlight|TestScoped|TestObserver' ./api
@@ -41,6 +57,10 @@ go test -run '^$' -bench 'Benchmark(MetadataParallel|TileParallel|CollectionStre
   -benchmem -cpu=1,4,8 -count=3 -benchtime=300ms ./api ./features
 ```
 
-The admission test holds 2,000 responses. With 64 slots, only 64 can proceed until a response finishes. The HTTP test uses 64 clients to send 2,000 requests for a fixed in-memory tile. Parallel benchmark time divides wall time by operations. Measure tail latency separately with your real data store.
+`RunParallel` reports total wall time divided by operations, not per-request P95. Measure tail latency separately against your real data store. See [the upgrade report](upgrade-test-report.md) for historical measurements.
 
-See [the upgrade report](upgrade-test-report.md) for historical measurements.
+## Next steps
+
+- [Connect an HTTP server](adapter-guide.md) to integrate `Plan.Finish`, timeouts, and Fiber streaming.
+- [Handle conditional reads](conditional-responses.md) to cut redundant body reads with 304 and 204 responses.
+- [Protocol support](compatibility.md#default-wms-and-wmts-limits) to review WMS and WMTS default limits.

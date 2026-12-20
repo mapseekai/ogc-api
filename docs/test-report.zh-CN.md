@@ -2,7 +2,9 @@
 
 [English](test-report.md) · 简体中文 · [文档目录](README.zh-CN.md)
 
-本页记录 2026-10-13 的本地实现验证。执行命令为 `./scripts/check.sh --consumers`，26 个检查组通过。机器结果、命令和源码摘要见 [test-results.json](test-results.json)。
+> 本文是 2026-10-13 的历史验证记录，保留当时的环境和检查结果。
+
+执行命令为 `./scripts/check.sh --consumers`，26 个检查组通过。机器结果、命令和源码摘要见 [test-results.json](test-results.json)。
 
 ## 环境与版本标识
 
@@ -14,7 +16,7 @@
 | 完成时间（UTC） | `2026-10-13T02:41:21.531921+00:00`                                 |
 | 源码 SHA-256    | `c20e0218a83663b0c11f7d75ae665b7b176f292cd67a26bdc400a82e9f001ae5` |
 
-源码摘要按机器记录中的文件清单计算，覆盖自有 Go 源码、模块与工作区清单、示例 PNG。日志与源码标识共同定位本次结果。
+源码摘要按机器记录中的文件清单计算，覆盖自有 Go 源码、模块与工作区清单和示例 PNG。日志与源码标识共同定位本次结果。
 
 ## 模块结果
 
@@ -37,13 +39,13 @@
 | 独立消费     | 临时文件模块代理下的核心引用、模块图与示例 internal 访问规则                 |
 | 性能         | 固定请求、模板规模、图层限额和流内存微基准                                   |
 
-核心语句覆盖率为 **84.5%（1,439 / 1,703）**。统计采用根测试集对八个实现包的 `-coverpkg` 结果，重复源码块按位置合并；统计对象为被测试执行命中的实现语句。
+核心语句覆盖率为 84.5%（1,439 / 1,703）。统计采用根测试集对八个实现包的 `-coverpkg` 结果，重复源码块按位置合并。统计对象为被测试执行命中的实现语句。
 
 关键生命周期、固定矩阵和 HTTP 超时用例另以 `-race -count=5` 重复执行，结果通过。
 
 ## Fuzz smoke
 
-每组配置 3 秒、2 个 worker，记录如下：
+每组配置 3 秒、2 个 worker。
 
 | 目标      | 执行次数 | 结果 |
 | --------- | -------: | ---- |
@@ -54,9 +56,9 @@
 
 ## XML 来源
 
-XML 校验采用本地 Schema/DTD 和 `xmllint --nonet`，文件来源及摘要见 [schemas.lock.json](schemas.lock.json)。WMS 1.0.0 异常采用良构性验证，其他夹具采用对应版本的 DTD/XSD。
+XML 校验采用本地 Schema 或 DTD 和 `xmllint --nonet`，文件来源及摘要见 [schemas.lock.json](schemas.lock.json)。WMS 1.0.0 异常采用良构性验证，其他夹具采用对应版本的 DTD 或 XSD。
 
-上游 GML/SMIL 的重复命名空间导入诊断保存在原始日志中，目标文档验证结果均为通过。
+上游 GML 和 SMIL 的重复命名空间导入诊断保存在原始日志中，目标文档验证结果均为通过。
 
 ## 复验命令
 
@@ -71,7 +73,7 @@ go test -run '^$' -bench '^Benchmark(EngineGetTile|RESTRouteScale|LayerLimitAllo
   -benchmem -benchtime=300ms -count=3 ./server ./wmts ./wms
 ```
 
-微基准的环境、输入和结果见 [行为与回归记录](go-review-fixes.zh-CN.md)。这些测量描述固定夹具在本地进程中的耗时和内存分配。
+微基准的环境、输入和结果见[行为与回归记录](go-review-fixes.zh-CN.md)。这些测量描述固定夹具在本地进程中的耗时和内存分配。
 
 ## 结果文件
 

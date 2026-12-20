@@ -14,7 +14,7 @@ GOWORK=off go mod verify
 GOWORK=off go test ./...
 ```
 
-沿用原有导入路径和提供方接口。配置结构体新增了可选字段，按位置初始化可能导致编译失败，请改用字段名初始化。已有入口保留默认行为。[README 示例程序](../README.md#add-the-library-to-a-go-module)输出 `200 Roads`。
+沿用原有导入路径和提供方接口。配置结构体新增了可选字段，按位置初始化可能导致编译失败，请改用字段名初始化。已有入口保留默认行为。[README 示例程序](../README.zh-CN.md#在-go-模块中安装)输出 `200 Roads`。
 
 ## 新增只读入口
 

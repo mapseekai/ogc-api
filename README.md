@@ -122,11 +122,12 @@ The example buffers a small document. For large responses, stream the body to th
 
 | Goal | Start here |
 | --- | --- |
-| Publish a collection | [Build a Features service](docs/ogc-api.md) and [run a Reader example](api/config_test.go) |
-| Serve WMS or WMTS | [Configure a provider](docs/provider-guide.md) |
-| Use your own router | [net/http, Gin, and Fiber examples](docs/adapter-guide.md) |
-| Set request limits | [Concurrency and memory](docs/high-concurrency.md) |
-| Run the checks | [Developer setup](docs/dependency-baseline.md) |
+| Publish OGC APIs (Features, Tiles, Maps, Coverages, Processes) | [Publish an OGC API](docs/ogc-api.md) and [Reader example](api/config_test.go) |
+| Serve WMS or WMTS | [Connect a WMS or WMTS backend](docs/provider-guide.md) |
+| Serve read-only WFS or WCS | [Protocol support](docs/compatibility.md) and [public Go packages](docs/public-api.md) |
+| Use your own HTTP router | [Connect an HTTP server](docs/adapter-guide.md) for net/http, Gin, and Fiber |
+| Set request and concurrency limits | [Size a deployment for concurrent requests](docs/high-concurrency.md) |
+| Run tests and repository checks | [Set up the development workspace](docs/dependency-baseline.md) |
 
 ## Protocol support
 
