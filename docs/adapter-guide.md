@@ -35,7 +35,7 @@ Set `server.Config.AllowHEAD` to accept HEAD on the WMS and WMTS endpoints. For 
 
 1. Pass the request context and method. Preserve `r.URL.RawQuery` and `r.URL.EscapedPath()`. Rebuilding a query can lose duplicate keys and escaped commas.
 2. Copy strings borrowed from pooled framework buffers. A literal plus in a path stays a plus. Let the engine decode each segment once.
-3. Join all field lines of `Accept`, `If-None-Match`, `Accept-Encoding`, and `Prefer` in arrival order with `, `. A second `Accept: application/json;q=0` can exclude JSON even after `Accept: */*`. For process execution, also pass the body and content type.
+3. Join all field lines of `Accept`, `If-None-Match`, `Accept-Encoding`, and `Prefer` in arrival order with `, `. A second `Accept: application/json;q=0` can exclude JSON even after `Accept: */*`. Keep quoted commas intact. The engine skips empty `Accept` list elements within its 8192-byte limit. A list containing only commas and spaces returns 406. For process execution, also pass the body and content type.
 4. Call `Handle`. Handle Go errors before committing headers. If you receive a plan, use its status even when `ProtocolError` contains a diagnostic.
 
 ## Send the response

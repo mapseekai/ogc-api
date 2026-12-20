@@ -5,12 +5,71 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/mapseekai/ogc-api/api"
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/examples/internal/nethttp"
 	"github.com/mapseekai/ogc-api/processes"
 )
+
+func TestEchoStoredOutputSelection(t *testing.T) {
+	jobs := &echoJobs{}
+	snapshot, err := api.NewSnapshot(api.Catalog{
+		Title: "Test", BaseURL: "https://example.test/processapi",
+		Processes: []processes.Service{jobs.service()}, Jobs: &processes.Jobs{Reader: jobs},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := api.New(api.Config{Catalog: api.Static(snapshot)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := nethttp.APIHandler(engine, "cite")
+	const path = "/processapi/processes/echo/execution"
+	for _, tc := range []struct {
+		name, selection string
+		want            int
+	}{
+		{"omitted", "", 2},
+		{"empty", `,"outputs":{}`, 0},
+		{"single", `,"outputs":{"message":{}}`, 1},
+		{"multiple", `,"outputs":{"copy":{},"message":{}}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"inputs":{"message":"hello"},"response":"document"` + tc.selection + "}"
+			submit := func(prefer string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+				req.Header.Set("Content-Type", common.JSON)
+				req.Header.Set("Prefer", prefer)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, req)
+				return w
+			}
+			syncResult := submit("")
+			var outputs map[string]json.RawMessage
+			if syncResult.Code != 200 || json.Unmarshal(syncResult.Body.Bytes(), &outputs) != nil || outputs == nil || len(outputs) != tc.want {
+				t.Fatalf("synchronous result: %d %s", syncResult.Code, syncResult.Body)
+			}
+			accepted := submit("respond-async")
+			var status processes.Status
+			if accepted.Code != 201 || json.Unmarshal(accepted.Body.Bytes(), &status) != nil || status.Status != "successful" || status.JobID == "" {
+				t.Fatalf("submission: %d %s", accepted.Code, accepted.Body)
+			}
+			req := httptest.NewRequest(http.MethodGet, accepted.Header().Get("Location")+"/results", nil)
+			result := httptest.NewRecorder()
+			handler.ServeHTTP(result, req)
+			if result.Code != 200 || result.Body.String() != syncResult.Body.String() {
+				t.Fatalf("stored result: %d %s, want %s", result.Code, result.Body, syncResult.Body)
+			}
+		})
+	}
+}
 
 func TestEchoJobLifecycleAndOwnership(t *testing.T) {
 	jobs := &echoJobs{inputURL: "https://example.invalid/processapi/input"}

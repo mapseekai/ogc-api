@@ -16,9 +16,11 @@ import (
 // Inputs preserve inline/qualified/reference encodings. The library never dereferences
 // input URLs; an external validator/executor applies the deployment's URL policy.
 type Execute struct {
-	Inputs   map[string]json.RawMessage `json:"inputs,omitempty"`
-	Outputs  map[string]Output          `json:"outputs,omitempty"`
-	Response string                     `json:"response,omitempty"`
+	Inputs map[string]json.RawMessage `json:"inputs,omitempty"`
+	// Outputs selects all declared outputs when nil. An empty map selects
+	// none and must survive JSON storage as an explicit empty object.
+	Outputs  map[string]Output `json:"outputs,omitzero"`
+	Response string            `json:"response,omitempty"`
 }
 
 // Output selects a format and a value/reference transmission mode.

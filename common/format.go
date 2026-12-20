@@ -49,8 +49,9 @@ func Negotiate(accept, format string, offered []string) (string, error) {
 			}
 			matches := true
 			for name, value := range candidate.params {
-				if mediaParams[name] != value {
+				if actual, ok := mediaParams[name]; !ok || actual != value {
 					matches = false
+					break
 				}
 			}
 			if !matches {
@@ -123,7 +124,14 @@ func parseAccept(raw string) ([]mediaRange, error) {
 				continue
 			}
 		}
-		media, params, err := mime.ParseMediaType(strings.TrimSpace(raw[start:i]))
+		item := strings.TrimSpace(raw[start:i])
+		start = i + 1
+		// RFC 9110 section 5.6.1.2 permits empty list elements. The header byte
+		// limit above bounds the number we can skip.
+		if item == "" {
+			continue
+		}
+		media, params, err := mime.ParseMediaType(item)
 		if err != nil || !strings.Contains(media, "/") {
 			return nil, notAcceptable()
 		}
@@ -136,7 +144,6 @@ func parseAccept(raw string) ([]mediaRange, error) {
 			delete(params, "q")
 		}
 		ranges = append(ranges, mediaRange{media: media, params: params, quality: quality})
-		start = i + 1
 	}
 	return ranges, nil
 }

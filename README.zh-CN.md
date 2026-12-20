@@ -22,6 +22,8 @@ GOWORK=off go get github.com/mapseekai/ogc-api@v0.2.0
 
 [发行说明](docs/release-v0.2.0.zh-CN.md)列出了升级步骤和支持范围。部署前请查看[已知问题](KNOWN_ISSUES.zh-CN.md)和[发布标准](docs/release-policy.zh-CN.md)。WFS 和 WCS 提供只读操作，暂不支持要素写入。库的测试结果不代表具体服务取得 OGC 认证。
 
+使用开发分支源码时，请参阅[v0.2.1 发行说明（尚未发布）](docs/release-v0.2.1.zh-CN.md)，核对作业存储与 HTTP 协商行为的变化。
+
 ## 协议与接入
 
 <!-- compatibility:start -->

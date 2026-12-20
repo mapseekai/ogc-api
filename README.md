@@ -71,6 +71,8 @@ GOWORK=off go get github.com/mapseekai/ogc-api@v0.2.0
 
 Import a package such as `github.com/mapseekai/ogc-api/api`. The module root has no Go package. See the [v0.2.0 release notes](docs/release-v0.2.0.md) for upgrade instructions.
 
+If you build from source, see the [v0.2.1 release notes (unreleased)](docs/release-v0.2.1.md) for changes to stored jobs and HTTP negotiation.
+
 This program reads a landing page without opening a socket. Save it as `main.go` and run `go run main.go`. It prints `200 Roads`.
 
 ```go

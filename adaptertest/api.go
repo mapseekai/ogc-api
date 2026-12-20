@@ -172,6 +172,24 @@ func RunAPI(t *testing.T, start APIFactory) {
 		}
 	})
 	t.Run("repeated header lines", func(t *testing.T) {
+		for _, tc := range []struct {
+			lines []string
+			want  int
+		}{
+			{[]string{common.JSON, ""}, 200},
+			{[]string{"", common.JSON}, 200},
+			{[]string{"text/html", "", common.JSON}, 200},
+			{[]string{"text/html,,", common.JSON}, 200},
+			{[]string{"", `application/json;profile="a,b"`, common.JSON}, 200},
+			{[]string{"*/*", "", "application/json;q=0"}, 406},
+			{[]string{"application/json;q=0", `application/json;profile=""`}, 406},
+			{[]string{", ,"}, 406},
+		} {
+			reply, _ := call("GET", "/ogc/collections", "", http.Header{"Accept": tc.lines})
+			if reply.StatusCode != tc.want {
+				t.Errorf("Accept %q: got %d, want %d", tc.lines, reply.StatusCode, tc.want)
+			}
+		}
 		reply, _ := call("GET", "/ogc/collections", "", http.Header{"Accept": {"text/html", common.JSON}})
 		if reply.StatusCode != 200 {
 			t.Errorf("second acceptable type: %d", reply.StatusCode)
@@ -183,6 +201,13 @@ func RunAPI(t *testing.T, start APIFactory) {
 		reply, _ = call("POST", "/ogc/processes/echo/execution", `{"inputs":{"message":"hello"}}`, http.Header{"Prefer": {"wait=1", "respond-async"}})
 		if reply.StatusCode != 201 || reply.Header.Get("Preference-Applied") != "respond-async" {
 			t.Errorf("second preference: %d %v", reply.StatusCode, reply.Header)
+		}
+	})
+
+	t.Run("empty async preference value", func(t *testing.T) {
+		reply, _ := call("POST", "/ogc/processes/echo/execution", `{"inputs":{"message":"hello"}}`, http.Header{"Prefer": {"wait=1", `Respond-Async = ""; key=value`}})
+		if reply.StatusCode != 201 || reply.Header.Get("Preference-Applied") != "respond-async" || !strings.HasSuffix(reply.Header.Get("Location"), "/jobs/job-1") {
+			t.Fatal(reply.StatusCode, reply.Header)
 		}
 	})
 

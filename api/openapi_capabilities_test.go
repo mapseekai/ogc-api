@@ -17,6 +17,42 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 )
 
+func TestProcessOpenAPIOutputSelectionAndPreference(t *testing.T) {
+	jobs := &jobService{}
+	service := echoProcess()
+	service.Submitter = jobs
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Processes = []processes.Service{service}
+	c.Jobs = &processes.Jobs{Reader: jobs}
+	_, body, _ := read(t, engine(t, c, 1), api.Input{Method: "GET", EscapedPath: "/ogc/api"})
+	var doc struct {
+		Paths map[string]struct {
+			Post struct {
+				RequestBody struct {
+					Content map[string]struct {
+						Schema struct {
+							Properties map[string]struct{ Description string }
+						}
+					}
+				}
+				Responses map[string]struct{ Headers map[string]json.RawMessage }
+			}
+		}
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	op := doc.Paths["/processes/{processId}/execution"].Post
+	desc := op.RequestBody.Content[common.JSON].Schema.Properties["outputs"].Description
+	if !strings.Contains(desc, "{}") {
+		t.Errorf("missing empty selection semantics: %q", desc)
+	}
+	headers := op.Responses["201"].Headers
+	if headers["Location"] == nil || headers["Preference-Applied"] == nil {
+		t.Errorf("missing submission headers: %s", headers)
+	}
+}
+
 func TestMapAndCoverageDiscoveryPaths(t *testing.T) {
 	c := catalog(&memoryFeatures{}, tileReader("tile"))
 	c.Map = &maps.Service{Formats: []string{"image/png"}, Renderer: maps.RendererFunc(func(context.Context, maps.Request) (maps.Result, error) { return maps.Result{}, nil })}

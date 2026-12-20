@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"net/textproto"
@@ -185,7 +186,9 @@ func resultDocument(ctx context.Context, results Results, maxBytes int) ([]byte,
 			}
 			reader := &response.Reader{Context: ctx, Source: value.Content.Body, Length: value.Content.Length}
 			var err error
-			data, err = io.ReadAll(io.LimitReader(reader, remaining+1))
+			// Probe one byte beyond the budget without overflowing at MaxInt64.
+			readLimit := min(remaining, math.MaxInt64-1) + 1
+			data, err = io.ReadAll(io.LimitReader(reader, readLimit))
 			if err != nil {
 				return nil, err
 			}

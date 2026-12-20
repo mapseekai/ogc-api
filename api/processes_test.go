@@ -26,6 +26,8 @@ func TestDismissPreconditions(t *testing.T) {
 		{"unknown", "missing", "echo", "image/png", 404, 0},
 		{"hidden", "job-1", "private", "image/png", 404, 0},
 		{"unacceptable", "job-1", "echo", "image/png", 406, 0},
+		{"excluded plain JSON", "job-1", "echo", `application/json;q=0, application/json;profile=""`, 406, 0},
+		{"empty list element", "job-1", "echo", ", application/json, ", 200, 1},
 		{"cancelled", "job-1", "echo", common.JSON, 408, 0},
 		{"valid", "job-1", "echo", common.JSON, 200, 1},
 	} {
@@ -66,6 +68,12 @@ func TestExecutionPreferenceDispatch(t *testing.T) {
 		{"requested", `wait=1, RESPOND-ASYNC; x="a,b"`, "both", 201, "respond-async"},
 		{"async only", "respond-async", "async", 201, "respond-async"},
 		{"sync only", "respond-async", "sync", 200, ""},
+		{"empty value", `respond-async=""`, "both", 201, "respond-async"},
+		{"optional whitespace", `wait=1, Respond-Async = ""; key="a,b"`, "both", 201, "respond-async"},
+		{"nonempty value", `respond-async="yes"`, "both", 200, ""},
+		{"non ASCII token", "re\u017fpond-async", "both", 200, ""},
+		{"non ASCII async only", "re\u017fpond-async", "async", 201, ""},
+		{"empty value sync only", `respond-async=""`, "sync", 200, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			jobs := &jobService{}

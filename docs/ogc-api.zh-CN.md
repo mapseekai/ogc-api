@@ -128,9 +128,11 @@ WMTS 目录和新 Tiles 目录各自处理标准语义，复用同一后端能�
 
 `Executor` 是同步能力，`Submitter` 是外部异步提交能力。二者可以分别实现。请求通过 `Prefer: respond-async` 选择已发布的异步能力；同步专用服务忽略不适用的偏好。异步提交返回 201、`Location` 和作业状态。异步执行必须脱离提交请求 Context，由外部系统负责持久化、并发限制和恢复。
 
+省略 `outputs` 表示选择全部已声明的输出。只执行过程、不需要任何输出时，请传入 `"outputs":{}`，文档模式会返回 `{}`。存储 `processes.Execute` 时，请保留 nil 和非 nil 空 map 的区别。详见[作业迁移说明](release-v0.2.1.zh-CN.md)。
+
 省略 `OutputTransmission` 或传入空列表时，`Service.Normalize` 在 `Prepare` 前后都默认使用 `value`。允许通过链接返回结果时，需显式声明 `reference`。
 
-同时支持同步和异步时，`Prefer: wait=1, respond-async` 会创建作业。扩展值 `Prefer: example="alpha, respond-async, beta"` 中的引号内容不会触发异步执行。仅支持异步的过程总会提交作业。引擎只在采纳异步偏好时返回 `Preference-Applied: respond-async`。
+同时支持同步和异步时，`Prefer: wait=1, respond-async` 和 `Prefer: respond-async=""` 都会创建作业。偏好名称必须使用 ASCII 字符。扩展值 `Prefer: example="alpha, respond-async, beta"` 中的引号内容不会触发异步执行。仅支持异步的过程总会提交作业。引擎只在采纳异步偏好时返回 `Preference-Applied: respond-async`。
 
 | 返回选择 | 协议表示 |
 | --- | --- |
@@ -148,7 +150,7 @@ WMTS 目录和新 Tiles 目录各自处理标准语义，复用同一后端能�
 
 提交执行请求时指定未知输出，客户端会收到 400。读取 `/jobs/{id}/results` 时，若保存的输出已从过程声明中移除，引擎返回 500。可在服务端查看 `Plan.ProtocolError`，对照持久化的输出选择与当前过程声明。
 
-发送 `DELETE /jobs/{id}` 时请带上 `Accept: application/json`。作业不存在或不可见时返回 404。对可见作业，如果客户端不接受 JSON，引擎返回 406，不调用 `Dismiss`。引擎在调用前还会检查请求上下文。若请求发出后连接中断，重试前请先查询作业状态。
+发送 `DELETE /jobs/{id}` 时请带上 `Accept: application/json`。作业不存在或不可见时返回 404。对可见作业，如果客户端不接受 JSON，引擎返回 406，不调用 `Dismiss`。例如，`Accept: application/json;q=0, application/json;profile=""` 要求显式提供空值 `profile`，排除了普通 JSON。引擎在调用前还会检查请求上下文。若请求发出后连接中断，重试前请先查询作业状态。
 
 ## 原子替换后端
 

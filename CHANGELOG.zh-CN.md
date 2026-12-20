@@ -4,6 +4,12 @@
 
 ## 未发布
 
+[v0.2.1 发行说明（尚未发布）](docs/release-v0.2.1.zh-CN.md)
+
+- 媒体参数即使值为空也必须匹配。忽略 `Accept` 列表空项，保留 `q=0` 排除规则。
+- `Prefer: respond-async=""` 与 `respond-async` 等价。偏好名称只匹配 ASCII 字符。OpenAPI 说明了可选的 `Preference-Applied` 响应头。
+- JSON 存储保留显式 `"outputs":{}`。设置 `MaxDocumentBytes = math.MaxInt` 时，结果文档仍保留流的完整内容。
+- 流失败测试会等待并发名额恢复，允许结束观察器先返回、引擎再释放名额。
 - 撤销作业前检查 JSON 协商结果和请求上下文。仅将独立的 `respond-async` 识别为异步偏好，采纳后才回写响应头。
 - `datetime` 和 WFS 时间戳拒绝会丢失纳秒以下精度的值，并校验小时、时区偏移及小数分隔符。
 - `Service.Normalize` 在输出传输列表为空时默认使用 `value`。保存的输出选择失效时返回 500，客户端提交无效选择时仍返回 400。

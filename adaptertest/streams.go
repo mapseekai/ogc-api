@@ -94,12 +94,30 @@ func RunStreamFailures(t *testing.T, start Factory) {
 			if closes.Load() != 1 {
 				t.Fatalf("stream closed %d times", closes.Load())
 			}
-			// Completion must release the admission slot even after socket failures.
-			result, _ := request(t, &http.Client{Timeout: 5 * time.Second}, "GET", base+"/wmts?SERVICE=WMTS&REQUEST=GetCapabilities")
-			if result.StatusCode != 200 {
-				t.Fatalf("failed stream leaked admission slot: %d", result.StatusCode)
-			}
+			waitForAdmission(t, base)
 		})
+	}
+}
+
+// The finish observer runs just before the engine releases the slot.
+// Retry only a temporary admission rejection within the original request budget.
+func waitForAdmission(t *testing.T, base string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	client := &http.Client{}
+	for {
+		client.Timeout = time.Until(deadline)
+		if client.Timeout <= 0 {
+			t.Fatal("failed stream leaked admission slot")
+		}
+		result, _ := request(t, client, http.MethodGet, base+"/wmts?SERVICE=WMTS&REQUEST=GetCapabilities")
+		if result.StatusCode == http.StatusOK {
+			return
+		}
+		if result.StatusCode != http.StatusServiceUnavailable || result.Header.Get("Retry-After") == "" {
+			t.Fatalf("unexpected capabilities response after stream failure: %d", result.StatusCode)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
