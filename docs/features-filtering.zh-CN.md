@@ -112,13 +112,15 @@ Basic CQL2 逻辑、标准比较和空值测试默认支持。`IS NULL` / `IS NO
 
 ## 验证命令
 
+以下单独运行的模糊测试命令在各版本上都使用次数预算。CI 预算和失败重放步骤见[模糊测试说明](dependency-baseline.zh-CN.md#运行和排查模糊测试)。
+
 ```sh
 make tools
 make fmt
 ./scripts/check.sh --consumers
 go test -race -count=1 ./cql2 ./features ./api
-go test -run='^$' -fuzz='^FuzzParse$' -fuzztime=10s -parallel=2 ./cql2
-go test -run='^$' -fuzz='^FuzzParseQuery$' -fuzztime=5s -parallel=2 ./features
+go test -run='^$' -fuzz='^FuzzParse$' -fuzztime=30000x -parallel=2 ./cql2
+go test -run='^$' -fuzz='^FuzzParseQuery$' -fuzztime=100000x -parallel=2 ./features
 go test -run='^$' -bench=BenchmarkParse -benchmem ./cql2
 ```
 

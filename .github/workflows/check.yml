@@ -40,6 +40,19 @@ jobs:
       - name: Check exported Go API against the published release
         if: matrix.go == '1.27.x'
         run: make apidiff
+      - name: Preserve failed check and fuzz evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: check-go-${{ matrix.go }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            .artifacts/check/report.json
+            .artifacts/check/check-runner.log
+            .artifacts/check/fuzz-*.log
+            .artifacts/check/corpus/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14
 
   minimum-core:
     runs-on: ubuntu-latest

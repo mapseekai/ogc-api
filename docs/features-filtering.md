@@ -76,13 +76,15 @@ Use [filter-crs](features-crs.md) for geometry literals. Declare extra systems i
 
 ## Run the checks
 
+The standalone fuzz commands use execution counts on all toolchains. See [fuzz checks](dependency-baseline.md#run-and-diagnose-fuzz-checks) for CI budgets and failure replay.
+
 ```sh
 make tools
 make fmt
 ./scripts/check.sh --consumers
 go test -race -count=1 ./cql2 ./features ./api
-go test -run='^$' -fuzz='^FuzzParse$' -fuzztime=10s -parallel=2 ./cql2
-go test -run='^$' -fuzz='^FuzzParseQuery$' -fuzztime=5s -parallel=2 ./features
+go test -run='^$' -fuzz='^FuzzParse$' -fuzztime=30000x -parallel=2 ./cql2
+go test -run='^$' -fuzz='^FuzzParseQuery$' -fuzztime=100000x -parallel=2 ./features
 go test -run='^$' -bench=BenchmarkParse -benchmem ./cql2
 ```
 
