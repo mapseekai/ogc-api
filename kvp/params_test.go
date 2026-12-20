@@ -191,6 +191,22 @@ func TestDecodedListItemsAndBudgets(t *testing.T) {
 	}
 }
 
+func TestLastValueRetainsBudgetAndListBoundaries(t *testing.T) {
+	raw := "coVERAGE=old&COVERAGE=a%2Cb"
+	p, err := kvp.Parse(raw, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := p.WithLastValues()
+	items, present, err := last.List("COVERAGE")
+	if err != nil || !present || !slices.Equal(items, []string{"a,b"}) || last.CheckUppercase() != nil {
+		t.Fatal(items, present, err)
+	}
+	if p.CheckUppercase() == nil || p.Unique("coverage") == nil || last.CheckLimits(owscore.Limits{MaxParameters: 1}) == nil || last.RawQuery() != raw {
+		t.Fatal("input or charged budget changed")
+	}
+}
+
 func FuzzParse(f *testing.F) {
 	for _, s := range []string{"SERVICE=WMS&STYLES=", "a=1&a=2", "a=%2C,%252F", "%", ""} {
 		f.Add(s)

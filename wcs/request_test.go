@@ -108,6 +108,7 @@ func FuzzGetCoverageKVP(f *testing.F) {
 		return response.Bytes("image/tiff", []byte("data")), nil
 	})
 	f.Add(validQuery)
+	f.Add(validQuery + "&Width=2&RESX=")
 	f.Add(coverageQuery + "&BBOX=%2C-42,151,-41&RESX=1e999&RESY=1")
 	f.Fuzz(func(t *testing.T, rawQuery string) {
 		plan := service.Handle(t.Context(), http.MethodGet, rawQuery)

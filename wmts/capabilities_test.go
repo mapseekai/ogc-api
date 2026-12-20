@@ -14,6 +14,99 @@ import (
 	"github.com/mapseekai/ogc-api/wmts"
 )
 
+func TestFixedResourceQuery(t *testing.T) {
+	_, tiles := demo.Catalogs()
+	tpl := wmts.Template{Pattern: "/tiles/{Layer}/{TileMatrixSet}/{TileMatrix}/{TileRow}/{TileCol}.png", Operation: owscore.GetTile, Fixed: map[string]string{"FORMAT": "image/png", "STYLE": "default"}, FixedQuery: "style=default&rev=42&label=雪%25%26"}
+	router, err := wmts.NewRouter([]wmts.Template{tpl}, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := wmts.CapabilitiesOptions{Endpoint: "https://example.test/wmts", PublicBaseURL: "https://example.test", Router: router}
+	data, err := wmts.EncodeCapabilities(tiles, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Resources []struct {
+			Template string `xml:"template,attr"`
+		} `xml:"Contents>Layer>ResourceURL"`
+	}
+	if err = xml.Unmarshal(data, &doc); err != nil || len(doc.Resources) == 0 || !bytes.Contains(data, []byte("style=default&amp;rev=42&amp;")) {
+		t.Fatalf("%v %s", err, data)
+	}
+	raw := doc.Resources[0].Template
+	if !strings.HasSuffix(raw, "?style=default&rev=42&label=%E9%9B%AA%25%26") {
+		t.Fatal(raw)
+	}
+	path, query, _ := strings.Cut(strings.TrimPrefix(raw, opts.PublicBaseURL), "?")
+	path = strings.NewReplacer("{TileMatrixSet}", "local", "{TileMatrix}", "L00", "{TileRow}", "0", "{TileCol}", "0").Replace(path)
+	req, err := router.Match(path, query)
+	if err != nil || req.Tile.Style != "default" {
+		t.Fatal(req, err)
+	}
+	if _, err = tiles.ValidateTile(t.Context(), req.Tile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = router.Match(path, "rev=43"); err == nil {
+		t.Fatal("fixed query overridden")
+	}
+	for _, base := range []string{"https://example.test/?x=1", "https://example.test/#x", "https://user@example.test", "relative"} {
+		bad := opts
+		bad.PublicBaseURL = base
+		if _, err = wmts.EncodeCapabilities(tiles, bad); err == nil {
+			t.Fatal(base)
+		}
+	}
+	opts.Limits.MaxCapabilitiesBytes = len(data) - 1
+	if _, err = wmts.EncodeCapabilities(tiles, opts); err == nil {
+		t.Fatal("over budget")
+	}
+	for _, bad := range []string{"style=night", "rev=1&Rev=2", "r=%zz", "a={Layer}", "a=%7BLayer%7D", "rev=x#fragment", "a=%00", "tilecol=1", "a=b&&d=f", "?a=b", "rev=x%0A", "access_token=value", "%6Bey=value", "service=WMTS"} {
+		t.Run(bad, func(t *testing.T) {
+			tc := tpl
+			tc.FixedQuery = bad
+			if _, err := wmts.NewRouter([]wmts.Template{tc}, owscore.Limits{}); err == nil {
+				t.Fatal("invalid query accepted")
+			}
+		})
+	}
+}
+
+func TestFixedQueryDimensionMatchesTileValidation(t *testing.T) {
+	_, catalog := demo.Catalogs()
+	layer := catalog.Layers["world"]
+	layer.Dimensions = map[string]owscore.Dimension{"Time": {Default: "2026-01-01", Values: []string{"2026-01-01"}}}
+	catalog.Layers["world"] = layer
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{{"wrong", false}, {"2026-01-01", true}, {"default", true}} {
+		t.Run(tc.value, func(t *testing.T) {
+			query := "tIME=" + tc.value + "&rev=42"
+			router, err := wmts.NewRouter([]wmts.Template{{
+				Pattern:   "/tiles/{Layer}/{Style}/{TileMatrixSet}/{TileMatrix}/{TileRow}/{TileCol}.png",
+				Operation: owscore.GetTile, Fixed: map[string]string{"FORMAT": "image/png"}, FixedQuery: query,
+			}}, owscore.Limits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := wmts.EncodeCapabilities(catalog, wmts.CapabilitiesOptions{Endpoint: "https://example.test/wmts", PublicBaseURL: "https://example.test", Router: router})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := router.Match("/tiles/world/default/local/L00/0/0.png", query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, tileErr := catalog.ValidateTile(t.Context(), req.Tile)
+			published := bytes.Contains(doc, []byte("tIME="+tc.value+"&amp;rev=42"))
+			if published != tc.valid || (tileErr == nil) != tc.valid {
+				t.Fatalf("published=%t, tile error=%v", published, tileErr)
+			}
+		})
+	}
+}
+
 func TestUnknownFixedMatrixIsNotAdvertised(t *testing.T) {
 	_, tiles := demo.Catalogs()
 	router, err := wmts.NewRouter([]wmts.Template{{

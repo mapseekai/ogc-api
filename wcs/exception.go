@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/mapseekai/ogc-api/exception"
 	"github.com/mapseekai/ogc-api/internal/xmlutil"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/response"
@@ -20,25 +21,44 @@ const (
 	exceptionFallback  = `<?xml version="1.0" encoding="UTF-8"?><ServiceExceptionReport xmlns="http://www.opengis.net/ogc" version="1.2.0"><ServiceException code="NoApplicableCode">The service could not complete the request</ServiceException></ServiceExceptionReport>`
 )
 
-func exceptionPlan(status int, err error) *response.Plan {
+// EncodeException applies the same policy as Service.Handle to an early host
+// failure. Invalid policy output or an oversized report produces a bounded
+// generic 500. The caller owns the plan and must finish it.
+func EncodeException(err error, policy exception.Policy) *response.Plan {
+	return exceptionPlan(0, err, policy)
+}
+
+func exceptionPlan(status int, err error, policy exception.Policy) *response.Plan {
 	e := owscore.PublicError(err)
 	code, defaultStatus := classifyException(e)
 	if status == 0 {
 		status = defaultStatus
 	}
-	w := xmlutil.New(64 << 10)
-	w.Start("ServiceExceptionReport", xmlutil.A("xmlns", exceptionNamespace), xmlutil.A("version", "1.2.0"))
-	attrs := []xmlutil.Attr{xmlutil.A("code", string(code))}
-	if e.Locator != "" {
-		attrs = append(attrs, xmlutil.A("locator", e.Locator))
+	d := exception.Details{Code: string(code), Status: status, IncludeLocator: e.Locator != "", Locator: e.Locator, ContentType: ExceptionMediaType, Message: e.Message}
+	version := policy.Version
+	if version == "" {
+		version = "1.2.0"
 	}
-	w.Element("ServiceException", e.Message, attrs...)
-	w.End()
-	data, encodeErr := w.Bytes()
+	var data []byte
+	encodeErr := policy.Validate(owscore.WCS)
+	if encodeErr == nil {
+		d, encodeErr = policy.Apply(owscore.Meta{Protocol: owscore.WCS, Version: Version, Binding: owscore.KVP}, e.Kind, d)
+	}
+	if encodeErr == nil {
+		w := xmlutil.New(64 << 10)
+		w.Start("ServiceExceptionReport", xmlutil.A("xmlns", exceptionNamespace), xmlutil.A("version", version))
+		attrs := []xmlutil.Attr{xmlutil.A("code", d.Code)}
+		if d.IncludeLocator {
+			attrs = append(attrs, xmlutil.A("locator", d.Locator))
+		}
+		w.Element("ServiceException", d.Message, attrs...)
+		w.End()
+		data, encodeErr = w.Bytes()
+	}
 	if encodeErr != nil {
-		status, data = http.StatusInternalServerError, []byte(exceptionFallback)
+		d.Status, d.ContentType, data = http.StatusInternalServerError, ExceptionMediaType, []byte(exceptionFallback)
 	}
-	plan := response.New(status, response.Bytes(ExceptionMediaType, data))
+	plan := response.New(d.Status, response.Bytes(d.ContentType, data))
 	plan.ProtocolError = e
 	plan.Headers["Cache-Control"] = "no-store"
 	return plan

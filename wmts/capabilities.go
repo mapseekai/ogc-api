@@ -52,6 +52,9 @@ func EncodeCapabilitiesWithMetadata(c Catalog, options CapabilitiesOptions, meta
 	if err := metadata.Validate(c); err != nil {
 		return nil, err
 	}
+	if options.Router != nil && options.Router.hasQuery && !validResourceBase(options.PublicBaseURL) {
+		return nil, fmt.Errorf("fixed REST queries require a public HTTP(S) base URL without credentials, query or fragment")
+	}
 	w := xmlutil.New(options.Limits.Defaults().MaxCapabilitiesBytes)
 	attrs := []xmlutil.Attr{
 		xmlutil.A("xmlns", Namespace), xmlutil.A("xmlns:ows", OWSNamespace),

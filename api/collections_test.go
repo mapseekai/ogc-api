@@ -18,6 +18,147 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 )
 
+func TestStandaloneCollectionDocumentsMatchEngine(t *testing.T) {
+	const id = "a/b"
+	catalog := directoryCatalog(nil, id, "next")
+	e := engine(t, catalog, 1)
+	opts := api.CollectionDocumentOptions{BaseURL: catalog.BaseURL}
+	metadata := common.Collection{ID: id, ItemType: "feature"}
+	single, err := api.EncodeCollection(metadata, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, want, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/a%2Fb"})
+	if status != 200 || string(single) != string(want) {
+		t.Fatalf("description: %d, %s, want %s", status, single, want)
+	}
+
+	next, matched := uint64(1), uint64(2)
+	opts.PageFormat = "json"
+	page, err := api.EncodeCollectionPage(api.CollectionPage{Collections: []common.Collection{metadata}, NextOffset: &next, NumberMatched: &matched},
+		api.CollectionQuery{Limit: 1}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, want, _ = read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections", RawQuery: "limit=1&offset=0&f=json"})
+	if status != 200 || string(page) != string(want) {
+		t.Fatalf("page: %d, %s, want %s", status, page, want)
+	}
+}
+
+func TestStandaloneCollectionDocumentsUseAuthorizedPublicView(t *testing.T) {
+	const group = "https://example.test/groups/east/ogc"
+	const otherGroup = "https://example.test/groups/west/ogc"
+	next, previous, zero := uint64(1), uint64(0), uint64(0)
+	opts := api.CollectionDocumentOptions{BaseURL: group + "/", PreserveEmptyText: true}
+	metadata := common.Collection{ID: "a/b%2F", ItemType: "feature", Links: []common.Link{
+		{Href: otherGroup + "/collections/hidden", Rel: "self"},
+		{Href: "https://public.example.test/about", Rel: "about"},
+	}}
+	single, err := api.EncodeCollection(metadata, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var collection common.Collection
+	if err := json.Unmarshal(single, &collection); err != nil {
+		t.Fatal(err)
+	}
+	wantLinks := []common.Link{
+		metadata.Links[1],
+		{Href: group + "/collections/a%2Fb%252F", Rel: "self", Type: common.JSON},
+		{Href: group + "/collections", Rel: "parent", Type: common.JSON},
+		{Href: group + "/collections/a%2Fb%252F/items", Rel: "items", Type: common.GeoJSON},
+	}
+	if !reflect.DeepEqual(collection.Links, wantLinks) || collection.ID != metadata.ID || !strings.Contains(string(single), `"title":""`) || !strings.Contains(string(single), `"description":""`) {
+		t.Fatal("unexpected public metadata", string(single))
+	}
+	if metadata.Links[0].Href != otherGroup+"/collections/hidden" || strings.Contains(string(single), "hidden") {
+		t.Fatal("source changed or stale routing links leaked", string(single), metadata)
+	}
+
+	empty, err := api.EncodeCollectionPage(api.CollectionPage{NextOffset: &next, NumberMatched: &zero},
+		api.CollectionQuery{Limit: 2}, api.CollectionDocumentOptions{BaseURL: otherGroup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var page directoryDocument
+	if err := json.Unmarshal(empty, &page); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(empty), `"collections":[]`) || page.NumberMatched == nil || *page.NumberMatched != 0 || !strings.Contains(string(empty), `"numberReturned":0`) {
+		t.Fatal("empty page lost array or explicit counts", string(empty))
+	}
+	assertDirectoryLinks(t, page, "1", "")
+	for _, link := range page.Links {
+		if !strings.HasPrefix(link.Href, otherGroup+"/collections?") {
+			t.Fatal("wrong publication base", link.Href)
+		}
+	}
+	opts.OmitLinks = []string{"about", "self", "parent", "items", "next"}
+	opts.OmitTitle = true
+	opts.OmitNumberReturned = true
+	opts.OmitNumberMatched = true
+	next = 3
+	filtered, err := api.EncodeCollectionPage(api.CollectionPage{
+		Collections: []common.Collection{metadata}, NextOffset: &next, PreviousOffset: &previous, NumberMatched: &next,
+	}, api.CollectionQuery{Limit: 2, Offset: 2}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(filtered, &page); err != nil {
+		t.Fatal(err)
+	}
+	wantPrev := common.Link{Href: group + "/collections?limit=2&offset=0", Rel: "prev", Type: common.JSON}
+	if !reflect.DeepEqual(page.Links, []common.Link{wantPrev}) || len(page.Collections) != 1 ||
+		!strings.Contains(string(filtered), `"links":[]`) || strings.Contains(string(filtered), `"title"`) ||
+		strings.Contains(string(filtered), `"numberMatched"`) || strings.Contains(string(filtered), `"numberReturned"`) {
+		t.Fatal("unexpected optional fields", string(filtered))
+	}
+	paged, err := api.EncodeCollectionPage(api.CollectionPage{}, api.CollectionQuery{Limit: 1}, opts)
+	if err != nil || !strings.Contains(string(paged), `"links":[]`) {
+		t.Fatal("empty link list must be an array", string(paged), err)
+	}
+}
+
+func TestStandaloneCollectionDocumentValidation(t *testing.T) {
+	opts := api.CollectionDocumentOptions{BaseURL: "https://example.test/ogc"}
+	zero, one := uint64(0), uint64(1)
+	a := common.Collection{ID: "a"}
+	query := api.CollectionQuery{Limit: 2, Offset: 1}
+	for _, tc := range []struct {
+		name string
+		page api.CollectionPage
+	}{
+		{"duplicate ID", api.CollectionPage{Collections: []common.Collection{a, a}}},
+		{"invalid ID", api.CollectionPage{Collections: []common.Collection{{ID: ".."}}}},
+		{"not advancing", api.CollectionPage{NextOffset: &one}},
+		{"not going backwards", api.CollectionPage{PreviousOffset: &one}},
+		{"too many results", api.CollectionPage{Collections: []common.Collection{a, {ID: "b"}, {ID: "c"}}}},
+		{"underreported count", api.CollectionPage{Collections: []common.Collection{a}, NumberMatched: &zero}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if data, err := api.EncodeCollectionPage(tc.page, query, opts); err == nil || data != nil {
+				t.Fatalf("accepted invalid page: %s, %v", data, err)
+			}
+		})
+	}
+	opts.Limits.MaxDocumentBytes = 50
+	if data, err := api.EncodeCollection(a, opts); err == nil || data != nil {
+		t.Fatal("generated description exceeded budget", string(data), err)
+	}
+	if data, err := api.EncodeCollectionPage(api.CollectionPage{}, query, opts); err == nil || data != nil {
+		t.Fatal("generated page exceeded budget", string(data), err)
+	}
+	opts.Limits = api.Limits{MaxQueryBytes: 8}
+	if data, err := api.EncodeCollectionPage(api.CollectionPage{}, query, opts); err == nil || data != nil {
+		t.Fatal("generated page link exceeded query budget", string(data), err)
+	}
+	opts.BaseURL += "?"
+	if data, err := api.EncodeCollection(a, opts); err == nil || data != nil {
+		t.Fatal("accepted query in publication URL", string(data), err)
+	}
+}
+
 func TestStaticCollectionPaginationAndLegacyPolicy(t *testing.T) {
 	catalog := directoryCatalog(nil, "a", "b", "c", "d")
 	e := engine(t, catalog, 8)

@@ -41,6 +41,40 @@ func ParseQuery(raw string, maxBytes, maxParameters int) (Query, error) {
 	if err != nil {
 		return nil, Invalid("query")
 	}
+	return singleQuery(values)
+}
+
+// QueryFromValues validates already-decoded, case-sensitive parameters and
+// returns a new Query. Each key must have exactly one value, which may be empty.
+// Limits must be positive. Count repeated keys once per value, and charge the
+// decoded byte lengths of the key and value for every occurrence. The transport
+// is responsible for bounding raw bytes before decoding.
+func QueryFromValues(values url.Values, maxBytes, maxParameters int) (Query, error) {
+	if maxBytes <= 0 || maxParameters <= 0 {
+		return nil, Invalid("query limits")
+	}
+	if len(values) > maxParameters {
+		return nil, Invalid("query parameter count")
+	}
+	remaining := maxParameters
+	for _, entries := range values {
+		if len(entries) > remaining {
+			return nil, Invalid("query parameter count")
+		}
+		remaining -= len(entries)
+	}
+	for key, entries := range values {
+		for _, value := range entries {
+			if len(key) > maxBytes || len(value) > maxBytes-len(key) {
+				return nil, &Error{Status: 414, Code: "RequestTooLarge", Description: "Query exceeds the configured limit"}
+			}
+			maxBytes -= len(key) + len(value)
+		}
+	}
+	return singleQuery(values)
+}
+
+func singleQuery(values url.Values) (Query, error) {
 	query := make(Query, len(values))
 	for key, values := range values {
 		if key == "" || len(values) != 1 || !utf8.ValidString(key) || !utf8.ValidString(values[0]) {

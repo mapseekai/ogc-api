@@ -3,6 +3,8 @@ package wfs_test
 import (
 	"context"
 	"encoding/xml"
+	"errors"
+	"net/http"
 	"net/url"
 	"reflect"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/mapseekai/ogc-api/cql2"
+	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/wfs"
 )
 
@@ -86,6 +89,18 @@ func TestFESQueriesAndXMLContinuation(t *testing.T) {
 		expr.Args[2].Operator != cql2.Not || expr.Args[2].Args[0].Operator != cql2.IsNull {
 		t.Fatalf("unexpected FES expression: %#v", expr)
 	}
+	options := cql2.Options{
+		Properties:          map[string]cql2.Type{"grade": cql2.Integer, "lane/side": cql2.String, "label": cql2.String},
+		QuotedPropertyNames: true,
+	}
+	text, err := cql2.EncodeText(*expr, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := cql2.Parse(text, cql2.Text, options)
+	if err != nil || !reflect.DeepEqual(decoded, *expr) {
+		t.Fatalf("FES round trip %q: %#v, %v", text, decoded, err)
+	}
 }
 
 func TestResourceIDSelection(t *testing.T) {
@@ -116,6 +131,201 @@ func TestResourceIDSelection(t *testing.T) {
 		}
 	}
 	request(t, engine, wfs.Input{Method: "GET", RawQuery: parameters + "GetFeature&TYPENAMES=stations&RESOURCEID=" + first}, 400)
+}
+
+func TestXMLFilterMappingOverHTTP(t *testing.T) {
+	const fieldURI = "https://example.test/public?cfg=1&rev=2"
+	const outerURI = "urn:example:outer"
+	bindings := ` xmlns:a="urn:example:outer"`
+	namespaces := "&NAMESPACES=" + url.QueryEscape("xmlns(a,"+outerURI+")")
+	queries := make(chan wfs.Query, 2)
+	nextQuery := func(t *testing.T) wfs.Query {
+		t.Helper()
+		select {
+		case q := <-queries:
+			return q
+		default:
+			t.Fatal("successful HTTP request skipped the Reader")
+			return wfs.Query{}
+		}
+	}
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		queries <- q
+		if q.Filter != nil {
+			return wfs.Page{Features: []wfs.Feature{fixtureFeature()}, NumberMatched: 2}, nil
+		}
+		return wfs.Page{}, nil
+	})
+	cfg.XMLFilter = wfs.XMLFilterMapping{
+		ValueReference: func(_ context.Context, ref wfs.XMLReference) (string, error) {
+			if ref.CollectionID == "roads" && ref.LocalName == "grade" {
+				switch {
+				case ref.NamespaceURI == fieldURI && ref.Text == " a:grade ":
+					return "lane/side", nil
+				case ref.NamespaceURI == outerURI && ref.Text == "a:grade":
+					return "grade", nil
+				}
+			}
+			return "", errors.New("invalid fixture reference")
+		},
+		ResourceID: func(_ context.Context, ref wfs.XMLReference) (wfs.MappedResourceID, error) {
+			if ref.CollectionID == "roads" && ((ref.NamespaceURI == fieldURI && ref.LocalName == "road&7" && ref.Text == "a:road&7") ||
+				(ref.NamespaceURI == outerURI && ref.LocalName == "duplicate")) {
+				return wfs.MappedResourceID{CollectionID: "roads", ID: "road 7/主"}, nil
+			}
+			return wfs.MappedResourceID{}, errors.New("invalid fixture resource ID")
+		},
+	}
+	server := startWFS(t, cfg)
+	filter := `<f:Filter` + fesPrefix + `><f:And>
+<f:PropertyIsEqualTo><f:ValueReference xmlns:a="https://example.test/public?cfg=1&amp;rev=2"> a:gr&#97;de </f:ValueReference><f:Literal>east</f:Literal></f:PropertyIsEqualTo>
+<f:PropertyIsGreaterThan><f:ValueReference>a:grade</f:ValueReference><f:Literal>9007199254740993</f:Literal></f:PropertyIsGreaterThan>
+</f:And></f:Filter>`
+	data, _ := requestHTTP(t, server, post(getRoadsXML+bindings+` count="1"`+getRoadsQuery+`>`+filter+`</wfs:Query></wfs:GetFeature>`), 200)
+	posted := nextQuery(t)
+	requestHTTP(t, server, wfs.Input{Method: http.MethodGet, RawQuery: getRoads + "&COUNT=1" + namespaces + "&FILTER=" + url.QueryEscape(filter)}, 200)
+	if got := nextQuery(t); !reflect.DeepEqual(got, posted) {
+		t.Fatalf("mapped GET and POST differed: %#v vs %#v", got, posted)
+	}
+	if posted.CollectionID != "roads" || posted.Filter == nil || posted.Filter.Operator != cql2.And || len(posted.Filter.Args) != 2 ||
+		posted.Filter.Args[0].Args[0].Property != "lane/side" || posted.Filter.Args[0].Args[1].Literal.Text != "east" ||
+		posted.Filter.Args[1].Args[0].Property != "grade" || posted.Filter.Args[1].Args[0].PropertyType != cql2.Integer ||
+		posted.Filter.Args[1].Args[1].Literal.Number != "9007199254740993" {
+		t.Fatalf("unexpected mapped filter: %+v", posted.Filter)
+	}
+	var page struct {
+		Next string `xml:"next,attr"`
+	}
+	if err := xml.Unmarshal(data, &page); err != nil || !strings.HasPrefix(page.Next, server.URL+"?") {
+		t.Fatalf("invalid mapped continuation: %s (%v)", data, err)
+	}
+	requestHTTP(t, server, wfs.Input{Method: http.MethodGet, RawQuery: strings.TrimPrefix(page.Next, server.URL+"?")}, 200)
+	if got := nextQuery(t); got.StartIndex != 1 || !reflect.DeepEqual(got.Filter, posted.Filter) {
+		t.Fatalf("mapped continuation lost namespace scope: %#v", got)
+	}
+	filter = `<f:Filter` + fesPrefix + `>
+<f:ResourceId xmlns:a="https://example.test/public?cfg=1&amp;rev=2" rid="a:road&amp;7"/>
+<f:ResourceId rid="a:duplicate"/>
+</f:Filter>`
+	t.Run("resource ID bindings", func(t *testing.T) {
+		for _, input := range []wfs.Input{
+			post(getRoadsXML + bindings + getRoadsQuery + `>` + filter + `</wfs:Query></wfs:GetFeature>`),
+			{Method: http.MethodGet, RawQuery: getRoads + namespaces + "&FILTER=" + url.QueryEscape(filter)},
+		} {
+			t.Run(input.Method, func(t *testing.T) {
+				t.Parallel()
+				requestHTTP(t, server, input, 200)
+				got := nextQuery(t)
+				if got.CollectionID != "roads" || got.Filter != nil || !reflect.DeepEqual(got.ResourceIDs, []string{"road 7/主"}) {
+					t.Fatalf("unexpected mapped resource IDs: %#v", got)
+				}
+			})
+		}
+	})
+	filter = `<f:Filter` + fesPrefix + `><f:ResourceId rid="unbound:road"/></f:Filter>`
+	for _, input := range []wfs.Input{
+		post(getRoadsXML + getRoadsQuery + `>` + filter + `</wfs:Query></wfs:GetFeature>`),
+		{Method: http.MethodGet, RawQuery: getRoads + "&FILTER=" + url.QueryEscape(filter)},
+	} {
+		data, media := requestHTTP(t, server, input, 400)
+		assertContains(t, data, `<ows:ExceptionReport`, `locator="FILTER"`)
+		if media != "application/xml" || len(queries) != 0 {
+			t.Fatalf("failed HTTP request produced %q or reached the Reader", media)
+		}
+	}
+}
+
+func TestXMLFilterMappingRejections(t *testing.T) {
+	cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+		t.Fatal("invalid request called the Reader")
+		return wfs.Page{}, nil
+	})
+	var calls int
+	private := owscore.Fail(owscore.Internal, "PRIVATE", "private mapper cause")
+	cfg.XMLFilter = wfs.XMLFilterMapping{
+		ValueReference: func(_ context.Context, ref wfs.XMLReference) (string, error) {
+			calls++
+			switch ref.LocalName {
+			case "unknown":
+				return "unpublished", nil
+			case "oversized":
+				return strings.Repeat("x", 1025), nil
+			case "fail":
+				return "", private
+			default:
+				return "grade", nil
+			}
+		},
+		ResourceID: func(_ context.Context, ref wfs.XMLReference) (wfs.MappedResourceID, error) {
+			calls++
+			switch ref.LocalName {
+			case "other":
+				return wfs.MappedResourceID{CollectionID: "stations", ID: "1"}, nil
+			case "oversized":
+				return wfs.MappedResourceID{CollectionID: "roads", ID: strings.Repeat("x", 1025)}, nil
+			case "f_roads.YQ":
+				return wfs.MappedResourceID{CollectionID: "roads", ID: "b"}, nil
+			default:
+				return wfs.MappedResourceID{}, private
+			}
+		},
+	}
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, selector, locator string
+		calls                   int
+	}{
+		{"unbound field", `<f:PropertyIsNull><f:ValueReference>unknown:label</f:ValueReference></f:PropertyIsNull>`, "FILTER", 0},
+		{"undeclared field", `<f:PropertyIsNull><f:ValueReference>unknown</f:ValueReference></f:PropertyIsNull>`, "FILTER", 1},
+		{"canonical field conflict", `<f:PropertyIsNull><f:ValueReference xmlns:a="https://example.test/schemas/transport">a:label</f:ValueReference></f:PropertyIsNull>`, "FILTER", 1},
+		{"invalid literal after mapping", `<f:PropertyIsEqualTo><f:ValueReference>display</f:ValueReference><f:Literal>east</f:Literal></f:PropertyIsEqualTo>`, "FILTER", 1},
+		{"oversized mapped field", `<f:PropertyIsNull><f:ValueReference>oversized</f:ValueReference></f:PropertyIsNull>`, "FILTER", 1},
+		{"field mapping error", `<f:PropertyIsNull><f:ValueReference>fail</f:ValueReference></f:PropertyIsNull>`, "FILTER", 1},
+		{"namespace conflict", `<f:PropertyIsNull><f:ValueReference xmlns:a="urn:one" xmlns:a="urn:two">a:display</f:ValueReference></f:PropertyIsNull>`, "XML", 0},
+		{"unbound ID", `<f:ResourceId rid="unknown:id"/>`, "FILTER", 0},
+		{"missing ID", `<f:ResourceId/>`, "FILTER", 0},
+		{"cross-collection ID", `<f:ResourceId rid="other"/>`, "FILTER", 1},
+		{"canonical ID conflict", `<f:ResourceId rid="f_roads.YQ"/>`, "FILTER", 1},
+		{"canonical ID from another collection", `<f:ResourceId rid="f_stations.YQ"/>`, "FILTER", 0},
+		{"oversized mapped ID", `<f:ResourceId rid="oversized"/>`, "FILTER", 1},
+		{"ID mapping error", `<f:ResourceId rid="fail"/>`, "FILTER", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls = 0
+			filter := `<f:Filter` + fesPrefix + `>` + tc.selector + `</f:Filter>`
+			for _, input := range []wfs.Input{
+				post(getRoadsXML + getRoadsQuery + `>` + filter + `</wfs:Query></wfs:GetFeature>`),
+				{Method: http.MethodGet, RawQuery: getRoads + "&FILTER=" + url.QueryEscape(filter)},
+			} {
+				locator := tc.locator
+				if input.Method == http.MethodGet {
+					locator = "FILTER"
+				}
+				body, _ := request(t, engine, input, 400)
+				assertContains(t, body, `exceptionCode="InvalidParameterValue"`, `locator="`+locator+`"`)
+				if strings.Contains(string(body), private.Message) || strings.Contains(string(body), private.Locator) {
+					t.Fatalf("mapper diagnostics leaked: %s", body)
+				}
+			}
+			if calls != 2*tc.calls {
+				t.Fatalf("mapper called %d times, want %d", calls, 2*tc.calls)
+			}
+		})
+	}
+	cfg.Limits.MaxQueryBytes = 128
+	engine, err = wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	request(t, engine, post(strings.Repeat("x", 129)), 413)
+	request(t, engine, wfs.Input{Method: http.MethodGet, RawQuery: strings.Repeat("x", 129)}, 414)
+	if calls != 0 {
+		t.Fatalf("oversized input called mapper %d times", calls)
+	}
 }
 
 func TestInvalidWFSRequests(t *testing.T) {

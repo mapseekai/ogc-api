@@ -1,0 +1,156 @@
+package cql2_test
+
+import (
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/mapseekai/ogc-api/cql2"
+)
+
+func TestEncodeTextRoundTrip(t *testing.T) {
+	o := profile()
+	o.QuotedPropertyNames = true
+	o.Properties[`道路 "名称"`] = cql2.String
+	o.TextDialect = cql2.TextDialect{Arithmetic: true, UnarySigns: true, ILike: true, Functions: map[string]cql2.FunctionSignature{
+		"abs": {Parameters: []cql2.Type{cql2.Number}, Returns: cql2.Number},
+	}}
+	for _, input := range []string{
+		`NOT ("道路 ""名称""" = '路😀 O''Brien\n\\' OR population>=9007199254740993 AND (population=1) IS NULL)`,
+		`NOT (NOT active IS NOT NULL) IS NULL`,
+		`name NOT ILIKE 'A%' AND ABS(- height) / (population + 1) - (height - 1e-4) > -1e-2`,
+		`name NOT LIKE 'x_%' OR population BETWEEN 1 AND 10 AND population NOT IN (1,2,9007199254740993)`,
+		`S_INTERSECTS(geom,GEOMETRYCOLLECTION(POINT Z(-1 2 3),MULTIPOINT Z((0 1 2),(1 2 3))))`,
+		`S_INTERSECTS(geom,BBOX(170,-10,-170,10))`,
+		`S_WITHIN(geom,POLYGON((0 0,1 0,1 1,0 0))) AND T_INTERSECTS(observed,INTERVAL('2024-01-01T00:00:00Z','..'))`,
+		`height = 10e1024 OR height = .01e-1024 OR height = ` + strings.Repeat("1", 1024),
+		`height = ` + strings.Repeat("1", 1022) + ".1",
+	} {
+		t.Run(input[:min(len(input), 56)], func(t *testing.T) {
+			e, err := cql2.Parse(input, cql2.Text, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			original, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, err := cql2.EncodeText(e, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := cql2.Parse(wire, cql2.Text, o)
+			if err != nil || !reflect.DeepEqual(e, decoded) {
+				t.Fatalf("round trip changed expression: %q, %v", wire, err)
+			}
+			second, err := cql2.EncodeText(decoded, o)
+			if err != nil || second != wire {
+				t.Fatalf("encoding is not canonical: %q, %q, %v", wire, second, err)
+			}
+			after, err := json.Marshal(e)
+			if err != nil || string(after) != string(original) {
+				t.Fatalf("encoding mutated the input tree: %v", err)
+			}
+		})
+	}
+	o.TextDialect.LiteralBackslashes = true
+	e, err := cql2.Parse(`name = 'C:\new\roads O''Brien'`, cql2.Text, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := cql2.EncodeText(e, o)
+	if err != nil || wire != `name = 'C:\new\roads O''Brien'` {
+		t.Fatalf("literal backslash encoding = %q, %v", wire, err)
+	}
+}
+
+func TestEncodeTextRejectsMalformedAndOverBudget(t *testing.T) {
+	o := profile()
+	e, err := cql2.Parse(`name='O''Brien' AND population=9007199254740993`, cql2.Text, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := cql2.EncodeText(e, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Limits = cql2.Limits{MaxBytes: len(wire)}
+	if actual, err := cql2.EncodeText(e, o); err != nil || actual != wire {
+		t.Fatalf("exact byte boundary: %q %v", actual, err)
+	}
+	for _, tc := range []struct {
+		limits cql2.Limits
+		want   error
+	}{{cql2.Limits{MaxBytes: len(wire) - 1}, cql2.ErrByteLimit}, {cql2.Limits{MaxNodes: 6}, cql2.ErrNodeLimit}, {cql2.Limits{MaxDepth: 2}, cql2.ErrDepthLimit}} {
+		o.Limits = tc.limits
+		if actual, err := cql2.EncodeText(e, o); actual != "" || !errors.Is(err, tc.want) || !errors.Is(err, cql2.ErrInvalid) {
+			t.Fatalf("limit %+v: %q %v", tc.limits, actual, err)
+		}
+	}
+	o.Limits = cql2.Limits{}
+	cycle := cql2.Expression{Kind: cql2.Operation, Operator: cql2.Not, Args: make([]cql2.Expression, 1)}
+	cycle.Args[0] = cycle
+	for _, tc := range []struct {
+		name string
+		expr cql2.Expression
+		want error
+	}{
+		{"cycle", cycle, cql2.ErrDepthLimit},
+		{"predicate arity", cql2.Expression{Kind: cql2.Operation, Operator: cql2.Equal}, cql2.ErrSyntax},
+		{"literal encoding", cql2.Expression{Kind: cql2.LiteralKind, Literal: &cql2.Literal{Type: cql2.String, Text: "\x00"}}, cql2.ErrUnrepresentable},
+		{"invalid geometry", cql2.Expression{Kind: cql2.LiteralKind, Literal: &cql2.Literal{Type: cql2.GeometryType, Geometry: &cql2.Geometry{Type: "BBox", Bounds: []json.Number{"0", "0", "not-a-number", "1"}}}}, cql2.ErrSyntax},
+		{"stray literal fields", cql2.Expression{Kind: cql2.LiteralKind, Literal: &cql2.Literal{Type: cql2.Boolean, Number: "1"}}, cql2.ErrSyntax},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if actual, err := cql2.EncodeText(tc.expr, o); actual != "" || !errors.Is(err, tc.want) {
+				t.Fatalf("%q %v, want %v", actual, err, tc.want)
+			}
+		})
+	}
+	like, err := cql2.Parse(`name LIKE 'A%'`, cql2.Text, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Operators = nil
+	if wire, err := cql2.EncodeText(like, o); wire != "" || !errors.Is(err, cql2.ErrUnsupported) {
+		t.Fatalf("disabled operation: %q %v", wire, err)
+	}
+	e.Args[0].Args[0].PropertyType = cql2.Number
+	if wire, err := cql2.EncodeText(e, o); wire != "" || !errors.Is(err, cql2.ErrType) {
+		t.Fatalf("changed property type: %q %v", wire, err)
+	}
+}
+
+func FuzzEncodeTextRoundTrip(f *testing.F) {
+	for _, input := range []string{`name='O''Brien' AND population=9007199254740993`, `NOT (height+2*-population>3 OR name ILIKE 'A%')`, `height=10e1024 OR height=.01e-1024`, `S_INTERSECTS(geom,POINT Z(1 2 3))`, `(FALSE IS NULL) IS NOT NULL`} {
+		f.Add(input)
+	}
+	o := profile()
+	o.TextDialect = cql2.TextDialect{Arithmetic: true, UnarySigns: true, ILike: true}
+	f.Fuzz(func(t *testing.T, input string) {
+		if len(input) > 4096 {
+			return
+		}
+		e, err := cql2.Parse(input, cql2.Text, o)
+		if err != nil {
+			return
+		}
+		wire, err := cql2.EncodeText(e, o)
+		if errors.Is(err, cql2.ErrNodeLimit) || errors.Is(err, cql2.ErrDepthLimit) {
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := cql2.Parse(wire, cql2.Text, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := cql2.EncodeText(parsed, o)
+		if err != nil || second != wire {
+			t.Fatalf("noncanonical wire %q, %q: %v", wire, second, err)
+		}
+	})
+}

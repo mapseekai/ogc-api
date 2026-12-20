@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mapseekai/ogc-api/internal/xmlutil"
 	"github.com/mapseekai/ogc-api/kvp"
 	"github.com/mapseekai/ogc-api/owscore"
 )
@@ -20,13 +21,18 @@ type Template struct {
 	Fixed     map[string]string
 	// Dimensions are the explicitly declared additional path/query identifiers.
 	Dimensions []string
+	// FixedQuery is a trusted ResourceURL query without the leading question
+	// mark. Its values are decoded once, bound like Fixed, then escaped for
+	// publication in declaration order. Never include credentials here.
+	FixedQuery string
 }
 
 // Router owns compiled, unambiguous resource templates and may be shared between requests.
 // It performs no network I/O and does not mutate caller templates after construction.
 type Router struct {
-	routes []route
-	limits owscore.Limits
+	routes   []route
+	hasQuery bool
+	limits   owscore.Limits
 }
 
 // ResourceURL describes a client-visible template derived from the same route used for matching.
@@ -40,7 +46,7 @@ func NewRouter(templates []Template, limits owscore.Limits) (*Router, error) {
 	}
 	out := &Router{limits: limits.Defaults()}
 	for _, template := range templates {
-		r, err := compile(template)
+		r, err := compile(template, out.limits)
 		if err != nil {
 			return nil, err
 		}
@@ -49,6 +55,7 @@ func NewRouter(templates []Template, limits owscore.Limits) (*Router, error) {
 				return nil, fmt.Errorf("ambiguous REST templates %q and %q", previous.template.Pattern, r.template.Pattern)
 			}
 		}
+		out.hasQuery = out.hasQuery || template.FixedQuery != ""
 		out.routes = append(out.routes, r)
 	}
 	return out, nil
@@ -78,7 +85,8 @@ func (router *Router) MatchParams(escapedPath string, p kvp.Params) (*Request, e
 		return empty, owscore.Invalid("PATH")
 	}
 	parts := strings.Split(escapedPath, "/")[1:]
-	for _, r := range router.routes {
+	for i := range router.routes {
+		r := &router.routes[i]
 		if len(parts) != len(r.segments) {
 			continue
 		}
@@ -120,6 +128,9 @@ func (router *Router) MatchParams(escapedPath string, p kvp.Params) (*Request, e
 // at least one valid selection. Custom dimension validators run only on real requests.
 // Missing layers return no resources. The method does not mutate the catalog.
 func (router *Router) Resources(layerID string, catalog Catalog, baseURL string, featureInfo bool) []ResourceURL {
+	if router.hasQuery && !validResourceBase(baseURL) {
+		return nil
+	}
 	layer, ok := catalog.Layers[layerID]
 	if !ok {
 		return nil
@@ -149,6 +160,9 @@ func (router *Router) Resources(layerID string, catalog Catalog, baseURL string,
 			}
 		}
 		resource := ResourceURL{Format: r.fixed["FORMAT"], ResourceType: "tile", Template: strings.TrimSuffix(baseURL, "/") + "/" + strings.Join(parts, "/")}
+		if r.template.FixedQuery != "" {
+			resource.Template += "?" + r.template.FixedQuery
+		}
 		if r.template.Operation == owscore.GetFeatureInfo {
 			resource.Format = r.fixed["INFOFORMAT"]
 			resource.ResourceType = "FeatureInfo"
@@ -179,7 +193,7 @@ type segment struct {
 	literal, prefix, suffix, key, name string
 }
 
-func compile(t Template) (route, error) {
+func compile(t Template, limits owscore.Limits) (route, error) {
 	r := route{template: t, fixed: map[string]string{"SERVICE": "WMTS", "VERSION": "1.0.0", "REQUEST": string(t.Operation)}}
 	if !slices.Contains([]owscore.Operation{owscore.GetCapabilities, owscore.GetTile, owscore.GetFeatureInfo}, t.Operation) {
 		return r, fmt.Errorf("invalid REST operation")
@@ -204,6 +218,11 @@ func compile(t Template) (route, error) {
 			return r, fmt.Errorf("conflicting fixed REST field %q", k)
 		}
 		r.fixed[key] = v
+	}
+	if t.FixedQuery != "" {
+		if err := r.bindQuery(limits); err != nil {
+			return r, err
+		}
 	}
 	present := map[string]bool{}
 	for k := range r.fixed {
@@ -262,6 +281,56 @@ func compile(t Template) (route, error) {
 	return r, nil
 }
 
+func (r *route) bindQuery(limits owscore.Limits) error {
+	raw := r.template.FixedQuery
+	if r.template.Operation == owscore.GetCapabilities || len(raw) > limits.MaxQueryBytes || strings.Count(raw, "&") >= limits.MaxParameters || strings.ContainsAny(raw, "?#;") {
+		return fmt.Errorf("invalid REST resource query")
+	}
+	var encoded strings.Builder
+	seen := make(map[string]bool)
+	for pair := range strings.SplitSeq(raw, "&") {
+		k, v, ok := strings.Cut(pair, "=")
+		name, err := url.QueryUnescape(k)
+		if !ok || err != nil || name == "" || !validQueryText(name) {
+			return fmt.Errorf("invalid REST query name")
+		}
+		value, err := url.QueryUnescape(v)
+		key := kvp.Key(name)
+		switch key {
+		case "SERVICE", "REQUEST", "VERSION", "WMTVER", "TOKEN", "ACCESS_TOKEN", "API_KEY", "APIKEY", "KEY", "SIGNATURE", "AUTHORIZATION", "PASSWORD":
+			return fmt.Errorf("reserved public REST query name")
+		}
+		if strings.HasPrefix(key, "X-AMZ-") || err != nil || !validQueryText(value) || seen[key] || reservedParameter(key) && value == "" {
+			return fmt.Errorf("invalid REST query value")
+		}
+		if fixed, exists := r.fixed[key]; exists && fixed != value {
+			return fmt.Errorf("conflicting REST query value")
+		}
+		seen[key] = true
+		r.fixed[key] = value
+		if encoded.Len() != 0 {
+			encoded.WriteByte('&')
+		}
+		encoded.WriteString(url.QueryEscape(name))
+		encoded.WriteByte('=')
+		encoded.WriteString(url.QueryEscape(value))
+		if encoded.Len() > limits.MaxQueryBytes {
+			return fmt.Errorf("REST resource query exceeds limit")
+		}
+	}
+	r.template.FixedQuery = encoded.String()
+	return nil
+}
+
+func validResourceBase(raw string) bool {
+	base, err := url.Parse(raw)
+	return err == nil && (base.Scheme == "http" || base.Scheme == "https") && base.Hostname() != "" && base.User == nil && !strings.ContainsAny(raw, "?#{}\\ \t\n\r") && xmlutil.ValidText(raw)
+}
+
+func validQueryText(s string) bool {
+	return xmlutil.ValidText(s) && !strings.ContainsAny(s, "{}\r\n\t")
+}
+
 func overlap(a, b route) bool {
 	if len(a.segments) != len(b.segments) {
 		return false
@@ -314,21 +383,22 @@ func resourceApplies(r route, layer Layer, catalog Catalog) bool {
 	}
 	for _, name := range r.template.Dimensions {
 		found := false
-		for declared, dimension := range layer.Dimensions {
-			if kvp.Key(name) != kvp.Key(declared) {
-				continue
+		for declared := range layer.Dimensions {
+			if kvp.Key(name) == kvp.Key(declared) {
+				found = true
+				break
 			}
-			found = true
-			// Custom validators belong to requests, not metadata generation.
-			if value, fixed := r.fixed[kvp.Key(name)]; fixed && dimension.Validate == nil {
-				if _, err := dimension.Resolve(context.Background(), name, value, value != "default"); err != nil {
-					return false
-				}
-			}
-			break
 		}
 		if !found {
 			return false
+		}
+	}
+	for name, dimension := range layer.Dimensions {
+		// Custom validators belong to requests, not metadata generation.
+		if value, fixed := r.fixed[kvp.Key(name)]; fixed && dimension.Validate == nil {
+			if _, err := dimension.Resolve(context.Background(), name, value, value != "default"); err != nil {
+				return false
+			}
 		}
 	}
 	for setID := range layer.MatrixSets {

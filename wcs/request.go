@@ -17,7 +17,7 @@ const (
 	nearestNeighbor  = "nearest neighbor"
 )
 
-func parseOperation(params kvp.Params) (string, error) {
+func (p ParsePolicy) parseOperation(params kvp.Params) (string, error) {
 	r := kvp.Reader{Params: params}
 	service := r.String("SERVICE", true, false)
 	if !strings.EqualFold(service, "WCS") {
@@ -35,6 +35,9 @@ func parseOperation(params kvp.Params) (string, error) {
 	default:
 		r.SetError(owscore.Fail(owscore.UnsupportedOperation, "REQUEST", "Unsupported WCS operation"))
 	}
+	if p.ParametersBeforeVersion {
+		r.SetError(p.checkAllowed(operation, params))
+	}
 	capabilities := operation == getCapabilities
 	version := r.String("VERSION", !capabilities, capabilities)
 	if capabilities && version != "" {
@@ -44,12 +47,15 @@ func parseOperation(params kvp.Params) (string, error) {
 	if !capabilities && version != Version {
 		r.SetError(owscore.Invalid("VERSION"))
 	}
+	if !p.ParametersBeforeVersion {
+		r.SetError(p.checkAllowed(operation, params))
+	}
 	return operation, r.Err
 }
 
 func (s *Service) window(params kvp.Params) (Window, error) {
 	idList, present, err := params.ListLimit("COVERAGE", 1)
-	if err != nil || (present && idList[0] == "") {
+	if err != nil || (present && (len(idList) != 1 || idList[0] == "")) {
 		return Window{}, owscore.Invalid("COVERAGE")
 	}
 	if !present {

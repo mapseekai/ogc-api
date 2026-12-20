@@ -17,10 +17,13 @@ If you are new to `ogc-api`, follow these three steps:
 Task-focused guides for integrating, configuring, and verifying a service.
 
 - [Publish an OGC API](ogc-api.md). Build a catalog, bind Features, Tiles, Maps, Coverages, or Processes, and replace snapshots without dropping active requests.
+- [Publish a collection directory and OpenAPI document](api-publication.md). Supply authorized metadata and describe public operations without binding a backend.
 - [Connect an HTTP server](adapter-guide.md). Forward headers and paths to the engine, stream `response.Plan`, call `Finish`, and run TCP adapter tests.
 - [Connect a WMS or WMTS backend](provider-guide.md). Register layers, styles, dimensions, and tile grids, then return bytes or streams from callbacks.
+- [Map WFS filter references and preserve GeoJSON](wfs-options.md). Translate aliases and control feature representations.
 - [Configure coordinate systems for Features](features-crs.md). Enable native axes, separate `bbox-crs` and output `crs`, and emit `Content-Crs`.
 - [Filter features with CQL2](features-filtering.md). Configure queryables, parse CQL2 Text and JSON into typed expressions, and apply filter budgets.
+- [Extend CQL2 Text](cql2-extensions.md). Resolve fields on demand, recover literal spellings, and round-trip typed expressions.
 - [Page through features and catalogs](pagination.md). Return cursors or optional offsets for items, collections, processes, and jobs.
 - [Handle conditional reads](conditional-responses.md). Forward `If-None-Match` and `Accept-Encoding`, return 304 or optional 204 responses, and merge `Vary`.
 - [Size a deployment for concurrent requests](high-concurrency.md). Set admission limits, timeouts, and memory budgets, and drain replaced providers.

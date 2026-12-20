@@ -162,6 +162,7 @@ func FuzzRESTMatch(f *testing.F) {
 	for _, path := range []string{"/tiles/pre-A%2FB+C-end/L00/0/0.png", "/tiles/pre-%-end/L00/0/0.png", "/tiles/pre--end/L00/0/0.png", ""} {
 		f.Add(path, "")
 	}
+	f.Add("/tiles/pre-world-end/L00/0/0.png", "style=default&rev=42")
 	f.Fuzz(func(t *testing.T, path, query string) {
 		r, err := router.Match(path, query)
 		if err == nil && (r.Tile == nil || r.Tile.Layer == "") {

@@ -15,8 +15,8 @@ type jsonParser struct {
 }
 
 func parseJSON(input string, limits Limits) (Expression, error) {
-	if !validJSONEscapes(input) {
-		return Expression{}, invalid("JSON string encoding")
+	if err := validateJSONEscapes(input); err != nil {
+		return Expression{}, err
 	}
 	decoder := json.NewDecoder(strings.NewReader(input))
 	decoder.UseNumber()
@@ -33,8 +33,11 @@ func parseJSON(input string, limits Limits) (Expression, error) {
 
 func (p *jsonParser) value(depth int) (any, error) {
 	p.nodes++
-	if depth > p.limits.MaxDepth || p.nodes > p.limits.MaxNodes {
-		return nil, invalid("JSON complexity")
+	if depth > p.limits.MaxDepth {
+		return nil, classified(ErrDepthLimit, "JSON nesting")
+	}
+	if p.nodes > p.limits.MaxNodes {
+		return nil, classified(ErrNodeLimit, "JSON value count")
 	}
 	token, err := p.decoder.Token()
 	if err != nil {
@@ -91,7 +94,7 @@ func (p *jsonParser) value(depth int) (any, error) {
 
 func jsonExpression(value any, limits Limits, depth int) (Expression, error) {
 	if depth > limits.MaxDepth {
-		return Expression{}, invalid("JSON expression depth")
+		return Expression{}, classified(ErrDepthLimit, "JSON expression depth")
 	}
 	switch value := value.(type) {
 	case string:
@@ -182,7 +185,7 @@ func jsonExpression(value any, limits Limits, depth int) (Expression, error) {
 
 // encoding/json replaces lone surrogate escapes with U+FFFD. Reject them before
 // decoding rather than changing a property name or string predicate silently.
-func validJSONEscapes(input string) bool {
+func validateJSONEscapes(input string) error {
 	quoted := false
 	for i := 0; i < len(input); i++ {
 		if input[i] == '"' {
@@ -194,17 +197,17 @@ func validJSONEscapes(input string) bool {
 		}
 		i++
 		if i >= len(input) {
-			return false
+			return invalid("JSON escape")
 		}
 		if input[i] != 'u' {
 			continue
 		}
 		if i+4 >= len(input) {
-			return false
+			return invalid("JSON Unicode escape")
 		}
 		code, err := strconv.ParseUint(input[i+1:i+5], 16, 16)
 		if err != nil {
-			return false
+			return invalid("JSON Unicode escape")
 		}
 		i += 4
 		r := rune(code)
@@ -212,13 +215,13 @@ func validJSONEscapes(input string) bool {
 			continue
 		}
 		if r < 0xD800 || r > 0xDBFF || i+6 >= len(input) || input[i+1:i+3] != "\\u" {
-			return false
+			return classified(ErrEncoding, "JSON surrogate escape")
 		}
 		low, err := strconv.ParseUint(input[i+3:i+7], 16, 16)
 		if err != nil || low < 0xDC00 || low > 0xDFFF {
-			return false
+			return classified(ErrEncoding, "JSON surrogate escape")
 		}
 		i += 6
 	}
-	return !quoted
+	return nil
 }

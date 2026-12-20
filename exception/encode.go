@@ -22,6 +22,8 @@ type Policy struct {
 // IncludeLocator controls the presence of the locator attribute, even when its
 // value is empty. The legacy WMS 1.0.0 report has neither code nor locator.
 type Details struct {
+	// Message is the public exception text supplied to WFS and WCS policies.
+	Message        string
 	Code           string
 	Locator        string
 	IncludeLocator bool
@@ -36,8 +38,10 @@ func Encode(meta owscore.Meta, err error) (*response.Plan, error) {
 	return EncodeWithPolicy(meta, err, Policy{})
 }
 
-// EncodeWithPolicy maps a non-nil error to the selected exception report and
-// HTTP response. It preserves the original protocol error for diagnostics.
+// EncodeWithPolicy applies policy to WMS and WMTS errors and preserves the
+// original error for diagnostics. Other protocols receive plain text without
+// customization. Use wfs.EncodeException or wcs.EncodeException for their XML
+// reports and HTTP status.
 func EncodeWithPolicy(meta owscore.Meta, err error, policy Policy) (plan *response.Plan, resultErr error) {
 	e := owscore.PublicError(err)
 	defer func() {
@@ -94,6 +98,12 @@ func (p Policy) Validate(protocol owscore.Protocol) error {
 		return nil
 	}
 	switch protocol {
+	case owscore.WFS, owscore.WCS:
+		if len(p.Version) <= 32 {
+			if _, err := owscore.ParseVersion(p.Version); err == nil {
+				return nil
+			}
+		}
 	case owscore.WMS:
 		switch p.Version {
 		case "1.0.0", "1.1.0", "1.1.1", "1.3.0":
@@ -134,8 +144,9 @@ func Status(meta owscore.Meta, e *owscore.Error) int {
 	return 400
 }
 
-// StatusWithPolicy returns the exception's HTTP status without encoding XML.
-// It can be used for the WMS 1.0.0 bodyless image-exception path.
+// StatusWithPolicy applies policy to WMS and WMTS errors without encoding XML.
+// Other protocols use Status. For a customized WFS or WCS status, use the
+// plan returned by wfs.EncodeException or wcs.EncodeException.
 func StatusWithPolicy(meta owscore.Meta, e *owscore.Error, policy Policy) (int, error) {
 	if meta.Protocol != owscore.WMS && meta.Protocol != owscore.WMTS {
 		return Status(meta, e), nil
@@ -175,21 +186,39 @@ func exceptionDetails(meta owscore.Meta, e *owscore.Error, policy Policy) (strin
 			details.ContentType = "application/vnd.ogc.se_xml"
 		}
 	}
-	if policy.Customize != nil {
-		details = policy.Customize(meta, e.Kind, details)
-		if details.Status < 200 || details.Status > 599 || details.Status == 204 ||
-			details.Status == 205 || details.Status == 304 {
-			return "", Details{}, fmt.Errorf("invalid exception HTTP status %d", details.Status)
-		}
-		if strings.ContainsRune(details.ContentType, 0) ||
-			owscore.ValidateFormats([]string{details.ContentType}) != nil {
-			return "", Details{}, fmt.Errorf("invalid exception media type")
-		}
-		if meta.Protocol == owscore.WMTS && details.Code == "" {
-			return "", Details{}, fmt.Errorf("WMTS exception code is required")
-		}
+	details, err := policy.Apply(meta, e.Kind, details)
+	if err != nil {
+		return "", Details{}, err
 	}
 	return version, details, nil
+}
+
+// Apply customizes protocol defaults and validates the resulting public fields.
+// The caller supplies only client-safe details, never the underlying cause.
+// Use wfs.EncodeException or wcs.EncodeException for a complete WFS or WCS plan.
+func (p Policy) Apply(meta owscore.Meta, kind owscore.Kind, details Details) (Details, error) {
+	if p.Customize == nil {
+		return details, nil
+	}
+	details = p.Customize(meta, kind, details)
+	if details.Status < 200 || details.Status > 599 || details.Status == 204 ||
+		details.Status == 205 || details.Status == 304 {
+		return Details{}, fmt.Errorf("invalid exception HTTP status %d", details.Status)
+	}
+	if len(details.ContentType) > 4096 || strings.ContainsRune(details.ContentType, 0) || owscore.ValidateFormats([]string{details.ContentType}) != nil {
+		return Details{}, fmt.Errorf("invalid exception media type")
+	}
+	if meta.Protocol != owscore.WMS && details.Code == "" {
+		return Details{}, fmt.Errorf("%s exception code is required", meta.Protocol)
+	}
+	if meta.Protocol == owscore.WFS || meta.Protocol == owscore.WCS {
+		for _, value := range []string{details.Code, details.Locator, details.Message} {
+			if len(value) > 64<<10 || !xmlutil.ValidText(value) {
+				return Details{}, fmt.Errorf("invalid exception report field")
+			}
+		}
+	}
+	return details, nil
 }
 
 func wmtsCode(kind owscore.Kind) string {

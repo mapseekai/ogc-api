@@ -10,11 +10,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mapseekai/ogc-api/cql2"
+	"github.com/mapseekai/ogc-api/exception"
+	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/wfs"
 )
 
@@ -26,6 +30,48 @@ const (
 	getRoadsXML   = `<wfs:GetFeature xmlns:wfs="http://www.opengis.net/wfs/2.0" xmlns:t="https://example.test/schemas/transport" service="WFS" version="2.0.0"`
 	getRoadsQuery = `><wfs:Query typeNames="t:roads"`
 )
+
+func TestCustomFeatureException(t *testing.T) {
+	t.Parallel()
+	failure := owscore.Invalid("FILTER")
+	failure.Cause = errors.New("private cloud trace")
+	cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) { return wfs.Page{}, failure })
+	cfg.ExceptionPolicy = exception.Policy{Version: "1.1.0", Customize: func(m owscore.Meta, k owscore.Kind, d exception.Details) exception.Details {
+		if m.Protocol != owscore.WFS || k != owscore.InvalidParameter || !d.IncludeLocator || d.Locator != "FILTER" {
+			t.Errorf("%+v %+v", m, d)
+		}
+		d.Status = 422
+		d.Code = "Legacy<&"
+		d.IncludeLocator = false
+		d.Message = "Check <field> & retry"
+		d.ContentType = "text/xml"
+		return d
+	}}
+	e, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, ct := request(t, e, wfs.Input{Method: "GET", RawQuery: getRoads}, 422)
+	p, err := wfs.EncodeException(failure, cfg.ExceptionPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(p.Body)
+	if err = p.Finish(int64(len(body)), err); err != nil {
+		t.Fatal(err)
+	}
+	if p.Status != 422 || ct != "text/xml" || p.Headers["Content-Type"] != ct || string(body) != string(data) || strings.Contains(string(data), "locator=") || strings.Contains(string(data), "private") {
+		t.Fatal(p.Status, ct, string(data))
+	}
+	assertContains(t, data, `version="1.1.0"`, `exceptionCode="Legacy&lt;&amp;"`, "Check &lt;field&gt; &amp; retry")
+	cfg.ExceptionPolicy.Customize = func(_ owscore.Meta, _ owscore.Kind, d exception.Details) exception.Details {
+		d.Message = strings.Repeat("a", 65536)
+		return d
+	}
+	if plan, err := wfs.EncodeException(failure, cfg.ExceptionPolicy); err == nil || plan != nil {
+		t.Fatal("oversized report accepted")
+	}
+}
 
 func TestTimestampPropertyPrecision(t *testing.T) {
 	for _, tc := range []struct {
@@ -232,6 +278,132 @@ func TestExceptionHidesProviderCause(t *testing.T) {
 	assertContains(t, data, `xmlns:ows="http://www.opengis.net/ows/1.1"`, `version="2.0.0"`, `exceptionCode="NoApplicableCode"`)
 }
 
+func TestPreservedGeoJSONOverHTTP(t *testing.T) {
+	first := preservedFeature("9007199254740993", `9007199254740993`)
+	second := preservedFeature("road 7/主", `"road 7/主"`)
+	var invalid atomic.Bool
+	cfg := fixtureConfig(func(_ context.Context, query wfs.Query) (wfs.Page, error) {
+		if query.Hits || query.Count == 0 {
+			return wfs.Page{NumberMatched: 3}, nil
+		}
+		last := second
+		if invalid.Load() {
+			last.GeoJSON = []byte(strings.Replace(string(last.GeoJSON), `"grade":9007199254740993`, `"grade":9007199254740992`, 1))
+		}
+		return wfs.Page{Features: []wfs.Feature{first, last}, NumberMatched: 3}, nil
+	})
+	cfg.GeoJSON = wfs.GeoJSONOptions{PreserveFeatures: true, OmitLinks: true}
+	server := startWFS(t, cfg)
+	input := wfs.Input{Method: http.MethodGet, RawQuery: getRoads + "&OUTPUTFORMAT=application%2Fgeo%2Bjson"}
+	data, media := requestHTTP(t, server, input, http.StatusOK)
+	var page struct {
+		Type           string            `json:"type"`
+		Features       []json.RawMessage `json:"features"`
+		NumberMatched  uint64            `json:"numberMatched"`
+		NumberReturned int               `json:"numberReturned"`
+		TimeStamp      time.Time         `json:"timeStamp"`
+		Links          json.RawMessage   `json:"links"`
+	}
+	if err := json.Unmarshal(data, &page); err != nil || media != "application/geo+json" ||
+		page.Type != "FeatureCollection" || len(page.Features) != 2 || page.NumberReturned != 2 ||
+		page.NumberMatched != 3 || page.TimeStamp.IsZero() || page.Links != nil {
+		t.Fatalf("unexpected GeoJSON page: %s (%v)", data, err)
+	}
+	assertContains(t, page.Features[0], `"id":9007199254740993`, `"grade":9007199254740993`, `"coordinates":[-1.5,40.25]`, `"source":"public"`)
+	assertContains(t, page.Features[1], `"id":"road 7/主"`)
+
+	for _, query := range []string{"&RESULTTYPE=hits", "&COUNT=0"} {
+		input := wfs.Input{Method: http.MethodGet, RawQuery: input.RawQuery + query}
+		data, _ := requestHTTP(t, server, input, http.StatusOK)
+		assertContains(t, data, `"features":[]`, `"numberMatched":3`, `"numberReturned":0`)
+	}
+	invalid.Store(true)
+	data, media = requestHTTP(t, server, input, http.StatusInternalServerError)
+	var report struct {
+		XMLName xml.Name `xml:"http://www.opengis.net/ows/1.1 ExceptionReport"`
+	}
+	if err := xml.Unmarshal(data, &report); err != nil || media != "application/xml" || strings.Contains(string(data), "FeatureCollection") {
+		t.Fatalf("invalid late feature reached the response: %s (%v)", data, err)
+	}
+}
+
+func TestPreservedGeoJSONValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		find  string
+		value string
+	}{
+		{"wrong type", `"type":"Feature"`, `"type":"FeatureCollection"`},
+		{"mismatched ID", `"id":9007199254740993`, `"id":9007199254740992`},
+		{"non-scalar ID", `"id":9007199254740993`, `"id":true`},
+		{"duplicate ID", `"id":9007199254740993`, `"id":0,"id":9007199254740993`},
+		{"missing ID", `"id":9007199254740993,`, ""},
+		{"mismatched geometry", `[-1.5,40.25]`, `[-1.6,40.25]`},
+		{"missing geometry", `"geometry":{"coordinates":[-1.5,40.25],"type":"Point"},`, ""},
+		{"wrong properties type", `"properties":{`, `"properties":[],"propertyArchive":{`},
+		{"unknown property", `"grade":9007199254740993`, `"private":9007199254740993`},
+		{"duplicate property", `"grade":9007199254740993`, `"grade":0,"grade":9007199254740993`},
+		{"missing properties", `"properties":`, `"attributes":`},
+		{"invalid bbox", `[-1.5,40.25,-1.5,40.25]`, `[-1.5,null,-1.5,40.25]`},
+		{"conflicting CRS", `"source":"public"`, `"crs":null`},
+		{"excessive depth", `"source":"public"`, `"source":` + strings.Repeat("[", 66) + "0" + strings.Repeat("]", 66)},
+		{"invalid UTF-8", `"source":"public"`, "\"source\":\"\xff\""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			feature := preservedFeature("9007199254740993", `9007199254740993`)
+			if !strings.Contains(string(feature.GeoJSON), tc.find) {
+				t.Fatalf("fixture does not contain %s", tc.find)
+			}
+			feature.GeoJSON = []byte(strings.Replace(string(feature.GeoJSON), tc.find, tc.value, 1))
+			cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+				return wfs.Page{Features: []wfs.Feature{feature}, NumberMatched: 1}, nil
+			})
+			cfg.GeoJSON.PreserveFeatures = true
+			engine, err := wfs.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request(t, engine, wfs.Input{Method: "GET", RawQuery: getRoads + "&OUTPUTFORMAT=application%2Fgeo%2Bjson"}, 500)
+			request(t, engine, wfs.Input{Method: "GET", RawQuery: getRoads}, 200)
+		})
+	}
+}
+
+func TestPreservedGeoJSONBudgets(t *testing.T) {
+	first := preservedFeature("9007199254740993", `9007199254740993`)
+	second := preservedFeature("second", `"second"`)
+	rawBytes := len(first.GeoJSON) + len(second.GeoJSON)
+	for _, tc := range []struct {
+		name                  string
+		maxFeature, maxPage   int
+		limit, matched, count int
+		status                int
+	}{
+		{"exact feature input budget", len(first.GeoJSON), 4096, 1, 2, 1, 200},
+		{"single feature exceeds its budget", len(first.GeoJSON) - 1, 4096, 1, 1, 1, 500},
+		{"collection envelope exceeds budget", len(first.GeoJSON), rawBytes + 2, 2, 2, 2, 500},
+		{"both features fit", len(first.GeoJSON), 4096, 2, 2, 2, 200},
+		{"provider exceeds requested count", 0, 4096, 1, 2, 2, 500},
+		{"provider page exceeds total", 0, 4096, 2, 1, 2, 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+				return wfs.Page{Features: []wfs.Feature{first, second}[:tc.count], NumberMatched: uint64(tc.matched)}, nil
+			})
+			cfg.GeoJSON = wfs.GeoJSONOptions{PreserveFeatures: true, MaxFeatureBytes: tc.maxFeature}
+			cfg.MaxResponseBytes = tc.maxPage
+			engine, err := wfs.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, _ := request(t, engine, wfs.Input{Method: "GET", RawQuery: getRoads + "&OUTPUTFORMAT=application%2Fgeo%2Bjson&COUNT=" + strconv.Itoa(tc.limit)}, tc.status)
+			if tc.name == "exact feature input budget" {
+				assertContains(t, data, `"links":[`, "STARTINDEX=1")
+			}
+		})
+	}
+}
+
 func TestGDALReadsWFS(t *testing.T) {
 	if os.Getenv("OGC_TEST_GDAL") != "1" {
 		t.Skip("set OGC_TEST_GDAL=1 to run the live ogrinfo check")
@@ -240,10 +412,39 @@ func TestGDALReadsWFS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	config := fixtureConfig(func(_ context.Context, query wfs.Query) (wfs.Page, error) {
+		page := wfs.Page{NumberMatched: 2}
+		for i := query.StartIndex; i < page.NumberMatched && uint64(len(page.Features)) < query.Count; i++ {
+			feature := fixtureFeature()
+			if i == 1 {
+				feature.ID = "other road"
+				feature.Geometry = json.RawMessage(`{"type":"LineString","coordinates":[[-1.5,40.25],[-0.5,41.25]]}`)
+				feature.Properties["label"] = json.RawMessage(`"South road"`)
+			}
+			page.Features = append(page.Features, feature)
+		}
+		return page, nil
+	})
+	config.Collections = config.Collections[:1]
+	config.DefaultCount = 1
+	server := startWFS(t, config)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ogrinfo, "-ro", "-al", "WFS:"+server.URL, "transport:roads")
+	cmd.Env = append(os.Environ(), "GDAL_HTTP_TIMEOUT=8", "OGR_WFS_PAGE_SIZE=1")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("ogrinfo: %v\n%s", err, output)
+	}
+	assertContains(t, output,
+		"using driver `WFS'", "Feature Count: 2", "A & B <East>", "South road", "grade (Integer64) = 7",
+		wfs.XMLName("lane/side")+" (String) = east", "POINT (-1.5 40.25)", "LINESTRING (-1.5 40.25,-0.5 41.25)")
+}
+
+func startWFS(t *testing.T, cfg wfs.Config) *httptest.Server {
+	t.Helper()
 	var engine *wfs.Engine
-	ready := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-ready
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		plan, err := engine.Handle(r.Context(), wfs.Input{Method: r.Method, RawQuery: r.URL.RawQuery, ContentType: r.Header.Get("Content-Type"), Body: r.Body})
 		if err != nil {
 			t.Error(err)
@@ -260,38 +461,47 @@ func TestGDALReadsWFS(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	config := fixtureConfig(func(_ context.Context, query wfs.Query) (wfs.Page, error) {
-		page := wfs.Page{NumberMatched: 2}
-		for i := query.StartIndex; i < page.NumberMatched && uint64(len(page.Features)) < query.Count; i++ {
-			feature := fixtureFeature()
-			if i == 1 {
-				feature.ID = "other road"
-				feature.Geometry = json.RawMessage(`{"type":"LineString","coordinates":[[-1.5,40.25],[-0.5,41.25]]}`)
-				feature.Properties["label"] = json.RawMessage(`"South road"`)
-			}
-			page.Features = append(page.Features, feature)
-		}
-		return page, nil
-	})
-	config.Endpoint = server.URL
-	config.Collections = config.Collections[:1]
-	config.DefaultCount = 1
-	engine, err = wfs.New(config)
+	cfg.Endpoint = "http://" + server.Listener.Addr().String()
+	var err error
+	engine, err = wfs.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	close(ready)
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, ogrinfo, "-ro", "-al", "WFS:"+server.URL, "transport:roads")
-	cmd.Env = append(os.Environ(), "GDAL_HTTP_TIMEOUT=8", "OGR_WFS_PAGE_SIZE=1")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("ogrinfo: %v\n%s", err, output)
+	server.Start()
+	return server
+}
+
+func requestHTTP(t *testing.T, server *httptest.Server, input wfs.Input, status int) ([]byte, string) {
+	t.Helper()
+	url := server.URL
+	if input.RawQuery != "" {
+		url += "?" + input.RawQuery
 	}
-	assertContains(t, output,
-		"using driver `WFS'", "Feature Count: 2", "A & B <East>", "South road", "grade (Integer64) = 7",
-		wfs.XMLName("lane/side")+" (String) = east", "POINT (-1.5 40.25)", "LINESTRING (-1.5 40.25,-0.5 41.25)")
+	req, err := http.NewRequestWithContext(t.Context(), input.Method, url, input.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", input.ContentType)
+	res, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != status {
+		t.Fatalf("status = %d, want %d: %s (%v)", res.StatusCode, status, data, err)
+	}
+	return data, res.Header.Get("Content-Type")
+}
+
+func preservedFeature(id, rawID string) wfs.Feature {
+	f := fixtureFeature()
+	f.ID = id
+	f.Properties["grade"] = []byte(`9007199254740993`)
+	f.GeoJSON = []byte(`{"type":"Feature","id":` + rawID + `,"geometry":{"coordinates":[-1.5,40.25],"type":"Point"},` +
+		`"properties":{"open":true,"label":"A \u0026 B \u003cEast\u003e","grade":9007199254740993,"lane/side":"east","geometry":null},` +
+		`"bbox":[-1.5,40.25,-1.5,40.25],"source":"public"}`)
+	return f
 }
 
 func fixture(t *testing.T, read wfs.Reader) *wfs.Engine {

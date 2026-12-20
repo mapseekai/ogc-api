@@ -1,6 +1,7 @@
 package wfs
 
 import (
+	"context"
 	"mime"
 	"net/http"
 	"net/url"
@@ -33,7 +34,7 @@ type qualifiedValue struct {
 	node *xmlNode
 }
 
-func (e *Engine) parse(input Input) (request, error) {
+func (e *Engine) parse(ctx context.Context, input Input) (request, error) {
 	var wire wireRequest
 	var err error
 	if input.Method == http.MethodGet {
@@ -69,7 +70,7 @@ func (e *Engine) parse(input Input) (request, error) {
 		}
 		return request{operation: op, types: types}, nil
 	}
-	return e.featureRequest(wire, types)
+	return e.featureRequest(ctx, wire, types)
 }
 
 func (e *Engine) readKVP(raw string) (wireRequest, error) {
@@ -119,7 +120,7 @@ func (e *Engine) readKVP(raw string) (wireRequest, error) {
 	return wire, nil
 }
 
-func (e *Engine) featureRequest(wire wireRequest, types []*featureType) (request, error) {
+func (e *Engine) featureRequest(ctx context.Context, wire wireRequest, types []*featureType) (request, error) {
 	if len(types) > 1 {
 		return request{}, owscore.Invalid("TYPENAMES")
 	}
@@ -177,7 +178,7 @@ func (e *Engine) featureRequest(wire wireRequest, types []*featureType) (request
 		}
 	}
 	if wire.filter != nil {
-		query.ResourceIDs, query.Filter, err = e.compileFilter(wire, ft)
+		query.ResourceIDs, query.Filter, err = e.compileFilter(ctx, wire, ft)
 		if err != nil {
 			return request{}, err
 		}

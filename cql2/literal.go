@@ -7,11 +7,19 @@ import (
 	"time"
 )
 
+const (
+	maxNumericBytes    = 1024
+	maxNumericExponent = 1024
+)
+
 // Numbers remain exact decimal strings. Large scales use canonical scientific
 // notation to avoid expanding a short hostile exponent into kilobytes per value.
 func numberLiteral(raw string) (Literal, error) {
-	if len(raw) == 0 || len(raw) > 1024 {
-		return Literal{}, invalid("numeric literal length")
+	if len(raw) > maxNumericBytes {
+		return Literal{}, classified(ErrByteLimit, "numeric literal length")
+	}
+	if len(raw) == 0 {
+		return Literal{}, invalid("numeric literal")
 	}
 	negative := false
 	if raw[0] == '+' || raw[0] == '-' {
@@ -23,8 +31,11 @@ func numberLiteral(raw string) (Literal, error) {
 	if exponentPresent {
 		var err error
 		exponent, err = strconv.Atoi(expText)
-		if err != nil || exponent < -1024 || exponent > 1024 {
+		if err != nil {
 			return Literal{}, invalid("numeric exponent")
+		}
+		if exponent < -maxNumericExponent || exponent > maxNumericExponent {
+			return Literal{}, classified(ErrType, "numeric exponent range")
 		}
 	}
 	whole, fraction, dot := strings.Cut(mantissa, ".")
@@ -79,7 +90,7 @@ func numberLiteral(raw string) (Literal, error) {
 
 func instantLiteral(typ Type, raw string) (Literal, error) {
 	if !validInstantText(typ, raw) {
-		return Literal{}, invalid("temporal literal syntax or precision")
+		return Literal{}, classified(ErrType, "temporal literal syntax or precision")
 	}
 	layout := time.DateOnly
 	if typ == Timestamp {
@@ -87,7 +98,7 @@ func instantLiteral(typ Type, raw string) (Literal, error) {
 	}
 	t, err := time.Parse(layout, raw)
 	if err != nil {
-		return Literal{}, invalid("temporal literal")
+		return Literal{}, classified(ErrType, "temporal literal")
 	}
 	return Literal{Type: typ, Text: t.Format(layout)}, nil
 }
@@ -131,11 +142,11 @@ func validInstantText(typ Type, raw string) bool {
 
 func intervalLiteral(start, end *Literal) (Literal, error) {
 	if start == nil && end == nil {
-		return Literal{}, invalid("unbounded interval")
+		return Literal{}, classified(ErrType, "unbounded interval")
 	}
 	if start != nil && end != nil {
 		if start.Type != end.Type {
-			return Literal{}, invalid("interval granularity")
+			return Literal{}, classified(ErrType, "interval granularity")
 		}
 		// Both endpoints are normalized UTC or YYYY-MM-DD, so timestamps with
 		// optional fractions must be compared as instants, not lexicographically.
@@ -146,7 +157,7 @@ func intervalLiteral(start, end *Literal) (Literal, error) {
 		a, _ := time.Parse(layout, start.Text)
 		b, _ := time.Parse(layout, end.Text)
 		if a.After(b) {
-			return Literal{}, invalid("interval endpoint order")
+			return Literal{}, classified(ErrType, "interval endpoint order")
 		}
 	}
 	return Literal{Type: IntervalType, Interval: &Interval{Start: start, End: end}}, nil
@@ -162,4 +173,44 @@ func intervalEndpoint(raw string) (*Literal, error) {
 	}
 	value, err := instantLiteral(typ, raw)
 	return &value, err
+}
+
+func coerceStringLiteral(e Expression, from, to Type) Type {
+	if e.Literal == nil || from != String || to == String {
+		return from
+	}
+	var value Literal
+	var err error
+	switch to {
+	case Number, Integer:
+		value, err = numberLiteral(e.Literal.Text)
+		if err == nil && to == Integer && !integralNumber(value.Number) {
+			return from
+		}
+	case Date, Timestamp:
+		value, err = instantLiteral(to, e.Literal.Text)
+	case Boolean:
+		switch strings.ToLower(e.Literal.Text) {
+		case "true":
+			value = Literal{Type: Boolean, Boolean: true}
+		case "false":
+			value = Literal{Type: Boolean}
+		default:
+			return from
+		}
+	default:
+		return from
+	}
+	if err != nil {
+		return from
+	}
+	*e.Literal = value
+	return value.Type
+}
+
+func integralNumber(number json.Number) bool {
+	mantissa, exponent, _ := strings.Cut(string(number), "e")
+	power, _ := strconv.Atoi(exponent)
+	_, fraction, _ := strings.Cut(mantissa, ".")
+	return power >= len(fraction)
 }

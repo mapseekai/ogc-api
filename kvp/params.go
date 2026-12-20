@@ -74,7 +74,7 @@ func ParseWithMultilineValue(raw string, limits owscore.Limits, name string) (Pa
 		if err != nil || !utf8.ValidString(v) || strings.ContainsRune(v, 0) || key != multiline && strings.ContainsAny(v, "\r\n") {
 			return p, owscore.Invalid(key)
 		}
-		p.values[key] = append(p.values[key], parameter{text: v, raw: value, escaped: true})
+		p.values[key] = append(p.values[key], parameter{text: v, raw: value, escaped: true, folded: n != key})
 	}
 	return p, nil
 }
@@ -162,6 +162,34 @@ func (p Params) Unique(names ...string) error {
 		}
 	}
 	return nil
+}
+
+// CheckUppercase rejects names containing lowercase ASCII letters. Call it
+// before WithLastValues to check every occurrence. When multiple fields fail,
+// the error identifies the first folded key in lexical order.
+func (p Params) CheckUppercase() error {
+	var bad string
+	for key, vs := range p.values {
+		for _, v := range vs {
+			if v.folded && (bad == "" || key < bad) {
+				bad = key
+			}
+		}
+	}
+	if bad != "" {
+		return owscore.Invalid(bad)
+	}
+	return nil
+}
+
+// WithLastValues selects the last occurrence of each name without changing
+// the original input, escaped list boundaries or the charged request budget.
+func (p Params) WithLastValues() Params {
+	p.values = maps.Clone(p.values)
+	for name, vs := range p.values {
+		p.values[name] = vs[len(vs)-1:]
+	}
+	return p
 }
 
 // All returns an independently mutable map of ASCII-folded names to decoded values.
@@ -379,9 +407,9 @@ func ParseUint(value string) (uint64, error) {
 }
 
 type parameter struct {
-	text, raw string
-	items     []string
-	escaped   bool
+	text, raw       string
+	items           []string
+	escaped, folded bool
 }
 
 func fromDecoded(values iter.Seq[DecodedParameter], limits owscore.Limits) (Params, error) {
@@ -407,6 +435,7 @@ func fromDecoded(values iter.Seq[DecodedParameter], limits owscore.Limits) (Para
 			return Params{}, err
 		}
 		p.queryBytes += bytes
+		value.folded = key != field.Name
 		p.values[key] = append(p.values[key], value)
 	}
 	return p, nil

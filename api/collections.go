@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -60,6 +61,88 @@ type CollectionPaging struct {
 	ClampLimit bool
 }
 
+// CollectionDocumentOptions configures a standalone collection description or page.
+// BaseURL is the trusted public HTTP(S) API prefix. Zero Limits use the same
+// document and link budgets as Engine. OmitLinks removes relations from
+// standalone collections, pages, and page members. PreserveEmptyText emits
+// empty title and description strings. OmitTitle and OmitDescription take
+// precedence.
+type CollectionDocumentOptions struct {
+	BaseURL           string
+	Limits            Limits
+	OmitLinks         []string
+	PreserveEmptyText bool
+	OmitTitle         bool
+	OmitDescription   bool
+	// PageFormat is an optional f value for JSON directory links.
+	PageFormat         string
+	OmitNumberMatched  bool
+	OmitNumberReturned bool
+}
+
+// EncodeCollection encodes one authorized collection as owned JSON bytes.
+// The encoder sets self and parent links from BaseURL and adds an items link
+// for ItemType "feature". It preserves other trusted public metadata links.
+// The input must remain stable for the duration of the call.
+func EncodeCollection(metadata common.Collection, options CollectionDocumentOptions) ([]byte, error) {
+	options, err := options.prepare()
+	if err != nil {
+		return nil, err
+	}
+	metadata, err = options.publicCollection(metadata, options.Limits.MaxDocumentBytes)
+	if err != nil {
+		return nil, err
+	}
+	return jsonutil.Marshal(options.collectionDocument(metadata), options.Limits.MaxDocumentBytes)
+}
+
+// EncodeCollectionPage encodes an authorized offset page as owned JSON bytes.
+// An empty page has an empty collections array and may have a next link.
+// Query has a positive Limit. NextOffset must advance and PreviousOffset
+// must go backwards. The encoder borrows metadata and positions only for
+// the duration of the call.
+func EncodeCollectionPage(page CollectionPage, query CollectionQuery, options CollectionDocumentOptions) ([]byte, error) {
+	options, err := options.prepare()
+	if err != nil {
+		return nil, err
+	}
+	if !page.validFor(query) {
+		return nil, errors.New("invalid collection page metadata")
+	}
+	if len(options.PageFormat) > min(options.Limits.MaxQueryBytes, options.Limits.MaxDocumentBytes) {
+		return nil, jsonutil.ErrTooLarge
+	}
+	if _, err := common.Negotiate("", options.PageFormat, []string{common.JSON}); err != nil {
+		return nil, err
+	}
+	if err := jsonutil.CheckSize(page.Collections, options.Limits.MaxDocumentBytes); err != nil {
+		return nil, err
+	}
+	items := make([]common.Collection, 0, len(page.Collections))
+	seen := make(map[string]bool, len(page.Collections))
+	remaining := jsonutil.Budget(options.Limits.MaxDocumentBytes)
+	for _, metadata := range page.Collections {
+		if seen[metadata.ID] {
+			return nil, errors.New("duplicate collection ID")
+		}
+		seen[metadata.ID] = true
+		metadata, err := options.publicCollection(metadata, int(remaining))
+		if err != nil {
+			return nil, err
+		}
+		if err := remaining.Value(options.collectionDocument(metadata)); err != nil {
+			return nil, err
+		}
+		items = append(items, metadata)
+	}
+	page.Collections = items
+	body, err := options.pageDocument(page, query)
+	if err != nil {
+		return nil, err
+	}
+	return jsonutil.Marshal(body, options.Limits.MaxDocumentBytes)
+}
+
 func (p CollectionPaging) prepare() (CollectionPaging, error) {
 	if p.DefaultLimit == 0 {
 		p.DefaultLimit = 10
@@ -109,64 +192,43 @@ func (e *Engine) collectionList(ctx context.Context, input Input, snapshot *Snap
 	} else {
 		page = snapshot.staticCollectionPage(query)
 	}
-	if uint64(len(page.Collections)) > limit || page.NextOffset != nil && *page.NextOffset <= offset || page.PreviousOffset != nil && *page.PreviousOffset >= offset || page.NumberMatched != nil && (*page.NumberMatched < uint64(len(page.Collections)) || snapshot.resolve == nil && *page.NumberMatched > uint64(len(snapshot.collections))) {
+	if !page.validFor(query) || page.NumberMatched != nil && snapshot.resolve == nil && *page.NumberMatched > uint64(len(snapshot.collections)) {
 		return nil, operation, errors.New("directory provider returned invalid page metadata")
 	}
 	if err := jsonutil.CheckSize(page.Collections, e.config.Limits.MaxDocumentBytes); err != nil {
 		return nil, operation, err
 	}
-	items := make([]common.Collection, 0, len(page.Collections))
-	remaining := e.config.Limits.MaxDocumentBytes
-	seen := make(map[string]bool, len(page.Collections))
-	for _, metadata := range page.Collections {
-		if seen[metadata.ID] {
-			return nil, operation, errors.New("directory provider returned a duplicate collection")
-		}
-		seen[metadata.ID] = true
-		if snapshot.resolve != nil {
-			resolved, err := snapshot.resolveCollection(ctx, input.Scope, metadata.ID, remaining)
-			if err != nil {
-				return nil, operation, err
+	if policy.Provider != nil {
+		remaining := e.config.Limits.MaxDocumentBytes
+		seen := make(map[string]bool, len(page.Collections))
+		for i, metadata := range page.Collections {
+			if seen[metadata.ID] {
+				return nil, operation, errors.New("directory provider returned a duplicate collection")
 			}
-			metadata = resolved.collections[metadata.ID].metadata
-			remaining -= len(resolved.documents["/collections/"+url.PathEscape(metadata.ID)].data)
-		} else if policy.Provider != nil {
-			metadata, err = snapshot.pageMetadata(metadata, e.config.Limits.MaxDocumentBytes)
-			if err != nil {
-				return nil, operation, invalidProviderResult(err)
+			seen[metadata.ID] = true
+			if snapshot.resolve != nil {
+				resolved, err := snapshot.resolveCollection(ctx, input.Scope, metadata.ID, remaining)
+				if err != nil {
+					return nil, operation, err
+				}
+				metadata = resolved.collections[metadata.ID].metadata
+				remaining -= len(resolved.documents["/collections/"+url.PathEscape(metadata.ID)].data)
+			} else {
+				metadata, err = snapshot.pageMetadata(metadata, e.config.Limits.MaxDocumentBytes)
+				if err != nil {
+					return nil, operation, invalidProviderResult(err)
+				}
 			}
+			page.Collections[i] = metadata
 		}
-		items = append(items, metadata)
 	}
-	parameters := url.Values{}
-	if value, ok := values["f"]; ok {
-		parameters.Set("f", value)
+	options := CollectionDocumentOptions{
+		BaseURL: snapshot.baseURL, Limits: e.config.Limits, PreserveEmptyText: snapshot.preserveEmptyText, PageFormat: values["f"],
 	}
-	parameters.Set("limit", strconv.FormatUint(limit, 10))
-
-	links := make([]common.Link, 0, 3)
-	for _, p := range []struct {
-		rel    string
-		offset *uint64
-	}{
-		{"self", &offset}, {"next", page.NextOffset}, {"prev", page.PreviousOffset},
-	} {
-		if p.offset == nil {
-			continue
-		}
-		parameters.Set("offset", strconv.FormatUint(*p.offset, 10))
-		link, err := e.config.Limits.pageLink(snapshot.baseURL+"/collections", p.rel, common.JSON, parameters)
-		if err != nil {
-			return nil, operation, err
-		}
-		links = append(links, link)
+	body, err := options.pageDocument(page, query)
+	if err != nil {
+		return nil, operation, err
 	}
-	body := struct {
-		Collections    any           `json:"collections"`
-		Links          []common.Link `json:"links"`
-		NumberMatched  *uint64       `json:"numberMatched,omitempty"`
-		NumberReturned uint64        `json:"numberReturned"`
-	}{snapshot.collectionDocuments(items), links, page.NumberMatched, uint64(len(items))}
 	plan, err := e.scopedMetadata(input, values, body)
 	return plan, operation, err
 }
@@ -196,7 +258,8 @@ func (e *Engine) collectionDescription(ctx context.Context, input Input, snapsho
 	if err != nil {
 		return nil, operation, invalidProviderResult(err)
 	}
-	plan, err := e.scopedMetadata(input, values, snapshot.collectionDocument(metadata))
+	options := CollectionDocumentOptions{PreserveEmptyText: snapshot.preserveEmptyText}
+	plan, err := e.scopedMetadata(input, values, options.collectionDocument(metadata))
 	return plan, operation, err
 }
 
@@ -275,10 +338,17 @@ func scopedETag(input Input, values common.Query, data []byte) string {
 	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`
 }
 
+type collectionPageDocument struct {
+	Collections    any           `json:"collections"`
+	Links          []common.Link `json:"links"`
+	NumberMatched  *uint64       `json:"numberMatched,omitempty"`
+	NumberReturned any           `json:"numberReturned,omitempty"`
+}
+
 type explicitCollection struct {
 	ID                        string         `json:"id"`
-	Title                     string         `json:"title"`
-	Description               string         `json:"description"`
+	Title                     *string        `json:"title,omitempty"`
+	Description               *string        `json:"description,omitempty"`
 	Links                     []common.Link  `json:"links"`
 	Extent                    *common.Extent `json:"extent,omitempty"`
 	ItemType                  string         `json:"itemType,omitempty"`
@@ -287,20 +357,129 @@ type explicitCollection struct {
 	StorageCRSCoordinateEpoch *float64       `json:"storageCrsCoordinateEpoch,omitempty"`
 }
 
-func (s *Snapshot) collectionDocument(c common.Collection) any {
-	if s.preserveEmptyText {
-		return explicitCollection(c)
+func (o CollectionDocumentOptions) prepare() (CollectionDocumentOptions, error) {
+	o.Limits = o.Limits.Defaults()
+	if o.Limits.MaxDocumentBytes < 1 || o.Limits.MaxQueryBytes < 1 || o.Limits.MaxParameters < 1 {
+		return CollectionDocumentOptions{}, errors.New("collection document limits must be positive")
 	}
-	return c
+	baseURL, err := publicDocumentBaseURL(o.BaseURL, o.Limits.MaxDocumentBytes)
+	if err != nil {
+		return CollectionDocumentOptions{}, err
+	}
+	o.BaseURL = baseURL
+	return o, nil
 }
 
-func (s *Snapshot) collectionDocuments(items []common.Collection) any {
-	if !s.preserveEmptyText {
+func (o CollectionDocumentOptions) publicCollection(metadata common.Collection, budget int) (common.Collection, error) {
+	if err := jsonutil.CheckSize(metadata, budget); err != nil {
+		return common.Collection{}, err
+	}
+	if err := checkCollection(metadata); err != nil {
+		return common.Collection{}, err
+	}
+	path := "/collections/" + url.PathEscape(metadata.ID)
+	links := make([]common.Link, 0, len(metadata.Links)+3)
+	for _, link := range metadata.Links {
+		switch link.Rel {
+		case "self", "parent", "items":
+			continue
+		}
+		links = append(links, link)
+	}
+	links = appendCollectionLinks(links, o.BaseURL, path)
+	if metadata.ItemType == "feature" {
+		links = append(links, collectionItemsLink(o.BaseURL, path))
+	}
+	metadata.Links = slices.DeleteFunc(links, func(link common.Link) bool { return slices.Contains(o.OmitLinks, link.Rel) })
+	return metadata, nil
+}
+
+func appendCollectionLinks(links []common.Link, baseURL, path string) []common.Link {
+	return append(links,
+		common.Link{Href: baseURL + path, Rel: "self", Type: common.JSON},
+		common.Link{Href: baseURL + "/collections", Rel: "parent", Type: common.JSON},
+	)
+}
+
+func collectionItemsLink(baseURL, path string) common.Link {
+	return common.Link{Href: baseURL + path + "/items", Rel: "items", Type: common.GeoJSON}
+}
+
+func (p CollectionPage) validFor(query CollectionQuery) bool {
+	count := uint64(len(p.Collections))
+	return query.Limit > 0 && count <= query.Limit &&
+		(p.NextOffset == nil || *p.NextOffset > query.Offset) &&
+		(p.PreviousOffset == nil || *p.PreviousOffset < query.Offset) &&
+		(p.NumberMatched == nil || *p.NumberMatched >= count)
+}
+
+func (o CollectionDocumentOptions) pageDocument(page CollectionPage, query CollectionQuery) (collectionPageDocument, error) {
+	parameters := url.Values{}
+	if o.PageFormat != "" {
+		parameters.Set("f", o.PageFormat)
+	}
+	parameters.Set("limit", strconv.FormatUint(query.Limit, 10))
+
+	links := make([]common.Link, 0, 3)
+	endpoint := o.BaseURL + "/collections"
+	parameters.Set("offset", "")
+	for _, p := range []struct {
+		rel    string
+		offset *uint64
+	}{
+		{"self", &query.Offset}, {"next", page.NextOffset}, {"prev", page.PreviousOffset},
+	} {
+		if p.offset == nil || slices.Contains(o.OmitLinks, p.rel) {
+			continue
+		}
+		parameters["offset"][0] = strconv.FormatUint(*p.offset, 10)
+		link, err := o.Limits.pageLink(endpoint, p.rel, common.JSON, parameters)
+		if err != nil {
+			return collectionPageDocument{}, err
+		}
+		links = append(links, link)
+	}
+	if page.Collections == nil {
+		page.Collections = []common.Collection{}
+	}
+	body := collectionPageDocument{Collections: o.collectionDocuments(page.Collections), Links: links}
+	if !o.OmitNumberMatched {
+		body.NumberMatched = page.NumberMatched
+	}
+	if !o.OmitNumberReturned {
+		body.NumberReturned = uint64(len(page.Collections))
+	}
+	return body, nil
+}
+
+func (o CollectionDocumentOptions) collectionDocument(c common.Collection) any {
+	if !o.PreserveEmptyText && !o.OmitTitle && !o.OmitDescription {
+		return c
+	}
+	return o.explicitCollection(c)
+}
+
+func (o CollectionDocumentOptions) collectionDocuments(items []common.Collection) any {
+	if !o.PreserveEmptyText && !o.OmitTitle && !o.OmitDescription {
 		return items
 	}
 	out := make([]explicitCollection, len(items))
 	for i, c := range items {
-		out[i] = explicitCollection(c)
+		out[i] = o.explicitCollection(c)
+	}
+	return out
+}
+
+func (o CollectionDocumentOptions) explicitCollection(c common.Collection) explicitCollection {
+	out := explicitCollection{
+		ID: c.ID, Links: c.Links, Extent: c.Extent, ItemType: c.ItemType, CRS: c.CRS,
+		StorageCRS: c.StorageCRS, StorageCRSCoordinateEpoch: c.StorageCRSCoordinateEpoch,
+	}
+	if !o.OmitTitle && (c.Title != "" || o.PreserveEmptyText) {
+		out.Title = &c.Title
+	}
+	if !o.OmitDescription && (c.Description != "" || o.PreserveEmptyText) {
+		out.Description = &c.Description
 	}
 	return out
 }

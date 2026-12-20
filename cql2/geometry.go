@@ -39,7 +39,7 @@ func (p *textParser) geometry(name string, depth int, z bool) Geometry {
 		}
 	case "GeometryCollection":
 		for p.err == nil {
-			child := p.operand(depth + 1)
+			child := p.operand(depth+1, false)
 			if child.Literal == nil || child.Literal.Geometry == nil {
 				p.fail("collection geometry")
 				break
@@ -68,7 +68,7 @@ func (p *textParser) coordinateBody(depth int) Coordinates {
 	}
 	p.nodes++
 	if p.nodes > p.limits.MaxNodes {
-		p.fail("coordinate count")
+		p.err = classified(ErrNodeLimit, "coordinate count")
 		return Coordinates{}
 	}
 	var c Coordinates
@@ -86,7 +86,7 @@ func (p *textParser) coordinateBody(depth int) Coordinates {
 	for p.err == nil {
 		p.nodes++
 		if p.nodes > p.limits.MaxNodes {
-			p.fail("coordinate count")
+			p.err = classified(ErrNodeLimit, "coordinate count")
 			break
 		}
 		var position []json.Number
@@ -129,7 +129,7 @@ func (p *textParser) coordinateBody(depth int) Coordinates {
 
 func jsonGeometry(object map[string]any, limits Limits, depth int) (*Geometry, error) {
 	if depth > limits.MaxDepth {
-		return nil, invalid("geometry depth")
+		return nil, classified(ErrDepthLimit, "geometry depth")
 	}
 	if bounds, ok := object["bbox"]; ok && len(object) == 1 {
 		numbers, err := jsonNumbers(bounds)
@@ -189,7 +189,7 @@ func jsonGeometry(object map[string]any, limits Limits, depth int) (*Geometry, e
 
 func jsonCoordinates(value any, limits Limits, depth int) (Coordinates, error) {
 	if depth > limits.MaxDepth {
-		return Coordinates{}, invalid("coordinate depth")
+		return Coordinates{}, classified(ErrDepthLimit, "coordinate depth")
 	}
 	values, ok := value.([]any)
 	if !ok || len(values) == 0 {
@@ -232,20 +232,17 @@ func jsonNumbers(value any) ([]json.Number, error) {
 
 func validateGeometry(g *Geometry, crs common.CRS, nodes *int, limits Limits, depth int) error {
 	*nodes++
-	if *nodes > limits.MaxNodes || depth > limits.MaxDepth {
-		return invalid("geometry complexity")
+	if *nodes > limits.MaxNodes {
+		return classified(ErrNodeLimit, "geometry node count")
+	}
+	if depth > limits.MaxDepth {
+		return classified(ErrDepthLimit, "geometry depth")
 	}
 	dimension := geometryDimension(*g)
 	if dimension != 2 && dimension != 3 {
 		return invalid("geometry dimension")
 	}
-	if crs == (common.CRS{}) {
-		uri := crs84
-		if dimension == 3 {
-			uri = crs84h
-		}
-		crs, _ = common.CRSByURI(uri)
-	}
+	crs = geometryCRS(crs, dimension)
 	if crs.Dimensions != dimension {
 		return invalid("CRS dimension")
 	}
@@ -279,8 +276,7 @@ func validateGeometry(g *Geometry, crs common.CRS, nodes *int, limits Limits, de
 		}
 		return nil
 	}
-	levels := map[string]int{"Point": 0, "LineString": 1, "Polygon": 2, "MultiPoint": 1, "MultiLineString": 2, "MultiPolygon": 3}
-	level, ok := levels[g.Type]
+	level, ok := geometryLevel(g.Type)
 	if !ok {
 		return invalid("geometry type")
 	}
@@ -308,10 +304,40 @@ func validateGeometry(g *Geometry, crs common.CRS, nodes *int, limits Limits, de
 	return nil
 }
 
+func geometryCRS(crs common.CRS, dimension int) common.CRS {
+	if crs != (common.CRS{}) {
+		return crs
+	}
+	uri := crs84
+	if dimension == 3 {
+		uri = crs84h
+	}
+	crs, _ = common.CRSByURI(uri)
+	return crs
+}
+
+func geometryLevel(name string) (int, bool) {
+	switch name {
+	case "Point":
+		return 0, true
+	case "LineString", "MultiPoint":
+		return 1, true
+	case "Polygon", "MultiLineString":
+		return 2, true
+	case "MultiPolygon":
+		return 3, true
+	default:
+		return 0, false
+	}
+}
+
 func validateCoordinates(c Coordinates, level int, crs common.CRS, nodes *int, limits Limits, depth int) error {
 	*nodes++
-	if *nodes > limits.MaxNodes || depth > limits.MaxDepth {
-		return invalid("coordinate complexity")
+	if *nodes > limits.MaxNodes {
+		return classified(ErrNodeLimit, "coordinate count")
+	}
+	if depth > limits.MaxDepth {
+		return classified(ErrDepthLimit, "coordinate depth")
 	}
 	if level == 0 {
 		if len(c.Position) != crs.Dimensions || len(c.Children) != 0 {

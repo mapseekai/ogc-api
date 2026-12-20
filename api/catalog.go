@@ -87,9 +87,9 @@ type Snapshot struct {
 // NewSnapshot validates, copies and pre-encodes resource metadata outside the request path.
 // The input must not change during this call. Publication never invokes a provider.
 func NewSnapshot(catalog Catalog) (*Snapshot, error) {
-	endpoint, err := url.Parse(catalog.BaseURL)
-	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || strings.ContainsAny(catalog.BaseURL, "\r\n\x00") {
-		return nil, fmt.Errorf("API base URL must be a trusted absolute HTTP(S) URL without query, credentials or fragment")
+	endpoint, err := parseBaseURL(catalog.BaseURL)
+	if err != nil {
+		return nil, err
 	}
 	if catalog.Title == "" && !catalog.PreserveEmptyText {
 		return nil, fmt.Errorf("API title is required")
@@ -338,7 +338,7 @@ func (s *Snapshot) prepareCollection(resource Collection, budget int, add func(s
 		return collectionBinding{}, fmt.Errorf("duplicate collection id")
 	}
 	path := "/collections/" + url.PathEscape(metadata.ID)
-	metadata.Links = append(metadata.Links, s.link(path, "self", common.JSON), s.link("/collections", "parent", common.JSON))
+	metadata.Links = appendCollectionLinks(metadata.Links, s.baseURL, path)
 	binding := collectionBinding{}
 	if resource.Features != nil {
 		service := *resource.Features
@@ -357,7 +357,7 @@ func (s *Snapshot) prepareCollection(resource Collection, budget int, add func(s
 			return collectionBinding{}, err
 		}
 		metadata.ItemType = "feature"
-		metadata.Links = append(metadata.Links, s.link(path+"/items", "items", common.GeoJSON))
+		metadata.Links = append(metadata.Links, collectionItemsLink(s.baseURL, path))
 		if service.Options.Filter != nil {
 			queryablesPath := path + "/queryables"
 			schema, err := service.Options.Filter.Schema(s.baseURL+queryablesPath, metadata.Title, metadata.Description)
@@ -436,7 +436,7 @@ func (s *Snapshot) prepareCollection(resource Collection, budget int, add func(s
 		return collectionBinding{}, err
 	}
 	binding.metadata = metadata
-	if err := add(path, s.collectionDocument(metadata)); err != nil {
+	if err := add(path, (CollectionDocumentOptions{PreserveEmptyText: s.preserveEmptyText}).collectionDocument(metadata)); err != nil {
 		return collectionBinding{}, err
 	}
 	return binding, nil
@@ -556,7 +556,7 @@ func (s *Snapshot) encodeDiscovery(title, description string, descriptions []com
 		if err := add("/collections", struct {
 			Collections any           `json:"collections"`
 			Links       []common.Link `json:"links"`
-		}{s.collectionDocuments(descriptions), []common.Link{s.link("/collections", "self", common.JSON)}}); err != nil {
+		}{(CollectionDocumentOptions{PreserveEmptyText: s.preserveEmptyText}).collectionDocuments(descriptions), []common.Link{s.link("/collections", "self", common.JSON)}}); err != nil {
 			return err
 		}
 	}
@@ -583,6 +583,28 @@ func (s *Snapshot) encodeDiscovery(title, description string, descriptions []com
 	doc.media = "application/vnd.oai.openapi+json;version=3.0"
 	s.documents["/api"] = doc
 	return nil
+}
+
+func parseBaseURL(raw string) (*url.URL, error) {
+	endpoint, err := url.Parse(raw)
+	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || strings.ContainsAny(raw, "\r\n\x00") {
+		return nil, fmt.Errorf("API base URL must be a trusted absolute HTTP(S) URL without query, credentials or fragment")
+	}
+	return endpoint, nil
+}
+
+func publicDocumentBaseURL(raw string, budget int) (string, error) {
+	if len(raw) > budget {
+		return "", jsonutil.ErrTooLarge
+	}
+	endpoint, err := parseBaseURL(raw)
+	if err != nil {
+		return "", err
+	}
+	if endpoint.Hostname() == "" || endpoint.ForceQuery || strings.Contains(raw, "#") {
+		return "", fmt.Errorf("API base URL must be a trusted absolute HTTP(S) URL without query, credentials or fragment")
+	}
+	return strings.TrimSuffix(endpoint.String(), "/"), nil
 }
 
 func checkCollection(info common.Collection) error {

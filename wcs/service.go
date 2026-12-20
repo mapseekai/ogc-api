@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/exception"
 	"github.com/mapseekai/ogc-api/internal/xmlutil"
 	"github.com/mapseekai/ogc-api/kvp"
 	"github.com/mapseekai/ogc-api/owscore"
@@ -80,11 +81,14 @@ type Reader func(ctx context.Context, window Window) (response.Payload, error)
 // owscore defaults for zero fields. MaxLayers bounds explicit description lists
 // and MaxCapabilitiesBytes bounds either XML metadata response.
 type Config struct {
-	Service   owscore.Service
-	Endpoint  string
-	Coverages []Coverage
-	Reader    Reader
-	Limits    owscore.Limits
+	// ExceptionPolicy customizes the bounded ServiceExceptionReport.
+	ExceptionPolicy exception.Policy
+	ParsePolicy     ParsePolicy
+	Service         owscore.Service
+	Endpoint        string
+	Coverages       []Coverage
+	Reader          Reader
+	Limits          owscore.Limits
 }
 
 // Service is an immutable WCS service. Construct it with New.
@@ -102,6 +106,13 @@ func New(config Config) (*Service, error) {
 		return nil, err
 	}
 	endpoint, err := endpointPrefix(config.Endpoint, config.Limits)
+	if err != nil {
+		return nil, err
+	}
+	if err := config.ExceptionPolicy.Validate(owscore.WCS); err != nil {
+		return nil, err
+	}
+	config.ParsePolicy, err = config.ParsePolicy.prepare()
 	if err != nil {
 		return nil, err
 	}
@@ -127,21 +138,44 @@ func New(config Config) (*Service, error) {
 // for either success or a service exception. The host must call Plan.Finish
 // even if it does not send the response. Parent must be non-nil.
 func (s *Service) Handle(parent context.Context, method, rawQuery string) *response.Plan {
+	return s.handle(parent, method, rawQuery, nil)
+}
+
+// HandleDecoded accepts one entry per decoded occurrence in wire order.
+// Use Items for COVERAGE identifiers containing literal commas. The host must
+// bound wire bytes before decoding. The service checks decoded bytes and count.
+// As with Handle, the caller must finish the plan.
+func (s *Service) HandleDecoded(parent context.Context, method string, fields []kvp.DecodedParameter) *response.Plan {
+	return s.handle(parent, method, "", fields)
+}
+
+func (s *Service) handle(parent context.Context, method, rawQuery string, fields []kvp.DecodedParameter) *response.Plan {
 	if method != http.MethodGet {
-		plan := exceptionPlan(http.StatusMethodNotAllowed, owscore.Fail(owscore.UnsupportedOperation, "REQUEST", "Only HTTP GET is supported"))
+		plan := exceptionPlan(http.StatusMethodNotAllowed, owscore.Fail(owscore.UnsupportedOperation, "REQUEST", "Only HTTP GET is supported"), s.config.ExceptionPolicy)
 		plan.Headers["Allow"] = http.MethodGet
 		return plan
 	}
-	params, err := kvp.Parse(rawQuery, s.config.Limits)
+	var params kvp.Params
+	var err error
+	if fields == nil {
+		params, err = kvp.Parse(rawQuery, s.config.Limits)
+	} else {
+		params, err = kvp.FromDecoded(fields, s.config.Limits)
+	}
 	if err != nil {
-		return exceptionPlan(0, err)
+		return EncodeException(err, s.config.ExceptionPolicy)
 	}
 	if err := parent.Err(); err != nil {
-		return exceptionPlan(0, err)
+		return EncodeException(err, s.config.ExceptionPolicy)
 	}
-	request, err := parseOperation(params)
+	policy := s.config.ParsePolicy
+	params, err = policy.apply(params)
 	if err != nil {
-		return exceptionPlan(0, err)
+		return EncodeException(err, s.config.ExceptionPolicy)
+	}
+	request, err := policy.parseOperation(params)
+	if err != nil {
+		return EncodeException(err, s.config.ExceptionPolicy)
 	}
 	var data []byte
 	switch request {
@@ -153,7 +187,7 @@ func (s *Service) Handle(parent context.Context, method, rawQuery string) *respo
 		return s.read(parent, params)
 	}
 	if err != nil {
-		return exceptionPlan(0, err)
+		return EncodeException(err, s.config.ExceptionPolicy)
 	}
 	return response.New(http.StatusOK, response.Bytes("application/xml", data))
 }
@@ -161,7 +195,7 @@ func (s *Service) Handle(parent context.Context, method, rawQuery string) *respo
 func (s *Service) read(ctx context.Context, params kvp.Params) *response.Plan {
 	window, err := s.window(params)
 	if err != nil {
-		return exceptionPlan(0, err)
+		return EncodeException(err, s.config.ExceptionPolicy)
 	}
 	payload, err := s.config.Reader(ctx, window)
 	if err == nil {
@@ -174,7 +208,7 @@ func (s *Service) read(ctx context.Context, params kvp.Params) *response.Plan {
 		err = errors.New("coverage reader returned an empty payload")
 	}
 	if err != nil {
-		return exceptionPlan(0, errors.Join(err, payload.Close()))
+		return EncodeException(errors.Join(err, payload.Close()), s.config.ExceptionPolicy)
 	}
 	plan := response.New(http.StatusOK, payload)
 	plan.Body = &coverageBody{

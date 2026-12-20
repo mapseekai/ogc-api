@@ -9,6 +9,8 @@ import (
 )
 
 const (
+	WFS             Protocol  = "WFS"
+	WCS             Protocol  = "WCS"
 	WMS             Protocol  = "WMS"
 	WMTS            Protocol  = "WMTS"
 	KVP             Binding   = "KVP"

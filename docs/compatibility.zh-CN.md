@@ -111,3 +111,15 @@ WFS 的 `Timestamp` 字段接受 RFC 3339 时间点，使用大写 `T`，时区�
 使用托管引擎时，可在 `server.NewWithOptions` 中设置解析规则、WMS 元数据和异常策略。WMTS 发布元数据由 `server.NewSnapshotWithWMTSMetadata` 设置。已解码的 `kvp.Params` 传给 `Engine.HandleParams`。
 
 托管 WMS 开放 GetCapabilities 时也必须开放 GetMap。WMTS 可启用 `IgnoreEmptyAcceptLists` 忽略单个空 `ACCEPTVERSIONS` 或 `ACCEPTFORMATS`，重复参数仍会报错。
+
+通过 `errors.Is(err, wms.BBoxCount)`、`wms.BBoxNumber`、`wms.BBoxNonFinite` 和 `wms.BBoxSpan` 分别识别坐标数量、数字格式、非有限值和非正跨度。图像尺寸错误可检查 `wms.SizeFormat`、`wms.SizeRange` 和 `wms.PixelLimit`。首个错误的协议码、locator 和 HTTP 状态保持不变。原因中不包含请求原值。
+
+发布 WMTS 瓦片和要素信息地址时，`Template.Pattern` 只填路径。将可信的公开查询参数写入 `Template.FixedQuery`，例如 `style=day&rev=42`。省略开头的问号。值中的百分号和与号按 URL 规则转义。路由绑定这些参数，拒绝冲突值，写入 XML 属性时只转义一次。查询键不能同时充当路径变量。不要发布凭据。
+
+## WCS 输入和服务异常
+
+WCS GET 可通过 `Service.Handle` 传入原始查询串，也可通过 `Service.HandleDecoded` 按原顺序传入每次出现的 `kvp.DecodedParameter`。两条路径共用窗口计算和元数据逻辑。宿主在解码前限制原始查询大小。解码入口统计参数名、值和分隔符。对于 `COVERAGE=a%2Cb,c`，用 `Items: []string{"a,b", "c"}` 保留列表边界。仅凭解码后的字符串无法恢复这个区别。
+
+在 `wcs.New` 前配置 `wcs.Config.ParsePolicy`。开启 `RequireUppercase` 可拒绝小写参数名。`RejectDuplicates` 拒绝所有重复键，`LastValue` 取最后一次出现的值。两种策略都将全部输入计入预算。选择重复值后才应用 `EmptyAsMissing`。`AllowedParameters` 按操作限制允许的键，需列出 SERVICE 和 REQUEST。开启 `ParametersBeforeVersion` 可先检查允许列表，再检查 VERSION。零值保留原行为。
+
+引擎的 `Config.ExceptionPolicy` 和宿主提前失败时使用同一份 `exception.Policy`。宿主调用 `wfs.EncodeException` 或 `wcs.EncodeException`，传入错误和策略。回调接收公开字段，包括 Message。用 IncludeLocator 单独控制是否保留空属性。WFS 的 OWS 报告默认版本为 2.0.0，WCS 服务报告默认版本为 1.2.0。定制结果无效或报告超过 64 KiB 时，WFS 只返回错误，WCS 返回通用 500 响应。对每个返回的响应调用 `Finish`。

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,108 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 	"github.com/mapseekai/ogc-api/tiles"
 )
+
+func TestDecodedQueryMatchesRawItems(t *testing.T) {
+	reader := &crsFeatureReader{}
+	e := engine(t, filterCatalog(reader), 1)
+	input := api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items", Accept: common.GeoJSON}
+	input.RawQuery = "f=geojson&limit=2&name=a+space%2Bplus%2Ccomma%252Cencoded"
+	rawStatus, rawBody, rawHeader := read(t, e, input)
+	input.RawQuery = ""
+	input.DecodedQuery = &url.Values{"f": {"geojson"}, "limit": {"2"}, "name": {"a space+plus,comma%2Cencoded"}}
+	status, body, header := read(t, e, input)
+	if rawStatus != 200 || status != rawStatus || !reflect.DeepEqual(header, rawHeader) {
+		t.Fatal(rawStatus, status, rawHeader, header, string(rawBody), string(body))
+	}
+	requests := reader.retained()
+	if len(requests) != 2 || !reflect.DeepEqual(requests[0], requests[1]) || requests[1].Query.Properties["name"] != "a space+plus,comma%2Cencoded" {
+		t.Fatal("different reader requests", requests)
+	}
+	var rawPage, page struct {
+		Links []common.Link
+	}
+	if err := json.Unmarshal(rawBody, &rawPage); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(page.Links, rawPage.Links) {
+		t.Fatal("links differ", page.Links, rawPage.Links)
+	}
+	for _, link := range page.Links {
+		if link.Rel == "next" {
+			u, err := url.Parse(link.Href)
+			if err != nil || u.Query().Get("name") != "a space+plus,comma%2Cencoded" || u.Query().Get("cursor") != "next" {
+				t.Fatal("next link lost decoded query", link, err)
+			}
+			return
+		}
+	}
+	t.Fatal("missing next link")
+}
+
+func TestDecodedQueryRejectedWithoutReadingData(t *testing.T) {
+	reader := &crsFeatureReader{}
+	snapshot, err := api.NewSnapshot(filterCatalog(reader))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalogCalls int
+	e, err := api.New(api.Config{
+		Catalog: func(context.Context, string) (*api.Snapshot, error) {
+			catalogCalls++
+			return snapshot, nil
+		},
+		Limits:        api.Limits{MaxQueryBytes: 32, MaxParameters: 2},
+		RequireAccept: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, raw, accept string
+		decoded           url.Values
+		status, directory int
+	}{
+		{name: "both", raw: "limit=2", decoded: url.Values{}, status: 400},
+		{name: "duplicate", raw: "limit=1&limit=2", decoded: url.Values{"limit": {"1", "2"}}, status: 400},
+		{name: "count", raw: "limit=1&limit=2&limit=3", decoded: url.Values{"limit": {"1", "2", "3"}}, status: 400},
+		{name: "empty key", raw: "=2", decoded: url.Values{"": {"2"}}, status: 400},
+		{name: "invalid UTF-8", raw: "limit=%ff", decoded: url.Values{"limit": {"\xff"}}, status: 400},
+		{name: "decoded byte budget", raw: "name=" + strings.Repeat("x", 29), decoded: url.Values{"name": {strings.Repeat("x", 29)}}, status: 414},
+		{name: "empty format", raw: "f=", decoded: url.Values{"f": {""}}, status: 400},
+		{name: "empty limit", raw: "limit=", decoded: url.Values{"limit": {""}}, status: 400, directory: 1},
+		{name: "case sensitive whitelist", raw: "Limit=2", decoded: url.Values{"Limit": {"2"}}, status: 400, directory: 1},
+		{name: "format and accept conflict", raw: "f=geojson", decoded: url.Values{"f": {"geojson"}}, accept: common.JSON, status: 406, directory: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items", Accept: tc.accept}
+			before := catalogCalls
+			var rawStatus int
+			var rawBody []byte
+			if tc.name != "both" {
+				input.RawQuery = tc.raw
+				rawStatus, rawBody, _ = read(t, e, input)
+				if rawStatus != tc.status || catalogCalls-before != tc.directory {
+					t.Fatal(rawStatus, string(rawBody), catalogCalls-before)
+				}
+				input.RawQuery = ""
+			} else {
+				input.RawQuery = tc.raw
+			}
+			before = catalogCalls
+			input.DecodedQuery = &tc.decoded
+			status, body, _ := read(t, e, input)
+			if status != tc.status || catalogCalls-before != tc.directory || len(reader.retained()) != 0 {
+				t.Fatal(status, string(body), catalogCalls-before, reader.retained())
+			}
+			if rawStatus != 0 && rawStatus != 414 && string(body) != string(rawBody) {
+				t.Fatal("different error documents", string(rawBody), string(body))
+			}
+		})
+	}
+}
 
 func TestPageLinkLimits(t *testing.T) {
 	c := directoryCatalog(nil, "a", "b", "c")

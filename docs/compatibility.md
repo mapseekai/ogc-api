@@ -111,3 +111,15 @@ Use `kvp.FromValues` for decoded multivalues or `kvp.FromDecoded` for pre-split 
 For the managed server, use `server.NewWithOptions` to bind parsing rules, WMS metadata, and exception policies. Set WMTS publication metadata with `server.NewSnapshotWithWMTSMetadata`. Pass a decoded `kvp.Params` to `Engine.HandleParams`.
 
 Managed WMS discovery requires GetMap whenever GetCapabilities is enabled. WMTS can use `IgnoreEmptyAcceptLists` to ignore a single empty `ACCEPTVERSIONS` or `ACCEPTFORMATS` value. Duplicates still fail.
+
+Use `errors.Is(err, wms.BBoxCount)`, `wms.BBoxNumber`, `wms.BBoxNonFinite` or `wms.BBoxSpan` to distinguish invalid BBOX values. Check `wms.SizeFormat`, `wms.SizeRange` and `wms.PixelLimit` for image dimensions. The first error retains its protocol code, locator and HTTP status. No client input appears in the reason.
+
+For WMTS tile and feature information URLs, keep `Template.Pattern` path-only. Set `Template.FixedQuery` to a trusted public query such as `style=day&rev=42`. Omit the question mark. Use URL escaping for literal percent signs and ampersands in values. The router binds these fields, rejects conflicting query values and writes the attributes with one layer of XML escaping. A query key cannot also be a path slot. Never publish credentials.
+
+## WCS inputs and service exceptions
+
+For WCS GET, pass the raw query to `Service.Handle` or pass one `kvp.DecodedParameter` per occurrence to `Service.HandleDecoded` in wire order. Both paths use the same window and metadata logic. Limit the raw query before decoding. Decoded input counts names, values and separators. For `COVERAGE=a%2Cb,c`, supply `Items: []string{"a,b", "c"}` to preserve the list boundaries. A decoded string alone loses that distinction.
+
+Configure `wcs.Config.ParsePolicy` before calling `wcs.New`. To reject non-uppercase keys, set `RequireUppercase`. Choose `RejectDuplicates` for all keys or `LastValue` to select the last occurrence. Both charge all occurrences. `EmptyAsMissing` applies after duplicate selection. `AllowedParameters` restricts an operation to the named keys, including SERVICE and REQUEST. Check this list before VERSION with `ParametersBeforeVersion`. Zero values keep existing behavior.
+
+Use the same `exception.Policy` for `Config.ExceptionPolicy` and early host failures. Call `wfs.EncodeException` or `wcs.EncodeException` with the error and that policy. The callback receives public details, including Message. Set IncludeLocator separately to emit an empty attribute. The default WFS OWS report uses version 2.0.0. The WCS service report uses 1.2.0. If customization fails validation or the report exceeds 64 KiB, WFS returns an error without a plan and WCS returns a generic 500 plan. Finish each returned plan.

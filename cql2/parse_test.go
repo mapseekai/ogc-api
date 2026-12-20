@@ -12,6 +12,137 @@ import (
 	"github.com/mapseekai/ogc-api/cql2"
 )
 
+func TestErrorCategories(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, json string
+		limits           cql2.Limits
+		category         error
+	}{
+		{"syntax", `name =`, `{"op":"=","args":[`, cql2.Limits{}, cql2.ErrSyntax},
+		{"disabled", `name LIKE 'x'`, `{"op":"like","args":[{"property":"name"},"x"]}`, cql2.Limits{}, cql2.ErrUnsupported},
+		{"property", `private = 1`, `{"op":"=","args":[{"property":"private"},1]}`, cql2.Limits{}, cql2.ErrUnknownProperty},
+		{"type", `name = 1`, `{"op":"=","args":[{"property":"name"},1]}`, cql2.Limits{}, cql2.ErrType},
+		{"bytes", `name = 'x'`, `{"property":"name"}`, cql2.Limits{MaxBytes: 4}, cql2.ErrByteLimit},
+		{"nodes", `name = 'x'`, `{"op":"=","args":[{"property":"name"},"x"]}`, cql2.Limits{MaxNodes: 2}, cql2.ErrNodeLimit},
+		{"depth", `(((TRUE)))`, `{"op":"not","args":[true]}`, cql2.Limits{MaxDepth: 2}, cql2.ErrDepthLimit},
+		{"encoding", "\xff", `"\ud800"`, cql2.Limits{}, cql2.ErrEncoding},
+		{"invalid disabled operand", `name LIKE 1`, `{"op":"like","args":[{"property":"name"},1]}`, cql2.Limits{}, cql2.ErrType},
+		{"unknown disabled operand", `private LIKE 'x'`, `{"op":"like","args":[{"property":"private"},"x"]}`, cql2.Limits{}, cql2.ErrUnknownProperty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := cql2.Options{Properties: map[string]cql2.Type{"name": cql2.String}, Limits: tc.limits}
+			for language, input := range map[cql2.Language]string{cql2.Text: tc.text, cql2.JSON: tc.json} {
+				_, err := cql2.Parse(input, language, o)
+				if !errors.Is(err, cql2.ErrInvalid) || !errors.Is(err, tc.category) || errors.Is(err, cql2.ErrUnsupported) != (tc.category == cql2.ErrUnsupported) {
+					t.Fatalf("%s: got %v, want %v", language, err, tc.category)
+				}
+				if strings.Contains(err.Error(), "private") {
+					t.Fatal("error exposes a property name")
+				}
+			}
+		})
+	}
+}
+
+func TestResolvePropertyPerParse(t *testing.T) {
+	const name = `道路 "名"`
+	for _, tc := range []struct {
+		language cql2.Language
+		input    string
+	}{
+		{cql2.Text, `"道路 ""名""" = 'Main' AND other = 1 AND "道路 ""名""" IS NOT NULL`},
+		{cql2.JSON, `{"op":"and","args":[{"op":"=","args":[{"property":"道路 \"名\""},"Main"]},{"op":"=","args":[{"property":"other"},1]},{"op":"not","args":[{"op":"isNull","args":[{"property":"道路 \"名\""}]}]}]}`},
+	} {
+		t.Run(string(tc.language), func(t *testing.T) {
+			t.Parallel()
+			for _, otherType := range []cql2.Type{cql2.Integer, cql2.Number} {
+				t.Run(string(otherType), func(t *testing.T) {
+					t.Parallel()
+					var names []string
+					o := cql2.Options{QuotedPropertyNames: true, ResolveProperty: func(key string) (cql2.Type, bool) {
+						names = append(names, key)
+						return map[string]cql2.Type{name: cql2.String, "other": otherType}[key], true
+					}}
+					for range 2 {
+						e, err := cql2.Parse(tc.input, tc.language, o)
+						if err != nil || e.Args[0].Args[0].Property != name || e.Args[1].Args[0].PropertyType != otherType {
+							t.Fatalf("decoded typed properties: %+v %v", e, err)
+						}
+					}
+					if !reflect.DeepEqual(names, []string{name, "other", name, "other"}) {
+						t.Fatalf("lookup sequence = %q", names)
+					}
+				})
+			}
+		})
+	}
+	for _, tc := range []struct {
+		typ  cql2.Type
+		ok   bool
+		want error
+	}{{"", false, cql2.ErrUnknownProperty}, {"?", true, cql2.ErrType}} {
+		o := cql2.Options{ResolveProperty: func(string) (cql2.Type, bool) { return tc.typ, tc.ok }}
+		_, err := cql2.Parse("name='x'", cql2.Text, o)
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("resolver: got %v, want %v", err, tc.want)
+		}
+		o.Properties = map[string]cql2.Type{}
+		if err := o.Validate(); !errors.Is(err, cql2.ErrInvalidOptions) {
+			t.Fatalf("resolver combined with static map: %v", err)
+		}
+	}
+}
+
+func TestParseWithSource(t *testing.T) {
+	const input = `"道路 ""名""" = 'O''Brien' AND (height=1.0E+1 OR population IN (1,1.0,1e0,9007199254740993))`
+	o := profile()
+	o.QuotedPropertyNames = true
+	o.Properties[`道路 "名"`] = cql2.String
+	result, err := cql2.ParseWithSource(input, cql2.Text, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := cql2.Parse(input, cql2.Text, o)
+	if err != nil || !reflect.DeepEqual(plain, result.Expression) {
+		t.Fatalf("source tracking changed the tree: %v", err)
+	}
+	wants := []struct {
+		lexeme, normalized string
+		path               []int
+	}{
+		{`'O''Brien'`, "O'Brien", []int{0, 1}}, {"1.0E+1", "10", []int{1, 0, 1}},
+		{"1", "1", []int{1, 1, 1}}, {"1.0", "1", []int{1, 1, 2}}, {"1e0", "1", []int{1, 1, 3}},
+		{"9007199254740993", "9007199254740993", []int{1, 1, 4}},
+	}
+	if len(result.Literals) != len(wants) {
+		t.Fatalf("spans = %+v", result.Literals)
+	}
+	last := 0
+	for i, span := range result.Literals {
+		want := wants[i]
+		if span.Start < last || span.Start >= span.End || span.End > len(input) || input[span.Start:span.End] != want.lexeme || !reflect.DeepEqual(span.Path, want.path) {
+			t.Fatalf("span %d = %+v, want %+v", i, span, want)
+		}
+		last = span.End
+		e := result.Expression
+		for _, arg := range span.Path {
+			e = e.Args[arg]
+		}
+		if e.Literal == nil || e.Literal.Text+string(e.Literal.Number) != want.normalized {
+			t.Fatalf("span %d did not identify its literal: %+v", i, e)
+		}
+	}
+	jsonResult, err := cql2.ParseWithSource(`{"op":"=","args":[{"property":"height"},10]}`, cql2.JSON, o)
+	if err != nil || jsonResult.Literals != nil || jsonResult.Expression.Args[1].Literal.Number != "10" {
+		t.Fatalf("JSON source result = %+v, %v", jsonResult, err)
+	}
+	o.Limits.MaxNodes = 3
+	limited, err := cql2.ParseWithSource(input, cql2.Text, o)
+	if !errors.Is(err, cql2.ErrNodeLimit) || limited.Literals != nil || limited.Expression.Kind != "" {
+		t.Fatalf("partial result on limit failure: %+v, %v", limited, err)
+	}
+}
+
 func TestEncodingParity(t *testing.T) {
 	cases := []struct{ name, text, json string }{
 		{"precedence", `name = 'main' OR population >= 9007199254740993 AND NOT active = false`, `{"op":"or","args":[{"op":"=","args":[{"property":"name"},"main"]},{"op":"and","args":[{"op":">=","args":[{"property":"population"},9007199254740993]},{"op":"not","args":[{"op":"=","args":[{"property":"active"},false]}]}]}]}`},
@@ -266,6 +397,9 @@ func TestBorrowedInputDetached(t *testing.T) {
 
 func FuzzParse(f *testing.F) {
 	for _, input := range []string{`name='a'`, `{"op":"=","args":[{"property":"name"},"a"]}`, `S_INTERSECTS(geom,POINT(1 2))`, `day IS NULL`, `population>=9007199254740993`, `{"op":"in","args":[{"property":"population"},[1,2,3]]}`, `T_INTERSECTS(day,INTERVAL('2024-01-01','..'))`} {
+		f.Add(input)
+	}
+	for _, input := range []string{`name ILIKE 'A%' AND height+1>3`, `height = 10e1024`, `"道路 ""名""" = 1.0E+1` + "\xff", `name ILK 'x'`, `{"op":"=","args":[{"property":"name"},"\ud800"]}`} {
 		f.Add(input)
 	}
 	options := profile()

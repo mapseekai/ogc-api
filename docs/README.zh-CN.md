@@ -17,10 +17,13 @@
 面向具体接入、配置和验证任务的步骤文档。
 
 - [发布 OGC API 服务](ogc-api.zh-CN.md)。构造目录，绑定 Features、Tiles、Maps、Coverages 或 Processes，并在不中断在途请求的情况下替换快照。
+- [发布集合目录和 OpenAPI 文档](api-publication.zh-CN.md)。使用已授权的元数据描述公开操作，无需绑定后端。
 - [接入 HTTP 服务](adapter-guide.zh-CN.md)。转发路径与请求头，流式发送 `response.Plan`，正确调用 `Finish`，并运行真实 TCP 契约测试。
 - [接入 WMS 或 WMTS 后端](provider-guide.zh-CN.md)。注册图层、样式、维度和瓦片矩阵集，在回调中返回字节切片或流。
+- [映射 WFS 过滤字段和保留 GeoJSON](wfs-options.zh-CN.md)。处理公开别名，控制要素的输出形式。
 - [配置 Features 多坐标系请求](features-crs.zh-CN.md)。开启原生轴序，区分 `bbox-crs` 与输出 `crs`，返回 `Content-Crs`。
 - [使用 CQL2 过滤要素](features-filtering.zh-CN.md)。声明可查询字段，将 CQL2 Text 或 JSON 解析为类型化表达式，并设置过滤预算。
+- [扩展 CQL2 Text](cql2-extensions.zh-CN.md)。按需查询字段，读取字面量原文，验证表达式往返编码。
 - [分页读取要素与目录](pagination.zh-CN.md)。为要素、集合、处理过程和作业配置游标或可选的 offset 分页。
 - [处理条件读取与空结果](conditional-responses.zh-CN.md)。转发 `If-None-Match` 与 `Accept-Encoding`，返回 304 或可选的 204，并合并 `Vary`。
 - [并发配置与资源预算](high-concurrency.zh-CN.md)。设置并发准入、超时和内存预算，并排空被替换的后端。

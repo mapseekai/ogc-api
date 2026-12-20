@@ -142,12 +142,16 @@ func (s *Snapshot) openAPI(title, description string) map[string]any {
 			addConditionalRead(get.(map[string]any))
 		}
 	}
+	return openDocument(title, description, "1.0.0", s.baseURL, paths, map[string]any{"schemas": openSchemas()})
+}
+
+func openDocument(title, description, version, baseURL string, paths openPaths, components map[string]any) map[string]any {
 	return map[string]any{
 		"openapi":    "3.0.3",
-		"info":       map[string]any{"title": title, "description": description, "version": "1.0.0"},
-		"servers":    []any{map[string]string{"url": s.baseURL}},
+		"info":       map[string]any{"title": title, "description": description, "version": version},
+		"servers":    []any{map[string]string{"url": baseURL}},
 		"paths":      paths,
-		"components": map[string]any{"schemas": openSchemas()},
+		"components": components,
 	}
 }
 
@@ -166,18 +170,24 @@ func openOperation(id, description string, media []string, parameters []any, sch
 		content[format] = map[string]any{"schema": definition}
 	}
 	problem := map[string]any{"schema": map[string]any{"$ref": "#/components/schemas/Problem"}}
-	return map[string]any{
-		"operationId": id,
-		"summary":     description,
-		"parameters":  parameters,
-		"responses": map[string]any{
-			"200": map[string]any{"description": "Successful response", "content": content},
-			"default": map[string]any{
-				"description": "Protocol or backend error",
-				"content":     map[string]any{common.ProblemJSON: problem, common.JSON: problem},
-			},
+	return openOperationFields(id, description, parameters, map[string]any{
+		"200": map[string]any{"description": "Successful response", "content": content},
+		"default": map[string]any{
+			"description": "Protocol or backend error",
+			"content":     map[string]any{common.ProblemJSON: problem, common.JSON: problem},
 		},
+	})
+}
+
+func openOperationFields(id, summary string, parameters []any, responses map[string]any) map[string]any {
+	operation := map[string]any{"parameters": parameters, "responses": responses}
+	if id != "" {
+		operation["operationId"] = id
 	}
+	if summary != "" {
+		operation["summary"] = summary
+	}
+	return operation
 }
 
 func addConditionalRead(operation map[string]any) {

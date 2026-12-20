@@ -65,6 +65,9 @@ func (s *Service) describe(params kvp.Params) ([]byte, error) {
 	}
 	coverages := s.config.Coverages
 	if present {
+		if len(ids) == 0 {
+			return nil, owscore.Invalid("COVERAGE")
+		}
 		coverages = make([]Coverage, 0, len(ids))
 		seen := make(map[string]bool, len(ids))
 		for _, id := range ids {

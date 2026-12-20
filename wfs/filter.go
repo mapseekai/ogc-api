@@ -1,6 +1,7 @@
 package wfs
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"math"
@@ -14,6 +15,35 @@ import (
 	"github.com/mapseekai/ogc-api/internal/xmlutil"
 	"github.com/mapseekai/ogc-api/owscore"
 )
+
+// XMLFilterMapping resolves references in GET FILTER and POST XML. A nil
+// callback uses WFS's built-in mapping for that kind of reference. A callback
+// error rejects the filter. Callbacks must honor context cancellation and be
+// safe to call concurrently.
+type XMLFilterMapping struct {
+	// ValueReference returns the original name of a field in the collection.
+	ValueReference func(context.Context, XMLReference) (string, error)
+	// ResourceID returns a feature ID and the original ID of its collection.
+	ResourceID func(context.Context, XMLReference) (MappedResourceID, error)
+}
+
+// XMLReference identifies a FES reference in the selected collection.
+type XMLReference struct {
+	CollectionID string
+	// Text is the XML-decoded text or attribute value before trimming.
+	Text string
+	// LocalName is the trimmed reference with its namespace prefix removed.
+	LocalName string
+	// NamespaceURI is the in-scope binding of the prefix. Unqualified references
+	// have an empty URI.
+	NamespaceURI string
+}
+
+// MappedResourceID identifies one feature using original Reader IDs.
+type MappedResourceID struct {
+	CollectionID string
+	ID           string
+}
 
 var comparisonOperators = [...]struct {
 	name string
@@ -30,34 +60,71 @@ var comparisonOperators = [...]struct {
 
 var doublePattern = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?$`)
 
-func (e *Engine) compileFilter(wire wireRequest, ft *featureType) ([]string, *cql2.Expression, error) {
+func (e *Engine) compileFilter(ctx context.Context, wire wireRequest, ft *featureType) ([]string, *cql2.Expression, error) {
 	root := wire.filter
 	if root.name != (xml.Name{Space: fesNS, Local: "Filter"}) || len(root.children) == 0 || !root.allows(true) {
 		return nil, nil, owscore.Invalid("FILTER")
 	}
 	idName := xml.Name{Space: fesNS, Local: "ResourceId"}
 	if root.children[0].name == idName {
-		wireIDs := make([]string, 0, len(root.children))
-		for _, child := range root.children {
-			if child.name != idName || len(child.children) != 0 || !child.allows(false, "rid") {
-				return nil, nil, owscore.Invalid("FILTER")
-			}
-			wireIDs = append(wireIDs, child.attribute("rid"))
-		}
-		_, ids, err := e.resourceIDs(ft, wireIDs, "FILTER")
+		ids, err := e.filterResourceIDs(ctx, ft, wire.namespaces, root.children, idName)
 		return ids, nil, err
 	}
 	if len(root.children) != 1 {
 		return nil, nil, owscore.Invalid("FILTER")
 	}
-	filter, err := e.expression(root.children[0], wire.namespaces, ft)
+	filter, err := e.expression(ctx, root.children[0], wire.namespaces, ft)
 	if err != nil {
 		return nil, nil, err
 	}
 	return nil, &filter, nil
 }
 
-func (e *Engine) expression(node *xmlNode, namespaces map[string]string, ft *featureType) (cql2.Expression, error) {
+func (e *Engine) filterResourceIDs(ctx context.Context, ft *featureType, namespaces map[string]string, children []*xmlNode, idName xml.Name) ([]string, error) {
+	ids := make([]string, 0, len(children))
+	mapID := e.xmlFilter.ResourceID
+	var seen map[string]bool
+	if mapID != nil {
+		seen = make(map[string]bool, len(children))
+	}
+	for _, child := range children {
+		if child.name != idName || len(child.children) != 0 || !child.allows(false, "rid") {
+			return nil, owscore.Invalid("FILTER")
+		}
+		rid := child.attribute("rid")
+		if mapID == nil {
+			ids = append(ids, rid)
+			continue
+		}
+		ref, ok := xmlReference(ft.id, qualifiedValue{text: rid, node: child}, namespaces)
+		if !ok {
+			return nil, owscore.Invalid("FILTER")
+		}
+		canonicalType, canonicalID := e.parseFeatureID(strings.TrimSpace(ref.Text))
+		if canonicalType != nil && canonicalType != ft {
+			return nil, owscore.Invalid("FILTER")
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		mapped, err := mapID(ctx, ref)
+		if err != nil || mapped.CollectionID != ft.id || !validID(mapped.ID) ||
+			(canonicalType != nil && mapped.ID != canonicalID) {
+			return nil, invalidMapping(err)
+		}
+		if !seen[mapped.ID] {
+			seen[mapped.ID] = true
+			ids = append(ids, mapped.ID)
+		}
+	}
+	if mapID != nil {
+		return ids, nil
+	}
+	_, ids, err := e.resourceIDs(ft, ids, "FILTER")
+	return ids, err
+}
+
+func (e *Engine) expression(ctx context.Context, node *xmlNode, namespaces map[string]string, ft *featureType) (cql2.Expression, error) {
 	if node.name.Space != fesNS {
 		return cql2.Expression{}, owscore.Invalid("FILTER")
 	}
@@ -70,14 +137,14 @@ func (e *Engine) expression(node *xmlNode, namespaces map[string]string, ft *fea
 	case "Not":
 		operator = cql2.Not
 	default:
-		return e.comparison(node, namespaces, ft)
+		return e.comparison(ctx, node, namespaces, ft)
 	}
 	if !node.allows(false) || (operator == cql2.Not && len(node.children) != 1) || (operator != cql2.Not && len(node.children) < 2) {
 		return cql2.Expression{}, owscore.Invalid("FILTER")
 	}
 	expr := cql2.Expression{Kind: cql2.Operation, Operator: operator, Args: make([]cql2.Expression, 0, len(node.children))}
 	for _, child := range node.children {
-		argument, err := e.expression(child, namespaces, ft)
+		argument, err := e.expression(ctx, child, namespaces, ft)
 		if err != nil {
 			return cql2.Expression{}, err
 		}
@@ -86,7 +153,7 @@ func (e *Engine) expression(node *xmlNode, namespaces map[string]string, ft *fea
 	return expr, nil
 }
 
-func (e *Engine) comparison(node *xmlNode, namespaces map[string]string, ft *featureType) (cql2.Expression, error) {
+func (e *Engine) comparison(ctx context.Context, node *xmlNode, namespaces map[string]string, ft *featureType) (cql2.Expression, error) {
 	var operator cql2.Operator
 	for _, comparison := range comparisonOperators {
 		if comparison.name == node.name.Local {
@@ -114,10 +181,9 @@ func (e *Engine) comparison(node *xmlNode, namespaces map[string]string, ft *fea
 	if operator == "" || property == nil {
 		return cql2.Expression{}, owscore.Invalid("FILTER")
 	}
-	name := e.resolveQName(qualifiedValue{text: property.text.String(), node: property}, namespaces, false)
-	field, exists := ft.byProperty[name]
-	if !exists {
-		return cql2.Expression{}, owscore.Invalid("FILTER")
+	field, err := e.filterField(ctx, ft, namespaces, qualifiedValue{text: property.text.String(), node: property})
+	if err != nil {
+		return cql2.Expression{}, err
 	}
 	operand := cql2.Expression{Kind: cql2.Property, Property: field.Name, PropertyType: field.Type}
 	if operator == cql2.IsNull {
@@ -153,6 +219,61 @@ func (e *Engine) comparison(node *xmlNode, namespaces map[string]string, ft *fea
 		args[0], args[1] = args[1], args[0]
 	}
 	return cql2.Expression{Kind: cql2.Operation, Operator: operator, Args: args}, nil
+}
+
+func (e *Engine) filterField(ctx context.Context, ft *featureType, namespaces map[string]string, value qualifiedValue) (Field, error) {
+	var name string
+	if mapField := e.xmlFilter.ValueReference; mapField != nil {
+		ref, ok := xmlReference(ft.id, value, namespaces)
+		if !ok || !namePattern.MatchString(ref.LocalName) {
+			return Field{}, owscore.Invalid("FILTER")
+		}
+		if err := ctx.Err(); err != nil {
+			return Field{}, err
+		}
+		original, err := mapField(ctx, ref)
+		if err != nil || !validID(original) {
+			return Field{}, invalidMapping(err)
+		}
+		name = XMLName(original)
+		if name != ref.LocalName && (ref.NamespaceURI == "" || ref.NamespaceURI == e.namespace) {
+			if _, exists := ft.byProperty[ref.LocalName]; exists {
+				return Field{}, owscore.Invalid("FILTER")
+			}
+		}
+	} else {
+		name = e.resolveQName(value, namespaces, false)
+	}
+	if field, exists := ft.byProperty[name]; exists {
+		return field, nil
+	}
+	return Field{}, owscore.Invalid("FILTER")
+}
+
+func xmlReference(collectionID string, value qualifiedValue, namespaces map[string]string) (XMLReference, bool) {
+	ref := XMLReference{CollectionID: collectionID, Text: value.text, LocalName: strings.TrimSpace(value.text)}
+	prefix, local, qualified := strings.Cut(ref.LocalName, ":")
+	if !qualified {
+		return ref, ref.LocalName != ""
+	}
+	if !namePattern.MatchString(prefix) || local == "" {
+		return XMLReference{}, false
+	}
+	uri, bound := value.node.namespace(prefix)
+	if !bound {
+		uri = namespaces[prefix]
+	}
+	if !validNamespace(uri) {
+		return XMLReference{}, false
+	}
+	ref.LocalName, ref.NamespaceURI = local, uri
+	return ref, true
+}
+
+func invalidMapping(cause error) *owscore.Error {
+	err := owscore.Invalid("FILTER")
+	err.Cause = cause
+	return err
 }
 
 func scalarLiteral(typ cql2.Type, text string) (cql2.Literal, bool) {

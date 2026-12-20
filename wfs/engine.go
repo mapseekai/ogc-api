@@ -42,6 +42,8 @@ const (
 // Config binds trusted metadata and a query callback to an endpoint. The host
 // selects the visible catalog and enforces authorization before calling Handle.
 type Config struct {
+	// ExceptionPolicy customizes public OWS reports for this engine.
+	ExceptionPolicy exception.Policy
 	// Endpoint is a public absolute HTTP(S) URL without credentials, query or fragment.
 	Endpoint string
 	// Namespace is the single application namespace used for all collections.
@@ -60,6 +62,10 @@ type Config struct {
 	MaxCount     uint64
 	// MaxResponseBytes defaults to 32 MiB and bounds a complete feature response.
 	MaxResponseBytes int
+	// XMLFilter maps selected FES references before the Reader is called.
+	XMLFilter XMLFilterMapping
+	// GeoJSON controls the application/geo+json representation of GetFeature.
+	GeoJSON GeoJSONOptions
 }
 
 // Collection describes a host collection and the fields published in its XSD.
@@ -113,6 +119,10 @@ type Feature struct {
 	ID         string
 	Geometry   json.RawMessage
 	Properties map[string]json.RawMessage
+	// GeoJSON is the complete original Feature for GeoJSONOptions.PreserveFeatures.
+	// Its ID, geometry, and properties must match the other fields. The reader
+	// transfers ownership of these bytes with the page.
+	GeoJSON json.RawMessage
 }
 
 // Page contains at most Query.Count results and the exact total before paging.
@@ -131,6 +141,7 @@ type Reader func(context.Context, Query) (Page, error)
 // Engine owns an immutable catalog and encodes WFS requests and responses.
 // Requests may run concurrently if the Reader supports concurrent calls.
 type Engine struct {
+	exceptionPolicy  exception.Policy
 	endpoint         string
 	namespace        string
 	prefix           string
@@ -139,6 +150,8 @@ type Engine struct {
 	defaultCount     uint64
 	maxCount         uint64
 	maxResponseBytes int
+	xmlFilter        XMLFilterMapping
+	geoJSON          GeoJSONOptions
 	types            []*featureType
 	byName           map[string]*featureType
 	capabilities     []byte
@@ -163,6 +176,9 @@ func New(cfg Config) (*Engine, error) {
 	if !validPrefix(cfg.Prefix) {
 		return nil, fmt.Errorf("invalid WFS application prefix")
 	}
+	if err := cfg.ExceptionPolicy.Validate(owscore.WFS); err != nil {
+		return nil, err
+	}
 	if err := cfg.Limits.Validate(); err != nil {
 		return nil, err
 	}
@@ -172,7 +188,7 @@ func New(cfg Config) (*Engine, error) {
 	if cfg.MaxCount == 0 {
 		cfg.MaxCount = 10000
 	}
-	if cfg.DefaultCount > cfg.MaxCount || cfg.MaxResponseBytes < 0 {
+	if cfg.DefaultCount > cfg.MaxCount || cfg.MaxResponseBytes < 0 || cfg.GeoJSON.MaxFeatureBytes < 0 {
 		return nil, fmt.Errorf("invalid WFS result limits")
 	}
 	if cfg.MaxResponseBytes == 0 {
@@ -183,8 +199,10 @@ func New(cfg Config) (*Engine, error) {
 		return nil, fmt.Errorf("WFS requires a reader and a nonempty collection catalog within the configured limit")
 	}
 	e := &Engine{
-		endpoint: endpoint.String(), namespace: cfg.Namespace, prefix: cfg.Prefix, reader: cfg.Reader, limits: limits,
+		exceptionPolicy: cfg.ExceptionPolicy,
+		endpoint:        endpoint.String(), namespace: cfg.Namespace, prefix: cfg.Prefix, reader: cfg.Reader, limits: limits,
 		defaultCount: cfg.DefaultCount, maxCount: cfg.MaxCount, maxResponseBytes: cfg.MaxResponseBytes,
+		xmlFilter: cfg.XMLFilter, geoJSON: cfg.GeoJSON,
 		byName: make(map[string]*featureType, len(cfg.Collections)),
 	}
 	for _, collection := range cfg.Collections {
@@ -209,18 +227,18 @@ func New(cfg Config) (*Engine, error) {
 // an OWS exception plan. The transport must call Plan.Finish on every path.
 func (e *Engine) Handle(ctx context.Context, input Input) (*response.Plan, error) {
 	if input.Method != http.MethodGet && input.Method != http.MethodPost {
-		plan, err := exceptionPlan(owscore.Fail(owscore.UnsupportedOperation, "METHOD", "Use GET or POST"), http.StatusMethodNotAllowed)
+		plan, err := exceptionPlan(owscore.Fail(owscore.UnsupportedOperation, "METHOD", "Use GET or POST"), http.StatusMethodNotAllowed, e.exceptionPolicy)
 		if plan != nil {
 			plan.Headers["Allow"] = "GET, POST"
 		}
 		return plan, err
 	}
-	req, err := e.parse(input)
+	req, err := e.parse(ctx, input)
 	if err != nil {
-		return exceptionPlan(err, 0)
+		return EncodeException(err, e.exceptionPolicy)
 	}
 	if err := ctx.Err(); err != nil {
-		return exceptionPlan(err, 0)
+		return EncodeException(err, e.exceptionPolicy)
 	}
 	media := xmlMedia
 	var data []byte
@@ -234,7 +252,7 @@ func (e *Engine) Handle(ctx context.Context, input Input) (*response.Plan, error
 		data, err = e.getFeatures(ctx, req)
 	}
 	if err != nil {
-		return exceptionPlan(err, 0)
+		return EncodeException(err, e.exceptionPolicy)
 	}
 	return response.NewResult(response.Bytes(media, data), response.Conditions{}, false)
 }
@@ -309,10 +327,17 @@ func (e *Engine) getFeatures(ctx context.Context, req request) ([]byte, error) {
 	return e.encodeFeatures(ctx, req, page, time.Now().UTC())
 }
 
-func exceptionPlan(err error, status int) (*response.Plan, error) {
+// EncodeException returns the same bounded OWS report as Engine.Handle for
+// a host failure. The caller must finish a returned plan. Invalid policies
+// and encoding failures return an error without a plan.
+func EncodeException(err error, policy exception.Policy) (*response.Plan, error) {
+	return exceptionPlan(err, 0, policy)
+}
+
+func exceptionPlan(err error, status int, policy exception.Policy) (*response.Plan, error) {
 	public := owscore.PublicError(err)
 	if status == 0 {
-		status = exception.Status(owscore.Meta{Protocol: "WFS"}, public)
+		status = exception.Status(owscore.Meta{Protocol: owscore.WFS}, public)
 		switch {
 		case public.Kind == owscore.TooLarge && public.Locator == "XML":
 			status = http.StatusRequestEntityTooLarge
@@ -328,24 +353,37 @@ func exceptionPlan(err error, status int) (*response.Plan, error) {
 	default:
 		code = string(owscore.Internal)
 	}
-	attrs := []xmlutil.Attr{xmlutil.A("exceptionCode", code)}
-	if public.Locator != "" && len(public.Locator) <= 256 && (code == string(owscore.MissingParameter) || code == string(owscore.InvalidParameter) || code == string(owscore.UnsupportedOperation)) {
-		attrs = append(attrs, xmlutil.A("locator", public.Locator))
+	if err := policy.Validate(owscore.WFS); err != nil {
+		return nil, err
+	}
+	version := policy.Version
+	if version == "" {
+		version = Version
+	}
+	include := public.Locator != "" && len(public.Locator) <= 256 && (code == string(owscore.MissingParameter) || code == string(owscore.InvalidParameter) || code == string(owscore.UnsupportedOperation))
+	d, err := policy.Apply(owscore.Meta{Protocol: owscore.WFS, Version: Version}, public.Kind, exception.Details{
+		Code: code, IncludeLocator: include, Locator: public.Locator, Status: status, ContentType: xmlMedia, Message: public.Message})
+	if err != nil {
+		return nil, err
+	}
+	attrs := []xmlutil.Attr{xmlutil.A("exceptionCode", d.Code)}
+	if d.IncludeLocator {
+		attrs = append(attrs, xmlutil.A("locator", d.Locator))
 	}
 	w := xmlutil.New(64 << 10)
-	w.Start("ows:ExceptionReport", xmlutil.A("xmlns:ows", owsNS), xmlutil.A("version", Version))
+	w.Start("ows:ExceptionReport", xmlutil.A("xmlns:ows", owsNS), xmlutil.A("version", version))
 	w.Start("ows:Exception", attrs...)
-	w.Element("ows:ExceptionText", public.Message)
+	w.Element("ows:ExceptionText", d.Message)
 	w.End()
 	w.End()
 	data, err := w.Bytes()
 	if err != nil {
 		return nil, err
 	}
-	plan, err := response.NewResult(response.Bytes(xmlMedia, data), response.Conditions{}, false)
+	plan, err := response.NewResult(response.Bytes(d.ContentType, data), response.Conditions{}, false)
 	if err != nil {
 		return nil, err
 	}
-	plan.Status, plan.ProtocolError = status, public
+	plan.Status, plan.ProtocolError = d.Status, public
 	return plan, nil
 }

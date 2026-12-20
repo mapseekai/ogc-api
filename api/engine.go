@@ -111,12 +111,18 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 		return nil, "request", &common.Error{Status: 431, Code: "RequestTooLarge", Description: "Request headers exceed the configured limit"}
 	}
 	var values common.Query
-	if input.RawQuery != "" {
-		parsed, err := common.ParseQuery(input.RawQuery, limits.MaxQueryBytes, limits.MaxParameters)
-		if err != nil {
-			return nil, "request", err
+	var queryErr error
+	switch {
+	case input.DecodedQuery != nil:
+		if input.RawQuery != "" {
+			return nil, "request", common.Invalid("query")
 		}
-		values = parsed
+		values, queryErr = common.QueryFromValues(*input.DecodedQuery, limits.MaxQueryBytes, limits.MaxParameters)
+	case input.RawQuery != "":
+		values, queryErr = common.ParseQuery(input.RawQuery, limits.MaxQueryBytes, limits.MaxParameters)
+	}
+	if queryErr != nil {
+		return nil, "request", queryErr
 	}
 	if format, ok := values["f"]; ok && format == "" {
 		return nil, "request", common.Invalid("f")

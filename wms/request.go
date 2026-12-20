@@ -2,6 +2,7 @@
 package wms
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -19,6 +20,23 @@ const (
 	XY
 	YX
 )
+
+const (
+	BBoxCount     ParameterReason = "bbox coordinate count"
+	BBoxNumber    ParameterReason = "invalid bbox number"
+	BBoxNonFinite ParameterReason = "non-finite bbox coordinate"
+	BBoxSpan      ParameterReason = "non-positive bbox span"
+	SizeFormat    ParameterReason = "invalid image dimension"
+	SizeRange     ParameterReason = "image dimension out of range"
+	PixelLimit    ParameterReason = "image pixel limit"
+)
+
+// ParameterReason identifies a map validation failure through errors.Is.
+// The enclosing owscore.Error retains the wire code, locator and safe message.
+type ParameterReason string
+
+// Error describes the reason without including the request value.
+func (reason ParameterReason) Error() string { return string(reason) }
 
 // Request contains protocol metadata and exactly one operation payload on successful parsing.
 // On error, only metadata is usable for error encoding; discard any partial payload.
@@ -487,17 +505,19 @@ func parseMap(p kvp.Params, meta owscore.Meta, opts Options) (*MapRequest, error
 	m.CRS = r.String(crsParam, true, false)
 	bbox := strings.SplitN(r.String("BBOX", true, false), ",", 5)
 	if len(bbox) != 4 {
-		r.SetError(owscore.Invalid("BBOX"))
+		r.SetError(invalidMapField("BBOX", BBoxCount))
 	} else {
 		for i, v := range bbox {
 			n, e := strconv.ParseFloat(v, 64)
-			if e != nil || math.IsNaN(n) || math.IsInf(n, 0) || strings.ContainsAny(v, "xXpP_") {
-				r.SetError(owscore.Invalid("BBOX"))
+			if strings.ContainsAny(v, "xXpP_") || (e != nil && !errors.Is(e, strconv.ErrRange)) {
+				r.SetError(invalidMapField("BBOX", BBoxNumber))
+			} else if math.IsNaN(n) || math.IsInf(n, 0) {
+				r.SetError(invalidMapField("BBOX", BBoxNonFinite))
 			}
 			m.WireBBox[i] = n
 		}
 		if m.WireBBox[0] >= m.WireBBox[2] || m.WireBBox[1] >= m.WireBBox[3] {
-			r.SetError(owscore.Invalid("BBOX"))
+			r.SetError(invalidMapField("BBOX", BBoxSpan))
 		}
 	}
 	m.Bounds = m.WireBBox
@@ -514,16 +534,18 @@ func parseMap(p kvp.Params, meta owscore.Meta, opts Options) (*MapRequest, error
 	if axis == YX {
 		m.Bounds = [4]float64{m.WireBBox[1], m.WireBBox[0], m.WireBBox[3], m.WireBBox[2]}
 	}
-	m.Width = r.Uint("WIDTH", true, 0)
-	m.Height = r.Uint("HEIGHT", true, 0)
+	m.Width = imageSize(&r, "WIDTH")
+	m.Height = imageSize(&r, "HEIGHT")
 	if m.Width == 0 || m.Width > limits.MaxImageWidth {
-		r.SetError(owscore.Invalid("WIDTH"))
+		r.SetError(invalidMapField("WIDTH", SizeRange))
 	}
 	if m.Height == 0 || m.Height > limits.MaxImageHeight {
-		r.SetError(owscore.Invalid("HEIGHT"))
+		r.SetError(invalidMapField("HEIGHT", SizeRange))
 	}
 	if m.Height > 0 && m.Width > limits.MaxImagePixels/m.Height {
-		r.SetError(owscore.Fail(owscore.TooLarge, "WIDTH", "Image pixel count exceeds the configured limit"))
+		err := owscore.Fail(owscore.TooLarge, "WIDTH", "Image pixel count exceeds the configured limit")
+		err.Cause = PixelLimit
+		r.SetError(err)
 	}
 	m.WireFormat = r.String("FORMAT", true, false)
 	m.Format = m.WireFormat
@@ -556,4 +578,24 @@ func parseMap(p kvp.Params, meta owscore.Meta, opts Options) (*MapRequest, error
 		m.Exceptions = ExceptionFormat(meta.Version)
 	}
 	return m, r.Err
+}
+
+func imageSize(r *kvp.Reader, name string) uint64 {
+	raw := r.String(name, true, true)
+	if !r.Params.Has(name) {
+		return 0
+	}
+	n, err := kvp.ParseUint(raw)
+	if errors.Is(err, strconv.ErrRange) {
+		r.SetError(invalidMapField(name, SizeRange))
+	} else if err != nil {
+		r.SetError(invalidMapField(name, SizeFormat))
+	}
+	return n
+}
+
+func invalidMapField(name string, reason ParameterReason) *owscore.Error {
+	err := owscore.Invalid(name)
+	err.Cause = reason
+	return err
 }

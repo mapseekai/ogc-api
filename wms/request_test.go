@@ -13,6 +13,47 @@ import (
 	"github.com/mapseekai/ogc-api/wms"
 )
 
+func TestParameterReason(t *testing.T) {
+	for _, version := range wms.Versions() {
+		base := mapQuery(version)
+		for _, tc := range []struct {
+			field, value string
+			reason       wms.ParameterReason
+		}{
+			{"BBOX", "1,2", wms.BBoxCount}, {"BBOX", "secret,2,3,4", wms.BBoxNumber},
+			{"BBOX", "NaN,2,3,4", wms.BBoxNonFinite}, {"BBOX", "1,2,1,4", wms.BBoxSpan},
+			{"WIDTH", "18446744073709551616", wms.SizeRange},
+			{"BBOX", "0x1p9999,2,3,4", wms.BBoxNumber},
+			{"BBOX", "1e9999,2,3,4", wms.BBoxNonFinite},
+			{"WIDTH", "secret", wms.SizeFormat}, {"HEIGHT", "0", wms.SizeRange},
+			{"WIDTH", "256", wms.PixelLimit},
+		} {
+			t.Run(version+"/"+tc.value, func(t *testing.T) {
+				t.Parallel()
+				prefix, rest, _ := strings.Cut(base, tc.field+"=")
+				_, suffix, _ := strings.Cut(rest, "&")
+				raw := prefix + tc.field + "=" + tc.value + "&" + suffix
+				opts := wms.Options{}
+				if tc.reason == wms.PixelLimit {
+					opts.Limits.MaxImagePixels = 1
+				}
+				if tc.field == "BBOX" {
+					raw = strings.Replace(raw, "WIDTH=256", "WIDTH=bad", 1)
+				}
+				_, err := wms.Parse(raw, opts)
+				var e *owscore.Error
+				want := owscore.InvalidParameter
+				if tc.reason == wms.PixelLimit {
+					want = owscore.TooLarge
+				}
+				if !errors.As(err, &e) || !errors.Is(err, tc.reason) || e.Locator != tc.field || e.Kind != want || strings.Contains(err.Error(), "secret") {
+					t.Fatalf("%s: %v %#v", tc.reason, err, e)
+				}
+			})
+		}
+	}
+}
+
 func TestOversizedListsStopBeforeFurtherMapWork(t *testing.T) {
 	base := "SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=a&STYLES=&CRS=CRS:84&BBOX=0,0,1,1&WIDTH=1&HEIGHT=1&FORMAT=image/png"
 	for _, tc := range []struct{ field, original string }{{"LAYERS", "LAYERS=a"}, {"STYLES", "STYLES="}} {
@@ -243,6 +284,7 @@ func BenchmarkLayerLimitAllocations(b *testing.B) {
 
 func FuzzParse(f *testing.F) {
 	f.Add(mapQuery("1.3.0"))
+	f.Add(strings.Replace(mapQuery("1.3.0"), "20,100,30,110", "1,2,Inf,4", 1))
 	f.Add(mapQuery("1.0.0"))
 	f.Add("")
 	f.Fuzz(func(t *testing.T, s string) {

@@ -11,6 +11,176 @@ import (
 	"github.com/mapseekai/ogc-api/cql2"
 )
 
+func TestTextDialectArithmeticAndILike(t *testing.T) {
+	o := profile()
+	input := `name ILIKE 'A%' AND (height+2*-population-8/4) >= -1.0E+1`
+	for _, dialect := range []cql2.TextDialect{{}, {ILike: true}, {Arithmetic: true}, {Arithmetic: true, ILike: true}} {
+		o.TextDialect = dialect
+		if _, err := cql2.Parse(input, cql2.Text, o); !errors.Is(err, cql2.ErrUnsupported) {
+			t.Fatalf("dialect %+v: %v", dialect, err)
+		}
+	}
+	o.TextDialect = cql2.TextDialect{ILike: true, Arithmetic: true, UnarySigns: true}
+	result, err := cql2.ParseWithSource(input, cql2.Text, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := result.Expression
+	if e.Operator != cql2.And || e.Args[0].Operator != cql2.ILike || e.Args[1].Operator != cql2.GreaterEqual {
+		t.Fatalf("predicate tree = %+v", e)
+	}
+	compare := e.Args[1]
+	difference := compare.Args[0]
+	if difference.Operator != cql2.Subtract || difference.Args[1].Operator != cql2.Divide || difference.Args[0].Operator != cql2.Add || difference.Args[0].Args[1].Operator != cql2.Multiply || difference.Args[0].Args[1].Args[1].Operator != cql2.UnaryMinus {
+		t.Fatalf("arithmetic precedence = %+v", difference)
+	}
+	span := result.Literals[len(result.Literals)-1]
+	if compare.Args[1].Literal.Number != "-10" || input[span.Start:span.End] != "-1.0E+1" {
+		t.Fatalf("signed exponent normalization = %+v %+v", compare.Args[1], span)
+	}
+	for _, tc := range []struct {
+		input string
+		want  error
+	}{
+		{`name ILIK 'hidden'`, cql2.ErrSyntax}, {`name ILIKE 'hidden' AND height+/2`, cql2.ErrSyntax},
+		{`private ILIKE 'hidden'`, cql2.ErrUnknownProperty}, {`private+1 > 1`, cql2.ErrUnknownProperty},
+		{`name+1 > 1`, cql2.ErrType},
+	} {
+		if _, err := cql2.Parse(tc.input, cql2.Text, profile()); !errors.Is(err, tc.want) || errors.Is(err, cql2.ErrUnsupported) {
+			t.Fatalf("invalid extension %q: got %v, want %v", tc.input, err, tc.want)
+		}
+	}
+	for _, input := range []string{`{"op":"ilike","args":[{"property":"name"},"A%"]}`, `{"op":"+","args":[{"property":"height"},1]}`} {
+		if _, err := cql2.Parse(input, cql2.JSON, o); !errors.Is(err, cql2.ErrSyntax) {
+			t.Fatalf("JSON dialect leak: %v", err)
+		}
+	}
+	for _, tc := range []struct {
+		limits cql2.Limits
+		want   error
+	}{{cql2.Limits{MaxBytes: 4}, cql2.ErrByteLimit}, {cql2.Limits{MaxNodes: 8}, cql2.ErrNodeLimit}, {cql2.Limits{MaxDepth: 4}, cql2.ErrDepthLimit}} {
+		o.Limits = tc.limits
+		if _, err := cql2.Parse(input, cql2.Text, o); !errors.Is(err, tc.want) {
+			t.Fatalf("dialect limit: got %v, want %v", err, tc.want)
+		}
+	}
+}
+
+func TestTextDialectFunctionsEscapesAndTypes(t *testing.T) {
+	o := profile()
+	const input = `ABS(-height)+7 > '7.5' AND (ready() OR NOT S_INTERSECTS(geom,POINT(-1 2))) AND T_BEFORE(day,DATE('2024-03-01'))`
+	o.TextDialect = cql2.TextDialect{
+		Arithmetic: true, UnarySigns: true, CoerceStringLiterals: true,
+		Functions: map[string]cql2.FunctionSignature{
+			"abs": {Parameters: []cql2.Type{cql2.Number}, Returns: cql2.Number}, "ready": {Returns: cql2.Boolean},
+		},
+	}
+	result, err := cql2.ParseWithSource(input, cql2.Text, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compare := result.Expression.Args[0]
+	call := compare.Args[0].Args[0]
+	span := result.Literals[1]
+	if call.Kind != cql2.Function || call.Operator != "abs" || compare.Args[1].Literal.Number != "7.5" || input[span.Start:span.End] != "'7.5'" {
+		t.Fatalf("function and coerced literal: %+v %+v %+v", call, compare.Args[1], span)
+	}
+	o.TextDialect.CoerceStringLiterals = false
+	if _, err := cql2.Parse(input, cql2.Text, o); !errors.Is(err, cql2.ErrType) {
+		t.Fatalf("implicit coercion with option off: %v", err)
+	}
+	o.TextDialect.CoerceStringLiterals = true
+	if _, err := cql2.Parse(`{"op":"=","args":[{"property":"height"},"7.5"]}`, cql2.JSON, o); !errors.Is(err, cql2.ErrType) {
+		t.Fatalf("JSON coercion leak: %v", err)
+	}
+	for _, tc := range []struct {
+		input string
+		want  error
+	}{
+		{`unknown(height)>0`, cql2.ErrSyntax}, {`abs(name)>0`, cql2.ErrType}, {`abs(height,1)>0`, cql2.ErrType},
+		{`abs(private)>0`, cql2.ErrUnknownProperty}, {`population='1.5'`, cql2.ErrType},
+	} {
+		if _, err := cql2.Parse(tc.input, cql2.Text, o); !errors.Is(err, tc.want) {
+			t.Fatalf("%s: got %v, want %v", tc.input, err, tc.want)
+		}
+	}
+	escaped, err := cql2.Parse(`name='line\nnext'`, cql2.Text, o)
+	if err != nil || escaped.Args[1].Literal.Text != "line\nnext" {
+		t.Fatalf("standard escapes: %+v %v", escaped, err)
+	}
+	o.TextDialect.LiteralBackslashes = true
+	escaped, err = cql2.Parse(`name='line\nnext O''Brien'`, cql2.Text, o)
+	if err != nil || escaped.Args[1].Literal.Text != `line\nnext O'Brien` {
+		t.Fatalf("literal backslashes: %+v %v", escaped, err)
+	}
+	for _, name := range []string{"DATE", "date", "t_before", "t_finishedby", "bad.name", "name()", ""} {
+		o.TextDialect.Functions = map[string]cql2.FunctionSignature{name: {Returns: cql2.Number}}
+		if err := o.Validate(); !errors.Is(err, cql2.ErrInvalidOptions) {
+			t.Fatalf("accepted invalid function name %q: %v", name, err)
+		}
+	}
+	o.TextDialect.Functions = map[string]cql2.FunctionSignature{"k": {Returns: cql2.Boolean}}
+	if _, err := cql2.Parse(`K()`, cql2.Text, o); !errors.Is(err, cql2.ErrSyntax) {
+		t.Fatalf("accepted non-ASCII function alias: %v", err)
+	}
+}
+
+func TestTextDialectUnarySignsAreIndependent(t *testing.T) {
+	o := profile()
+	for _, dialect := range []cql2.TextDialect{{}, {Arithmetic: true}, {UnarySigns: true}} {
+		o.TextDialect = dialect
+		signed, err := cql2.Parse(`height=-1.0E+1`, cql2.Text, o)
+		if err != nil || signed.Args[1].Literal.Number != "-10" {
+			t.Fatalf("signed number with %+v: %+v %v", dialect, signed, err)
+		}
+		for _, tc := range []struct {
+			input string
+			valid bool
+		}{{`-(height) > + 1`, dialect.UnarySigns}, {`height-1 > 3`, dialect.Arithmetic}} {
+			if _, err := cql2.Parse(tc.input, cql2.Text, o); (tc.valid && err != nil) || (!tc.valid && !errors.Is(err, cql2.ErrUnsupported)) {
+				t.Fatalf("%q with %+v: got %v, want valid=%v", tc.input, dialect, err, tc.valid)
+			}
+		}
+	}
+}
+
+func TestTextDialectPropertyComparisons(t *testing.T) {
+	o := profile()
+	o.TextDialect = cql2.TextDialect{Arithmetic: true, UnarySigns: true, Functions: map[string]cql2.FunctionSignature{
+		"abs": {Parameters: []cql2.Type{cql2.Number}, Returns: cql2.Number},
+	}}
+	for _, input := range []string{"height=population+0", "height=-population", "height=abs(population)", "1+1=2", "height BETWEEN 0 AND abs(population)", "height IN (0,1+population)"} {
+		o.PropertyComparisons = false
+		if _, err := cql2.Parse(input, cql2.Text, o); !errors.Is(err, cql2.ErrType) {
+			t.Errorf("%q without property comparisons: %v", input, err)
+		}
+		o.PropertyComparisons = true
+		if _, err := cql2.Parse(input, cql2.Text, o); err != nil {
+			t.Errorf("%q with property comparisons: %v", input, err)
+		}
+	}
+	o.PropertyComparisons = false
+	for _, input := range []string{"height+population>1+2", "abs(height)>abs(-2)"} {
+		if _, err := cql2.Parse(input, cql2.Text, o); err != nil {
+			t.Errorf("%q: %v", input, err)
+		}
+	}
+}
+
+func TestTextDialectKeepsStrictGrouping(t *testing.T) {
+	o := profile()
+	o.PropertyComparisons = true
+	for _, input := range []string{`active=(TRUE)`, `(TRUE)=active`, `population=(1)`, `population BETWEEN (1) AND 2`} {
+		if _, err := cql2.Parse(input, cql2.Text, o); !errors.Is(err, cql2.ErrUnsupported) {
+			t.Fatalf("strict scalar grouping %s: %v", input, err)
+		}
+	}
+	o.TextDialect.Functions = map[string]cql2.FunctionSignature{"ready": {Returns: cql2.Boolean}}
+	if _, err := cql2.Parse(`(READY() OR (TRUE)) AND (READY())`, cql2.Text, o); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTextCharacterEscapeParity(t *testing.T) {
 	for _, tc := range []struct{ wire, want string }{
 		{`\a`, "\a"}, {`\b`, "\b"}, {`\t`, "\t"}, {`\n`, "\n"}, {`\v`, "\v"}, {`\f`, "\f"}, {`\r`, "\r"},

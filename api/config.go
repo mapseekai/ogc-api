@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"time"
 
 	"github.com/mapseekai/ogc-api/common"
@@ -27,6 +28,10 @@ type Input struct {
 	Prefer         string
 	Body           io.Reader
 	Scope          string
+	// DecodedQuery passes case-sensitive, already-decoded parameters with all
+	// occurrences. A non-nil pointer requires an empty RawQuery. The host must bound
+	// raw query bytes before decoding and keep the map and slices stable during Handle.
+	DecodedQuery *url.Values
 }
 
 // Limits bounds parsing and per-item encoding, not the total size of a streamed response.

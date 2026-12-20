@@ -3,14 +3,55 @@ package wcs_test
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/mapseekai/ogc-api/exception"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/response"
 	"github.com/mapseekai/ogc-api/wcs"
 )
+
+func TestCustomCoverageException(t *testing.T) {
+	t.Parallel()
+	failure := errors.New("private cloud trace")
+	cfg := testConfig(func(context.Context, wcs.Window) (response.Payload, error) { return response.Payload{}, failure })
+	cfg.ExceptionPolicy = exception.Policy{Version: "1.0.0", Customize: func(m owscore.Meta, k owscore.Kind, d exception.Details) exception.Details {
+		if m.Protocol != owscore.WCS || k != owscore.Internal || strings.Contains(d.Message, "private") {
+			t.Errorf("%+v %+v", m, d)
+		}
+		d.Status = 422
+		d.Code = "Legacy<&"
+		d.IncludeLocator = true
+		d.Locator = ""
+		d.Message = "Check <coverage> & retry"
+		d.ContentType = "application/xml"
+		return d
+	}}
+	s, err := wcs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first string
+	for _, p := range []*response.Plan{s.Handle(t.Context(), "GET", validQuery), wcs.EncodeException(failure, cfg.ExceptionPolicy)} {
+		data := string(readPlan(t, p))
+		if p.Status != 422 || p.Headers["Content-Type"] != "application/xml" || !strings.Contains(data, `version="1.0.0"`) || !strings.Contains(data, `code="Legacy&lt;&amp;" locator=""`) || !strings.Contains(data, "Check &lt;coverage&gt; &amp; retry") || strings.Contains(data, "private") || first != "" && first != data {
+			t.Fatal(p.Status, data)
+		}
+		first = data
+	}
+	cfg.ExceptionPolicy.Version = "bad"
+	if _, err := wcs.New(cfg); err == nil {
+		t.Fatal("invalid report version")
+	}
+	cfg.ExceptionPolicy = exception.Policy{Customize: func(_ owscore.Meta, _ owscore.Kind, d exception.Details) exception.Details {
+		d.ContentType = "text/xml\r\nprivate"
+		return d
+	}}
+	checkException(t, wcs.EncodeException(failure, cfg.ExceptionPolicy), 500, "NoApplicableCode", "")
+}
 
 func TestServiceExceptionDocument(t *testing.T) {
 	s := newService(t, func(context.Context, wcs.Window) (response.Payload, error) {

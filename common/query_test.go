@@ -1,10 +1,57 @@
 package common_test
 
 import (
+	"net/url"
+	"reflect"
 	"testing"
 
 	"github.com/mapseekai/ogc-api/common"
 )
+
+func TestQueryFromValues(t *testing.T) {
+	values := url.Values{"Tag": {"a+b,c%2C"}, "empty": {""}, "tag": {"值"}}
+	const bytes = len("Taga+b,c%2Cemptytag值")
+	got, err := common.QueryFromValues(values, bytes, 3)
+	want := common.Query{"Tag": "a+b,c%2C", "empty": "", "tag": "值"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("query = %#v, %v", got, err)
+	}
+	values["Tag"][0] = "changed"
+	if got["Tag"] != want["Tag"] {
+		t.Fatal("changing transport values changed the parsed query")
+	}
+	if got, err := common.QueryFromValues(nil, 1, 1); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		values       url.Values
+		bytes, count int
+		status       int
+	}{
+		{"repeated key", url.Values{"a": {"a", "b"}}, 16, 2, 400},
+		{"count occurrences", url.Values{"a": {"a", "b"}}, 16, 1, 400},
+		{"count repeated key bytes", url.Values{"abc": {"x", "y"}}, 7, 2, 414},
+		{"byte length", url.Values{"a": {"值"}}, 3, 2, 414},
+		{"empty key", url.Values{"": {"a"}}, 16, 2, 400},
+		{"empty slice", url.Values{"a": {}}, 16, 2, 400},
+		{"bad UTF-8 key", url.Values{"\xff": {"a"}}, 16, 2, 400},
+		{"bad UTF-8 value", url.Values{"a": {"\xff"}}, 16, 2, 400},
+		{"unbounded bytes", nil, 0, 2, 400},
+		{"unbounded count", nil, 16, 0, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := common.QueryFromValues(tc.values, tc.bytes, tc.count)
+			if err == nil || got != nil || common.PublicError(err).Status != tc.status {
+				t.Fatalf("query = %#v, %v, want status %d", got, err, tc.status)
+			}
+			if tc.name == "count occurrences" && common.PublicError(err).Description != common.Invalid("query parameter count").Description {
+				t.Fatal("duplicate reached single-value validation before count limit")
+			}
+		})
+	}
+}
 
 func TestDatetimeSeparatorCase(t *testing.T) {
 	const raw = "2026-10-14t00:00:00.000000001z"

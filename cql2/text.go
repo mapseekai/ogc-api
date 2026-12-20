@@ -8,12 +8,16 @@ import (
 
 type textParser struct {
 	quotedPropertyNames bool
+	dialect             TextDialect
 	input               string
 	position            int
 	token               token
 	err                 error
+	unsupported         error
 	limits              Limits
 	nodes               int
+	spans               map[*Literal]LiteralSpan
+	previousEnd         int
 }
 
 type token struct {
@@ -22,17 +26,17 @@ type token struct {
 	start int
 }
 
-func parseText(input string, limits Limits, quotedPropertyNames bool) (Expression, error) {
-	p := textParser{quotedPropertyNames: quotedPropertyNames, input: input, limits: limits}
+func parseText(input string, limits Limits, options *Options, spans map[*Literal]LiteralSpan) (Expression, error, error) {
+	p := textParser{quotedPropertyNames: options.QuotedPropertyNames, dialect: options.TextDialect, input: input, limits: limits, spans: spans}
 	p.advance()
 	expression := p.boolean(1, Or)
 	if p.err != nil {
-		return Expression{}, p.err
+		return Expression{}, nil, p.err
 	}
 	if p.token.kind != 0 {
-		return Expression{}, invalid("trailing text")
+		return Expression{}, nil, invalid("trailing text")
 	}
-	return expression, nil
+	return expression, p.unsupported, nil
 }
 
 func (p *textParser) boolean(depth int, level Operator) Expression {
@@ -66,29 +70,18 @@ func (p *textParser) primary(depth int) Expression {
 		p.advance()
 		return p.node(operation(Not, p.primary(depth+1)))
 	}
-	var value Expression
-	if p.take('(') {
-		value = p.boolean(depth+1, Or)
-		p.expect(')')
-		if value.Kind != Operation && (value.Literal == nil || value.Literal.Type != Boolean) {
-			p.fail("parenthesized boolean operand")
-			return Expression{}
-		}
-	} else {
-		value = p.predicate(depth)
-	}
-	return p.nullSuffix(value, depth)
+	return p.nullSuffix(p.predicate(depth), depth)
 }
 
 func (p *textParser) predicate(depth int) Expression {
-	left := p.operand(depth + 1)
+	left := p.scalar(depth+1, 1, true)
 	if p.err != nil {
 		return Expression{}
 	}
 	if p.token.kind == 'o' {
 		op := comparisonOperator(p.token.text)
 		p.advance()
-		return p.node(operation(op, left, p.operand(depth+1)))
+		return p.node(operation(op, left, p.scalar(depth+1, 1, false)))
 	}
 	negate := p.keyword("NOT")
 	if negate {
@@ -98,18 +91,21 @@ func (p *textParser) predicate(depth int) Expression {
 	switch {
 	case p.keyword("LIKE"):
 		p.advance()
-		result = p.node(operation(Like, left, p.operand(depth+1)))
+		result = p.node(operation(Like, left, p.scalar(depth+1, 1, false)))
+	case p.keyword("ILIKE"):
+		p.advance()
+		result = p.node(operation(ILike, left, p.scalar(depth+1, 1, false)))
 	case p.keyword("BETWEEN"):
 		p.advance()
-		lower := p.operand(depth + 1)
+		lower := p.scalar(depth+1, 1, false)
 		p.expectKeyword("AND")
-		result = p.node(operation(Between, left, lower, p.operand(depth+1)))
+		result = p.node(operation(Between, left, lower, p.scalar(depth+1, 1, false)))
 	case p.keyword("IN"):
 		p.advance()
 		p.expect('(')
-		args := []Expression{left, p.operand(depth + 1)}
+		args := []Expression{left, p.scalar(depth+1, 1, false)}
 		for p.take(',') && p.err == nil {
-			args = append(args, p.operand(depth+1))
+			args = append(args, p.scalar(depth+1, 1, false))
 		}
 		p.expect(')')
 		result = p.node(operation(In, args...))
@@ -155,27 +151,64 @@ func (p *textParser) nullSuffix(value Expression, depth int) Expression {
 	return value
 }
 
-func (p *textParser) operand(depth int) Expression {
+func (p *textParser) scalar(depth, minimum int, predicatePosition bool) Expression {
+	left := p.operand(depth, predicatePosition)
+	for p.err == nil {
+		kind := p.token.kind
+		if kind == 'n' {
+			kind = p.token.text[0]
+		}
+		op, precedence := binaryArithmetic(kind)
+		if precedence < minimum {
+			break
+		}
+		if p.token.kind == 'n' {
+			// The sign belongs to a binary operator when a left operand already
+			// exists. Leave the unsigned part available as the next literal.
+			p.token.start++
+			p.token.text = p.token.text[1:]
+		} else {
+			p.advance()
+		}
+		left = p.node(operation(op, left, p.scalar(depth+1, precedence+1, false)))
+	}
+	return left
+}
+
+func (p *textParser) operand(depth int, predicatePosition bool) Expression {
 	if !p.enter(depth) {
 		return Expression{}
 	}
 	current := p.token
 	p.advance()
 	switch current.kind {
+	case '(':
+		e := p.boolean(depth, Or)
+		p.expect(')')
+		if !p.dialect.Arithmetic && !p.dialect.UnarySigns && p.unsupported == nil && p.err == nil && !p.predicateGroup(e, predicatePosition) {
+			p.unsupported = classified(ErrUnsupported, "scalar grouping")
+		}
+		return e
+	case '+', '-':
+		op := UnaryPlus
+		if current.kind == '-' {
+			op = UnaryMinus
+		}
+		return p.node(operation(op, p.operand(depth+1, false)))
 	case 's':
-		return p.node(literal(Literal{Type: String, Text: current.text}))
+		return p.literal(Literal{Type: String, Text: current.text}, current.start)
 	case 'n':
 		value, err := numberLiteral(current.text)
 		if err != nil {
 			p.err = err
 		}
-		return p.node(literal(value))
+		return p.literal(value, current.start)
 	case 'q':
 		return p.node(Expression{Kind: Property, Property: current.text})
 	case 'i':
 		switch strings.ToUpper(current.text) {
 		case "TRUE", "FALSE":
-			return p.node(literal(Literal{Type: Boolean, Boolean: strings.EqualFold(current.text, "TRUE")}))
+			return p.literal(Literal{Type: Boolean, Boolean: strings.EqualFold(current.text, "TRUE")}, current.start)
 		case "NULL":
 			p.fail("unexpected literal")
 			return Expression{}
@@ -205,7 +238,7 @@ func (p *textParser) operand(depth int) Expression {
 			}
 			p.advance()
 			p.expect(')')
-			return p.node(literal(value))
+			return p.literal(value, current.start)
 		case "INTERVAL":
 			start := p.endpoint()
 			p.expect(',')
@@ -215,27 +248,76 @@ func (p *textParser) operand(depth int) Expression {
 			if err != nil {
 				p.err = err
 			}
-			return p.node(literal(value))
+			return p.literal(value, current.start)
 		case "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION", "BBOX":
 			geometry := p.geometry(current.text, depth+1, z)
-			return p.node(literal(Literal{Type: GeometryType, Geometry: &geometry}))
+			return p.literal(Literal{Type: GeometryType, Geometry: &geometry}, current.start)
 		default:
 			op, ok := textOperator(current.text)
+			kind := Operation
 			if !ok {
-				p.fail("unsupported function")
-				return Expression{}
+				name := strings.ToLower(current.text)
+				if _, declared := p.dialect.Functions[name]; !declared || !functionIdentifier(current.text) {
+					p.fail("unknown function")
+					return Expression{}
+				}
+				op, kind = Operator(name), Function
 			}
-			args := []Expression{p.operand(depth + 1)}
-			for p.take(',') && p.err == nil {
-				args = append(args, p.operand(depth+1))
+			var args []Expression
+			if p.token.kind != ')' {
+				args = append(args, p.scalar(depth+1, 1, kind == Function))
+				for p.take(',') && p.err == nil {
+					args = append(args, p.scalar(depth+1, 1, kind == Function))
+				}
 			}
 			p.expect(')')
-			return p.node(operation(op, args...))
+			return p.node(Expression{Kind: kind, Operator: op, Args: args})
 		}
 	default:
 		p.fail("expected operand")
 		return Expression{}
 	}
+}
+
+func functionIdentifier(name string) bool {
+	if name == "" || len(name) > maxFunctionNameBytes {
+		return false
+	}
+	for i := range len(name) {
+		c := name[i]
+		letter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		digit := c >= '0' && c <= '9'
+		if c != '_' && !letter && (i == 0 || !digit) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *textParser) predicateGroup(e Expression, predicatePosition bool) bool {
+	if !predicatePosition {
+		return false
+	}
+	switch p.token.kind {
+	case 0, ')', ',':
+	case 'i':
+		if !p.keyword("AND") && !p.keyword("OR") && !p.keyword("IS") {
+			return false
+		}
+	default:
+		return false
+	}
+	return (e.Kind == Operation && !arithmeticOperator(e.Operator)) ||
+		(e.Kind == Function && p.dialect.Functions[string(e.Operator)].Returns == Boolean) ||
+		(e.Literal != nil && e.Literal.Type == Boolean)
+}
+
+func (p *textParser) literal(value Literal, start int) Expression {
+	e := p.node(literal(value))
+	if p.spans != nil && p.err == nil {
+		p.spans[e.Literal] = LiteralSpan{Start: start, End: p.previousEnd}
+	}
+	return e
 }
 
 func (p *textParser) endpoint() *Literal {
@@ -256,7 +338,7 @@ func (p *textParser) enter(depth int) bool {
 		return false
 	}
 	if depth > p.limits.MaxDepth {
-		p.fail("text nesting")
+		p.err = classified(ErrDepthLimit, "text nesting")
 		return false
 	}
 	return true
@@ -264,8 +346,8 @@ func (p *textParser) enter(depth int) bool {
 
 func (p *textParser) node(e Expression) Expression {
 	p.nodes++
-	if p.nodes > p.limits.MaxNodes {
-		p.fail("text node count")
+	if p.nodes > p.limits.MaxNodes && p.err == nil {
+		p.err = classified(ErrNodeLimit, "text node count")
 	}
 	return e
 }
@@ -273,6 +355,9 @@ func (p *textParser) node(e Expression) Expression {
 func (p *textParser) advance() {
 	if p.err != nil {
 		return
+	}
+	if p.spans != nil {
+		p.previousEnd = p.position
 	}
 	for p.position < len(p.input) {
 		r, size := utf8.DecodeRuneInString(p.input[p.position:])
@@ -289,7 +374,7 @@ func (p *textParser) advance() {
 	c := p.input[start]
 	p.position++
 	switch c {
-	case '(', ')', ',':
+	case '(', ')', ',', '*', '/':
 		p.token.kind = c
 	case '=', '<', '>':
 		if p.position < len(p.input) && ((c == '<' && (p.input[p.position] == '>' || p.input[p.position] == '=')) || (c == '>' && p.input[p.position] == '=')) {
@@ -311,7 +396,7 @@ func (p *textParser) advance() {
 				closed = true
 				break
 			}
-			if b == '\\' && c == '\'' {
+			if b == '\\' && c == '\'' && !p.dialect.LiteralBackslashes {
 				if p.position == len(p.input) {
 					p.fail("unterminated escape")
 					return
@@ -326,7 +411,7 @@ func (p *textParser) advance() {
 				continue
 			}
 			if b == 0 {
-				p.fail("string encoding")
+				p.err = classified(ErrEncoding, "string encoding")
 				return
 			}
 			result.WriteByte(b)
@@ -338,14 +423,23 @@ func (p *textParser) advance() {
 		kind := byte('s')
 		if c == '"' {
 			kind = 'q'
-			if result.Len() == 0 || !p.quotedPropertyNames && !validIdentifier(result.String()) {
+			if result.Len() == 0 {
 				p.fail("property identifier")
 				return
+			}
+			if !p.quotedPropertyNames && !validIdentifier(result.String()) && p.unsupported == nil {
+				p.unsupported = classified(ErrUnsupported, "quoted property name")
 			}
 		}
 		p.token = token{kind: kind, text: result.String(), start: start}
 	default:
-		if c == '+' || c == '-' || c == '.' || (c >= '0' && c <= '9') {
+		if c == '+' || c == '-' {
+			if p.position == len(p.input) || !numberStart(p.input[p.position]) {
+				p.token.kind = c
+				return
+			}
+		}
+		if c == '+' || c == '-' || numberStart(c) {
 			for p.position < len(p.input) {
 				x := p.input[p.position]
 				if (x >= '0' && x <= '9') || x == '.' || x == 'e' || x == 'E' || ((x == '+' || x == '-') && (p.input[p.position-1] == 'e' || p.input[p.position-1] == 'E')) {
@@ -371,6 +465,23 @@ func (p *textParser) advance() {
 			p.position += size
 		}
 		p.token = token{kind: 'i', text: strings.Clone(p.input[start:p.position]), start: start}
+	}
+}
+
+func numberStart(c byte) bool { return c == '.' || (c >= '0' && c <= '9') }
+
+func binaryArithmetic(c byte) (Operator, int) {
+	switch c {
+	case '+':
+		return Add, 1
+	case '-':
+		return Subtract, 1
+	case '*':
+		return Multiply, 2
+	case '/':
+		return Divide, 2
+	default:
+		return "", 0
 	}
 }
 
