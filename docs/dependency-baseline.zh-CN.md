@@ -82,6 +82,31 @@ Markdown、JSON 和 YAML 的文本样式由 `.editorconfig` 约定：UTF-8、LF 
 
 升级框架后，重点复验请求数据生命周期、延迟流发送、Context 取消和真实 TCP 契约。升级工具后，执行格式与 Staticcheck 检查，并保存对应工具链和命令记录。
 
+## 运行和排查模糊测试
+
+`make check` 先在普通 Go 测试中运行种子语料，再对 12 个目标逐一执行主动模糊测试，每个目标使用两个工作进程。[检查脚本](../scripts/check.py) 根据 `go env GOVERSION` 选择 `-fuzztime`。旧版 Go 的模糊测试协调器可能在计时结束时返回 `context deadline exceeded`，详见 [Go 问题 75804](https://go.dev/issue/75804) 和 [1.26.12 修复记录](https://go.dev/issue/82362)。
+
+| 工具链 | 每个目标的预算 |
+| --- | --- |
+| Go 1.25.x 和 1.26.0 至 1.26.11 | 使用 `FUZZ_TARGETS` 中的执行次数 |
+| Go 1.26.12 及后续稳定版 | `3s` |
+| 开发版、预发布版或无法识别的版本 | 使用 `FUZZ_TARGETS` 中的执行次数 |
+
+次数预算按各目标在两个工作进程下约 3 秒的执行量分别设定。`FuzzParseQuery` 参考[一次 CI 运行](https://github.com/mapseekai/ogc-api/actions/runs/50586078598/job/156089525950)的 100,739 次执行，取 `100000x`。并行执行时实际次数可能略高于预算。检查脚本为每条模糊测试命令设置 120 秒外层超时，包含编译和失败输入缩减。外层超时返回 124，任何失败都会停止检查，不自动重试。
+
+在仓库根目录运行策略回归测试，并按 Go 1.25 的预算单独检查查询解析。
+
+```sh
+python3 scripts/check_test.py
+go test -run='^$' -fuzz='^FuzzParseQuery$' -fuzztime=100000x -parallel=2 ./features
+```
+
+### 排查失败
+
+1. 本地重跑前先保存 `.artifacts/check/`。CI 矩阵任务失败后，在 14 天内下载 `check-go-<matrix.go>-<run_id>-<run_attempt>`。归档包含已生成的 `report.json`、`check-runner.log`、`fuzz-*.log` 和 `corpus/` 下的新增失败输入。
+2. 在 `report.json` 核对 `analysis_toolchain` 和失败命令，查看 `timed_out` 和最后记录的 `fuzz_executions`。计数为 `null` 表示 Go 没有输出执行总数。即使 Go 报告内部超时，也需要检查是否保存了失败输入。
+3. 若 `samples` 列出了输入，在失败版本的干净工作区中按相对路径从 `corpus/` 复制该文件，进入对应的包目录，执行日志中的 `go test -run` 命令。查询解析也可以在仓库根目录用 `go test -count=1 -run '^FuzzParseQuery$' ./features` 重放全部种子。若没有保存输入，保留首次失败日志并按报告中的原命令复跑。
+
 ## 工具链兼容性验证（2026-10-15）
 
 以下为基于 `4100269` 的本地工作树在 Linux AMD64 上执行的结果。完整检查使用 `GOTOOLCHAIN=local ./scripts/check.sh --consumers`，通过 PATH 分别选择下列工具链，并设置 `GOMAXPROCS=3`、`GOFLAGS=-p=3` 限制并行资源。每个版本的 Staticcheck 使用该版本 Go 加载包。

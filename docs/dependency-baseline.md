@@ -41,6 +41,31 @@ The [Makefile](../Makefile) installs tools under `.artifacts/tools` with Go 1.27
 
 Inspect `.artifacts/check/report.json` for commands, exit codes, durations, and log names. CI runs Go 1.25.x, 1.26.x, and 1.27.x. Only the last job runs apidiff. The [workflow](../.github/workflows/check.yml) also tests the minimum core with CGO disabled.
 
+## Run and diagnose fuzz checks
+
+`make check` runs the seed corpus in the normal Go tests, then fuzzes 12 targets with two workers each. [The check script](../scripts/check.py) selects `-fuzztime` from `go env GOVERSION`. Older Go coordinators can return `context deadline exceeded` when a timed run ends ([Go issue 75804](https://go.dev/issue/75804), [1.26.12 backport](https://go.dev/issue/82362)).
+
+| Toolchain | Budget per target |
+| --- | --- |
+| Go 1.25.x and 1.26.0 through 1.26.11 | Execution count from `FUZZ_TARGETS` |
+| Go 1.26.12 and later stable releases | `3s` |
+| Development, prerelease, or unrecognized version | Execution count from `FUZZ_TARGETS` |
+
+Counts approximate three seconds of work with two workers. They vary by target. For `FuzzParseQuery` we rounded 100,739 executions from [a CI run](https://github.com/mapseekai/ogc-api/actions/runs/50586078598/job/156089525950) to `100000x`. Parallel workers can finish slightly over budget. The runner stops each command after 120 seconds, including compilation and input minimization. An outer timeout exits with code 124. Any failure stops the checks without retrying.
+
+Run the policy tests and the Go 1.25 query check from the repository root.
+
+```sh
+python3 scripts/check_test.py
+go test -run='^$' -fuzz='^FuzzParseQuery$' -fuzztime=100000x -parallel=2 ./features
+```
+
+### Investigate a failure
+
+1. Save `.artifacts/check/` before rerunning locally. For a failed CI matrix job, download `check-go-<matrix.go>-<run_id>-<run_attempt>` within 14 days. It includes the available `report.json`, `check-runner.log`, `fuzz-*.log` and new failure inputs under `corpus/`.
+2. Match `analysis_toolchain` and the failed command in `report.json`. Check `timed_out` and the last `fuzz_executions` value. A null count means Go printed no execution total. An inner Go deadline can still leave a failing input.
+3. If `samples` lists an input, copy it from `corpus/` to the same relative path in a clean checkout at the failing revision. Run the `go test -run` command from the log in that package. For a query input, `go test -count=1 -run '^FuzzParseQuery$' ./features` replays all saved seeds. If Go saved no input, repeat the exact command in the report and retain the original log.
+
 ## Reproduce a consumer build
 
 The Gin and Fiber modules both require `github.com/mapseekai/ogc-api@v0.2.1`. By default, `go.work` maps that version to the local checkout. To check the version a user downloads, run these commands from the repository root.

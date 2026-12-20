@@ -3,15 +3,156 @@
 
 import argparse
 import datetime
+import functools
 import json
 import os
 import platform
+import re
+import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = ROOT / ".artifacts/check"
+FUZZ_TIMEOUT = 120
+
+
+class FuzzTarget(NamedTuple):
+    name: str
+    package: str
+    function: str
+    count: int
+
+    def command(self, version):
+        # Time limits can race with coordinator shutdown (go.dev/issue/75804).
+        match = re.fullmatch(r"go([0-9]+)\.([0-9]+)\.([0-9]+)", version)
+        fixed = match and tuple(map(int, match.groups())) >= (1, 26, 12)
+        budget = "3s" if fixed else f"{self.count}x"
+        return [
+            "go",
+            "test",
+            "-run=^$",
+            f"-fuzz=^{self.function}$",
+            f"-fuzztime={budget}",
+            "-parallel=2",
+            "./" + self.package,
+        ]
+
+
+# Rounded from three-second runs with two workers. Keep report names stable.
+FUZZ_TARGETS = (
+    FuzzTarget("kvp", "kvp", "FuzzParse", 35_000),
+    FuzzTarget("wms", "wms", "FuzzParse", 85_000),
+    FuzzTarget("wmts", "wmts", "FuzzParse", 65_000),
+    FuzzTarget("common", "common", "FuzzParse", 25_000),
+    FuzzTarget("cql2", "cql2", "FuzzParse", 30_000),
+    FuzzTarget("maps", "maps", "FuzzParse", 30_000),
+    FuzzTarget("coverages", "coverages", "FuzzParse", 75_000),
+    FuzzTarget("wmts-rest", "wmts", "FuzzRESTMatch", 60_000),
+    FuzzTarget("features", "features", "FuzzFeature", 60_000),
+    FuzzTarget("processes", "processes", "FuzzDecode", 20_000),
+    FuzzTarget("internal-jsonutil", "internal/jsonutil", "FuzzStringBudget", 60_000),
+    FuzzTarget("features-query", "features", "FuzzParseQuery", 100_000),
+)
+
+
+def run_fuzz(command, directory, output):
+    # The outer deadline covers compilation, workers and minimization too.
+    with subprocess.Popen(
+        command,
+        cwd=directory,
+        stdout=output,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    ) as process:
+        try:
+            return process.wait(timeout=FUZZ_TIMEOUT), False
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+            try:
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+            except ProcessLookupError:
+                pass
+            if isinstance(error, KeyboardInterrupt):
+                raise
+            print(f"\nFuzz command exceeded {FUZZ_TIMEOUT}s", file=output)
+            return 124, True
+
+
+def save_samples(corpus, before):
+    saved = []
+    for sample in sorted(set(corpus.glob("*")) - before):
+        if sample.is_symlink() or not sample.is_file():
+            continue
+        relative = sample.relative_to(ROOT)
+        destination = ARTIFACTS / "corpus" / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(sample, destination)
+        saved.append(str(relative))
+    return saved
+
+
+def run_gate(report, name, command, directory=ROOT, env=None, *, target=None):
+    started = time.monotonic()
+    log = ARTIFACTS / f"{name}.log"
+    with log.open("w") as output:
+        if target is not None:
+            corpus = directory / target.package / "testdata/fuzz" / target.function
+            before = set(corpus.glob("*"))
+            code, timed_out = run_fuzz(command, directory, output)
+        else:
+            code = subprocess.run(
+                command, cwd=directory, env=env, stdout=output, stderr=subprocess.STDOUT
+            ).returncode
+    gate = {
+        "name": name,
+        "command": command,
+        "directory": str(directory.relative_to(ROOT)),
+        "exit_code": code,
+        "seconds": round(time.monotonic() - started, 3),
+        "log": str(log.relative_to(ROOT)),
+    }
+    if target is not None:
+        counts = re.findall(
+            r"^fuzz: elapsed: .*?execs: ([0-9]+)",
+            log.read_text(errors="replace"),
+            re.MULTILINE,
+        )
+        gate.update(
+            timeout_seconds=FUZZ_TIMEOUT,
+            timed_out=timed_out,
+            fuzz_executions=int(counts[-1]) if counts else None,
+            samples=[],
+        )
+        if code:
+            try:
+                gate["samples"] = save_samples(corpus, before)
+            except OSError as error:
+                # A copy error must not hide the original failure or its exit code.
+                gate["sample_error"] = str(error)
+                print(f"Could not save fuzz input: {error}", flush=True)
+    if name.startswith("test-"):
+        events = []
+        for line in log.read_text().splitlines():
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        gate["passed_test_events"] = sum(
+            event.get("Action") == "pass" and "Test" in event for event in events
+        )
+    report["gates"].append(gate)
+    report["finished_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    (ARTIFACTS / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(("PASS " if code == 0 else "FAIL ") + name, flush=True)
+    if code:
+        print(log.read_text(errors="replace"))
+        raise SystemExit(code)
 
 
 def main() -> None:
@@ -33,40 +174,9 @@ def main() -> None:
         "gates": [],
     }
 
-    def run(name, command, directory=ROOT, env=None):
-        started = time.monotonic()
-        log = ARTIFACTS / f"{name}.log"
-        with log.open("w") as output:
-            result = subprocess.run(
-                command, cwd=directory, env=env, stdout=output, stderr=subprocess.STDOUT
-            )
-        gate = {
-            "name": name,
-            "command": command,
-            "directory": str(directory.relative_to(ROOT)),
-            "exit_code": result.returncode,
-            "seconds": round(time.monotonic() - started, 3),
-            "log": str(log.relative_to(ROOT)),
-        }
-        if name.startswith("test-"):
-            events = []
-            for line in log.read_text().splitlines():
-                try:
-                    events.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-            gate["passed_test_events"] = sum(
-                event.get("Action") == "pass" and "Test" in event for event in events
-            )
-        report["gates"].append(gate)
-        report["finished_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        (ARTIFACTS / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-        print(("PASS " if result.returncode == 0 else "FAIL ") + name, flush=True)
-        if result.returncode:
-            print(log.read_text())
-            raise SystemExit(result.returncode)
-
+    run = functools.partial(run_gate, report)
     run("format", ["python3", "scripts/format.py", "--check"])
+    run("check-runner", ["python3", "scripts/check_test.py"])
     run("go-style", ["go", "run", "scripts/check_go.go"])
     run("compatibility", ["python3", "scripts/compatibility.py"])
     run(
@@ -106,60 +216,12 @@ def main() -> None:
             directory,
             dict(os.environ, CGO_ENABLED="0"),
         )
-    for package in ["kvp", "wms", "wmts", "common", "cql2", "maps", "coverages"]:
+    for target in FUZZ_TARGETS:
         run(
-            "fuzz-" + package.replace("/", "-"),
-            [
-                "go",
-                "test",
-                "-run=^$",
-                "-fuzz=^FuzzParse$",
-                "-fuzztime=3s",
-                "-parallel=2",
-                "./" + package,
-            ],
+            "fuzz-" + target.name,
+            target.command(report["analysis_toolchain"]),
+            target=target,
         )
-    run(
-        "fuzz-wmts-rest",
-        [
-            "go",
-            "test",
-            "-run=^$",
-            "-fuzz=^FuzzRESTMatch$",
-            "-fuzztime=3s",
-            "-parallel=2",
-            "./wmts",
-        ],
-    )
-    for package, target in [
-        ("features", "FuzzFeature"),
-        ("processes", "FuzzDecode"),
-        ("internal/jsonutil", "FuzzStringBudget"),
-    ]:
-        run(
-            "fuzz-" + package.replace("/", "-"),
-            [
-                "go",
-                "test",
-                "-run=^$",
-                "-fuzz=^" + target + "$",
-                "-fuzztime=3s",
-                "-parallel=2",
-                "./" + package,
-            ],
-        )
-    run(
-        "fuzz-features-query",
-        [
-            "go",
-            "test",
-            "-run=^$",
-            "-fuzz=^FuzzParseQuery$",
-            "-fuzztime=3s",
-            "-parallel=2",
-            "./features",
-        ],
-    )
     run("schema", ["python3", "scripts/validate_xml.py"])
     run("core-independent", ["go", "test", "./..."], env=dict(os.environ, GOWORK="off"))
     run(
