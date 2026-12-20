@@ -22,7 +22,7 @@
 
 v0 演进期间，优先通过可选配置字段或独立小接口扩展能力，避免向既有 Reader 和 Renderer 接口添加必需方法。删除或替换公开契约前须注明替代方式和迁移步骤。协议支持范围与 Go API 版本分开维护，见[协议支持说明](compatibility.zh-CN.md)。
 
-运行 `make tools` 和 `make apidiff`。[check_api.py](../scripts/check_api.py) 以 `v0.2.1` 为基线比较全部 19 个公共包（含 `adaptertest` 和 `providertest`）。缺少包或出现不兼容声明会使检查失败。新版本发布后更新 `scripts/check_api.py` 中的基线。
+运行 `make tools` 和 `make apidiff`。[check_api.py](../scripts/check_api.py) 以 `v0.2.2` 为基线比较全部 19 个公共包（含 `adaptertest` 和 `providertest`）。缺少包或出现不兼容声明会使检查失败。新版本发布后更新 `scripts/check_api.py` 中的基线。
 
 `make consumers` 独立验证各模块，并从外部模块导入当前源码发起调用。导出声明比较无法覆盖默认值、状态码、验证器、错误身份或资源归还，这些行为由单元测试、可运行示例与 TCP 契约测试验证。
 
