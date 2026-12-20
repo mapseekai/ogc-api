@@ -10,19 +10,17 @@
 
 [快速开始](#快速开始) · [使用示例](#使用示例) · [能力接口](#能力接口) · [架构](#架构) · [开发与验证](#开发与验证) · [文档](#文档)
 
-## 安装 v0.2.0
+## 安装 v0.2.1
 
 核心库需要 Go 1.24.0 或更高版本。在已有 Go 模块中执行以下命令。
 
 ```bash
-GOWORK=off go get github.com/mapseekai/ogc-api@v0.2.0
+GOWORK=off go get github.com/mapseekai/ogc-api@v0.2.1
 ```
 
 请导入 `github.com/mapseekai/ogc-api/api` 或 `server` 等子包。源码工作区和框架示例需要 Go 1.25.0 或更高版本。请在自己的模块中实现 HTTP 适配层，并在读取或放弃响应后调用 `Plan.Finish`。
 
-[发行说明](docs/release-v0.2.0.zh-CN.md)列出了升级步骤和支持范围。部署前请查看[已知问题](KNOWN_ISSUES.zh-CN.md)和[发布标准](docs/release-policy.zh-CN.md)。WFS 和 WCS 提供只读操作，暂不支持要素写入。库的测试结果不代表具体服务取得 OGC 认证。
-
-使用开发分支源码时，请参阅[v0.2.1 发行说明（尚未发布）](docs/release-v0.2.1.zh-CN.md)，核对作业存储与 HTTP 协商行为的变化。
+[发行说明](docs/release-v0.2.1.zh-CN.md)列出了升级步骤和支持范围。部署前请查看[已知问题](KNOWN_ISSUES.zh-CN.md)和[发布标准](docs/release-policy.zh-CN.md)。WFS 和 WCS 提供只读操作，暂不支持要素写入。库的测试结果不代表具体服务取得 OGC 认证。
 
 ## 协议与接入
 
@@ -308,7 +306,7 @@ go test -run '^$' \
 | [代码规范](docs/code-style.zh-CN.md) | 全局与 Go 规范、文件布局和同名测试约定 |
 | [开发环境](docs/dependency-baseline.zh-CN.md) | 工具版本、工作区与检查命令 |
 | [标准来源](docs/standards-decisions.zh-CN.md) | 协议语义、标准文档与固定 Schema |
-| [正式版 v0.2.0](docs/release-v0.2.0.zh-CN.md) | 安装、升级和[已知问题](KNOWN_ISSUES.zh-CN.md) |
+| [正式版 v0.2.1](docs/release-v0.2.1.zh-CN.md) | 安装、升级和[已知问题](KNOWN_ISSUES.zh-CN.md) |
 | [候选版本 v0.1.0-rc.2](docs/release-v0.1.0-rc.2.zh-CN.md) | 升级步骤、分页示例、[第三方声明](THIRD_PARTY_NOTICES.md) |
 | [技术预览 v0.1.0-rc.1](docs/release-v0.1.0-rc.1.zh-CN.md) | 核心库候选范围、限制与验证状态 |
 | [CITE 验证边界](docs/cite.zh-CN.md) | 历史官方结果、非官方本地修订与正式发布门禁 |

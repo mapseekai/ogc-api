@@ -2,9 +2,7 @@
 
 [English](CHANGELOG.md) · 简体中文
 
-## 未发布
-
-[v0.2.1 发行说明（尚未发布）](docs/release-v0.2.1.zh-CN.md)
+## [v0.2.1](docs/release-v0.2.1.zh-CN.md) — 2026-12-20
 
 - 媒体参数即使值为空也必须匹配。忽略 `Accept` 列表空项，保留 `q=0` 排除规则。
 - `Prefer: respond-async=""` 与 `respond-async` 等价。偏好名称只匹配 ASCII 字符。OpenAPI 说明了可选的 `Preference-Applied` 响应头。
