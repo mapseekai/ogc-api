@@ -10,3 +10,4 @@ coverage.out
 /examples/nethttp/nethttp
 __pycache__/
 .ruff_cache/
+.codegraph/
