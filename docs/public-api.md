@@ -18,7 +18,7 @@ Test packages belong in test code. The runtime packages do not depend on `adapte
 
 ## Upgrade a consumer
 
-Pin a version and review the [changelog](../CHANGELOG.md) and [v0.2.1 release notes](release-v0.2.1.md). Use keyed struct literals so new optional fields do not break builds. If you serialize `processes.Execute` to JSON, note that `Outputs` changed its tag from `omitempty` to `omitzero` in v0.2.1 so a non-nil empty map stays distinct from nil.
+Pin a version and review the [changelog](../CHANGELOG.md) and [v0.2.2 release notes](release-v0.2.2.md). Use keyed struct literals so new optional fields do not break builds. If you serialize `processes.Execute` to JSON, note that `Outputs` changed its tag from `omitempty` to `omitzero` in v0.2.1 so a non-nil empty map stays distinct from nil.
 
 During v0 development, prefer optional configuration fields or separate small interfaces over adding required methods to existing Reader and Renderer interfaces. Document replacements and migration steps before removing a contract. Protocol support scope and Go API versions are tracked separately in [protocol support](compatibility.md).
 

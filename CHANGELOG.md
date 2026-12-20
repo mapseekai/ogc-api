@@ -2,6 +2,13 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
+## [v0.2.2](docs/release-v0.2.2.md), December 20, 2026
+
+- Encode authorized collections, directory pages, and OpenAPI operations independently. Pass decoded queries to OGC API and WCS.
+- Resolve CQL2 property types on demand, classify errors, locate literals, and encode expressions as Text. Enable arithmetic, ILIKE, and function signatures explicitly.
+- Map WFS XML filter references and preserve validated GeoJSON features. Encode WFS and WCS exceptions outside the engine.
+- Distinguish WMS parameter validation failures and publish fixed WMTS ResourceURL query parameters.
+
 ## [v0.2.1](docs/release-v0.2.1.md), December 20, 2026
 
 - Require matching media parameters even for empty values. Ignore empty `Accept` list elements while preserving `q=0` exclusions.
