@@ -68,7 +68,7 @@ func TestPooledHTTPConcurrency(t *testing.T) {
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
 	tasks := make(chan int, requests)
-	for i := 0; i < requests; i++ {
+	for i := range requests {
 		tasks <- i
 	}
 	close(tasks)
@@ -79,7 +79,7 @@ func TestPooledHTTPConcurrency(t *testing.T) {
 	measurements := make(chan observation, requests)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
-	for i := 0; i < workers; i++ {
+	for range workers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

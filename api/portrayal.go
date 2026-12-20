@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	stdmaps "maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -19,9 +20,7 @@ func (e *Engine) mapResponse(ctx context.Context, input Input, snapshot *Snapsho
 	service := snapshot.portrayal
 	layers := []maps.Layer{}
 	query := make(common.Query, len(values))
-	for name, value := range values {
-		query[name] = value
-	}
+	stdmaps.Copy(query, values)
 	if collectionID != "" {
 		service = snapshot.collections[collectionID].portrayal
 		layers = append(layers, maps.Layer{ID: collectionID})
@@ -32,7 +31,7 @@ func (e *Engine) mapResponse(ctx context.Context, input Input, snapshot *Snapsho
 				return nil, operation, common.Invalid("collections")
 			}
 			seen := make(map[string]bool)
-			for _, id := range strings.Split(selection, ",") {
+			for id := range strings.SplitSeq(selection, ",") {
 				if prefix := snapshot.baseURL + "/collections/"; strings.HasPrefix(id, prefix) {
 					var err error
 					id, err = url.PathUnescape(strings.TrimPrefix(id, prefix))

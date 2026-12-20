@@ -733,8 +733,7 @@ func TestObserverPanicReleasesTransferredBody(t *testing.T) {
 	for _, stage := range []string{"business", "handoff"} {
 		t.Run(stage, func(t *testing.T) {
 			config := makeConfig(t)
-			parent, cancel := context.WithCancel(context.Background())
-			defer cancel()
+			parent := t.Context()
 			body := &trackedBody{Reader: strings.NewReader("tile")}
 			var callbackCtx context.Context
 			config.Handlers.GetTile = func(ctx context.Context, _ *wmts.TileRequest) (response.Payload, error) {

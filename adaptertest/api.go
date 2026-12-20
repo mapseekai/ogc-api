@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	stdmaps "maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -84,9 +85,7 @@ func RunAPI(t *testing.T, start APIFactory) {
 		if body != "" {
 			req.Header.Set("Content-Type", common.JSON)
 		}
-		for name, values := range headers {
-			req.Header[name] = values
-		}
+		stdmaps.Copy(req.Header, headers)
 		reply, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)

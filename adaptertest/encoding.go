@@ -46,7 +46,7 @@ func testOwnedInput(t *testing.T, start Factory) {
 	base := start(t, engine)
 	client := &http.Client{Timeout: 5 * time.Second}
 	const count = 18
-	for i := 0; i < count; i++ {
+	for i := range count {
 		identifier := identifiers[i%len(identifiers)]
 		target := fmt.Sprintf("%s/tiles/%s/default/local/L00/0/0.png?TRACE=entry-%d", base, url.PathEscape(identifier), i)
 		result, _ := request(t, client, "GET", target)

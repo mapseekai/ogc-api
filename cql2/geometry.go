@@ -376,7 +376,7 @@ func validateBounds(bounds []json.Number, crs common.CRS) error {
 			return invalid("bbox range")
 		}
 	}
-	for i := 0; i < dimension; i++ {
+	for i := range dimension {
 		if !(crs.Geographic && i == longitude) && compareNumbers(bounds[i], bounds[i+dimension]) > 0 {
 			return invalid("bbox order")
 		}

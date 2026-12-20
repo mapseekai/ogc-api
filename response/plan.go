@@ -121,7 +121,7 @@ func MergeVary(values ...string) string {
 	var fields []string
 	seen := make(map[string]bool)
 	for _, value := range values {
-		for _, field := range strings.Split(value, ",") {
+		for field := range strings.SplitSeq(value, ",") {
 			field = strings.TrimSpace(field)
 			if field == "*" {
 				return "*"

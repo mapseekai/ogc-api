@@ -252,7 +252,7 @@ func TestHTTPOffsetExecutesAfterPredicatesAndRetainsLinks(t *testing.T) {
 	server := fixtureServer(t)
 	base := url.Values{"filter": {"population>=9007199254740994 OR name='雪+%27'"}, "filter-lang": {"cql2-text"}, "filter-crs": {common.CRS84}, "bbox": {"48,1,52,9"}, "bbox-crs": {epsg4326}, "datetime": {"2019-12-31T23:59:59Z/2020-01-01T00:00:01Z"}, "crs": {epsg3857}, "f": {common.GeoJSON}, "limit": {"1"}, "offset": {"0"}}
 	position, ids := "0", []string{}
-	for page := 0; page < 3; page++ {
+	for page := range 3 {
 		base.Set("offset", position)
 		status, body, _ := fixtureGet(t, server, "/collections/regional/items", base)
 		if status != 200 || len(body.Features) != 1 || body.NumberMatched == nil || *body.NumberMatched != 3 || body.NumberReturned != 1 {

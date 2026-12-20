@@ -89,7 +89,7 @@ func (p Payload) ValidateResult(expected string) error {
 			return errors.New("invalid response header value")
 		}
 	}
-	for _, field := range strings.Split(p.Vary, ",") {
+	for field := range strings.SplitSeq(p.Vary, ",") {
 		field = strings.TrimSpace(field)
 		if field != "" && !validFieldName(field) {
 			return errors.New("invalid Vary field name")
@@ -112,7 +112,7 @@ func (p Payload) ValidateResult(expected string) error {
 			}
 		}
 	}
-	for _, encoding := range strings.Split(p.ContentEncoding, ",") {
+	for encoding := range strings.SplitSeq(p.ContentEncoding, ",") {
 		encoding = strings.TrimSpace(encoding)
 		for _, c := range encoding {
 			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {

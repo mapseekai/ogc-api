@@ -56,11 +56,11 @@ func TestConcurrentCatalogReplacement(t *testing.T) {
 	config.Catalog = func(context.Context, string) (*server.Snapshot, error) { return current.Load(), nil }
 	e := engine(t, config)
 	var wg sync.WaitGroup
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		wg.Add(1)
 		go func(index int) {
 			defer wg.Done()
-			for j := 0; j < 15; j++ {
+			for j := range 15 {
 				current.Store(snapshots[(index+j)%2])
 				plan, err := e.Handle(context.Background(), capabilities(owscore.WMS, "1.3.0"))
 				if err != nil {

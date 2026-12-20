@@ -154,10 +154,8 @@ func New(cfg Config) (*Engine, error) {
 	if !validNamespace(cfg.Namespace) {
 		return nil, fmt.Errorf("invalid WFS application namespace")
 	}
-	for _, reserved := range []string{wfsNS, owsNS, fesNS, gmlNS, xsdNS, xsiNS, xlinkNS, "http://www.w3.org/XML/1998/namespace", "http://www.w3.org/2000/xmlns/"} {
-		if cfg.Namespace == reserved {
-			return nil, fmt.Errorf("reserved WFS application namespace")
-		}
+	if slices.Contains([]string{wfsNS, owsNS, fesNS, gmlNS, xsdNS, xsiNS, xlinkNS, "http://www.w3.org/XML/1998/namespace", "http://www.w3.org/2000/xmlns/"}, cfg.Namespace) {
+		return nil, fmt.Errorf("reserved WFS application namespace")
 	}
 	if cfg.Prefix == "" {
 		cfg.Prefix = "app"

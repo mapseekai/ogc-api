@@ -176,11 +176,11 @@ func TestAtomicReplacementAndParallelReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wg sync.WaitGroup
-	for i := 0; i < 32; i++ {
+	for range 32 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for j := 0; j < 50; j++ {
+			for range 50 {
 				plan, err := e.Handle(context.Background(), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/tiles/local/L00/0/0"})
 				if err != nil {
 					t.Error(err)
@@ -195,7 +195,7 @@ func TestAtomicReplacementAndParallelReads(t *testing.T) {
 			}
 		}()
 	}
-	for i := 0; i < 500; i++ {
+	for range 500 {
 		if err := current.Publish(b); err != nil {
 			t.Fatal(err)
 		}

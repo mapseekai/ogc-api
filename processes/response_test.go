@@ -49,7 +49,7 @@ func TestAllOutputClosersAttemptedOnPanic(t *testing.T) {
 
 func TestAllOutputsCloseAcrossFailurePaths(t *testing.T) {
 	for _, mode := range []string{"raw", "document", "invalid"} {
-		for panicIndex := 0; panicIndex < 3; panicIndex++ {
+		for panicIndex := range 3 {
 			counts := [3]int{}
 			marker := errors.New("close interrupted")
 			results := processes.Results{}

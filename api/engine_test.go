@@ -408,7 +408,7 @@ func TestBeforeResponseRejectsStaleSuccess(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for i := 0; i < 2; i++ {
+				for i := range 2 {
 					status, _, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/tiles/local/L00/0/0", IfNoneMatch: `"old"`, Scope: "caller"})
 					if status != failure.status || checks != i+1 || calls != i+1 {
 						t.Fatal("stale success escaped", status, checks, calls)
@@ -595,7 +595,7 @@ func stressAdmission(t *testing.T, capacity int) {
 	start := make(chan struct{})
 	plans := make(chan *response.Plan, callers)
 	var wg sync.WaitGroup
-	for i := 0; i < callers; i++ {
+	for range callers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -618,7 +618,7 @@ func stressAdmission(t *testing.T, capacity int) {
 	accepted, rejected := 0, 0
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
-	for i := 0; i < callers; i++ {
+	for range callers {
 		select {
 		case plan := <-plans:
 			if plan == nil {
