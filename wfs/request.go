@@ -23,6 +23,7 @@ type request struct {
 type wireRequest struct {
 	extension         FilterExtension
 	extensionConflict bool
+	multipleQueries   bool
 	values            map[string]string
 	typeNames         []qualifiedValue
 	namespaces        map[string]string
@@ -168,7 +169,8 @@ func (e *Engine) featureRequest(ctx context.Context, wire wireRequest, types []*
 	if len(types) == 1 {
 		ft = types[0]
 	}
-	if wire.extension.Name != "" && !slices.Contains(e.filterExtensions, wire.extension.Name) {
+	// A standalone stage can allow more extensions than this catalog.
+	if wire.extension.Name != "" && !e.stagePolicy.allows(wire.extension) {
 		return request{}, owscore.Invalid("QUERY")
 	}
 	query := Query{Count: e.defaultCount, StartIndex: wire.start, FilterExtension: wire.extension}

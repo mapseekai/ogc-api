@@ -303,6 +303,48 @@ func TestPageFilter(t *testing.T) {
 	}
 }
 
+func TestMultilinePageFilter(t *testing.T) {
+	const value = "label = 'East\nWest & +%2B'"
+	var seen []wfs.Query
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		seen = append(seen, q)
+		return wfs.Page{NumberMatched: 3, Features: []wfs.Feature{fixtureFeature()}}, nil
+	})
+	cfg.FilterExtensions = []string{"CQL_FILTER"}
+	cfg.MultilineFilterExtensions = []string{"cql_filter"}
+	cfg.PageFilter = func(_ context.Context, q wfs.Query) (wfs.FilterExtension, error) {
+		// The host dialect uses a literal newline, unlike CQL2 Text's backslash escape.
+		if q.Filter.Args[1].Literal.Text != "East\nWest & +%2B" {
+			t.Fatal(q.Filter.Args[1].Literal)
+		}
+		return wfs.FilterExtension{Name: "cql_filter", Value: value}, nil
+	}
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const filter = `><f:Filter><f:PropertyIsEqualTo><f:ValueReference>label</f:ValueReference><f:Literal>East
+West &amp; +%2B</f:Literal></f:PropertyIsEqualTo></f:Filter></wfs:Query></wfs:GetFeature>`
+	data, _ := request(t, engine, post(getRoadsXML+fesPrefix+` count="1" startIndex="1"`+getRoadsQuery+filter), 200)
+	var page struct {
+		Previous string `xml:"previous,attr"`
+		Next     string `xml:"next,attr"`
+	}
+	if err := xml.Unmarshal(data, &page); err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range []string{page.Previous, page.Next} {
+		u, err := url.Parse(link)
+		if err != nil || u.Query().Get("cql_filter") != value || strings.ContainsAny(link, "\r\n") || u.Query().Has("FILTER") {
+			t.Fatal(link, err)
+		}
+		request(t, engine, wfs.Input{Method: "GET", RawQuery: u.RawQuery}, 200)
+	}
+	if len(seen) != 3 || seen[0].Filter == nil || seen[1].StartIndex != 0 || seen[2].StartIndex != 2 || seen[1].FilterExtension.Value != value || seen[2].FilterExtension.Value != value {
+		t.Fatal(seen)
+	}
+}
+
 func TestPageFilterValidation(t *testing.T) {
 	cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
 		return wfs.Page{Features: []wfs.Feature{fixtureFeature()}, NumberMatched: 2}, nil

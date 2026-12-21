@@ -34,23 +34,23 @@ func Parse(ctx context.Context, input Input, limits owscore.Limits) (ParsedReque
 	return staged.Validate(ctx)
 }
 
-func readInput(ctx context.Context, input Input, limits owscore.Limits, names []string) (wireRequest, kvp.Params, error) {
+func readInput(ctx context.Context, input Input, limits owscore.Limits, policy stagePolicy) (wireRequest, kvp.Params, error) {
 	if err := ctx.Err(); err != nil {
 		return wireRequest{}, kvp.Params{}, err
 	}
 	switch input.Method {
 	case http.MethodGet:
-		params, err := kvp.ParseWithMultilineValue(input.RawQuery, limits, "FILTER")
+		params, err := kvp.ParseWithMultilineValues(input.RawQuery, limits, policy.multiline...)
 		if err != nil {
 			return wireRequest{}, kvp.Params{}, err
 		}
-		wire, err := readKVP(params, names)
+		wire, err := readKVP(params, policy.extensions)
 		return wire, params, err
 	case http.MethodPost:
 		if err := limits.Validate(); err != nil {
 			return wireRequest{}, kvp.Params{}, err
 		}
-		wire, err := readPOST(input, limits.Defaults())
+		wire, err := readPOST(input, limits.Defaults(), policy.deferQueryCount)
 		return wire, kvp.Params{}, err
 	default:
 		return wireRequest{}, kvp.Params{}, owscore.Fail(owscore.UnsupportedOperation, "METHOD", "Use GET or POST")
@@ -68,11 +68,11 @@ func ParseDecoded(ctx context.Context, fields []kvp.DecodedParameter, limits ows
 	return staged.Validate(ctx)
 }
 
-func readDecoded(ctx context.Context, fields []kvp.DecodedParameter, limits owscore.Limits) (kvp.Params, error) {
+func readDecoded(ctx context.Context, fields []kvp.DecodedParameter, limits owscore.Limits, multiline []string) (kvp.Params, error) {
 	if err := ctx.Err(); err != nil {
 		return kvp.Params{}, err
 	}
-	params, err := kvp.FromDecodedWithMultilineValue(fields, limits, "FILTER")
+	params, err := kvp.FromDecodedWithMultilineValues(fields, limits, multiline...)
 	if err != nil {
 		return kvp.Params{}, err
 	}

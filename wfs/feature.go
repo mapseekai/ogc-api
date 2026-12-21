@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -403,8 +402,8 @@ func (e *Engine) pageLinks(ctx context.Context, req request, page Page) ([]commo
 		}
 		if ext != (FilterExtension{}) {
 			field := kvp.DecodedParameter{Name: ext.Name, Value: ext.Value}
-			_, err := kvp.FromDecoded([]kvp.DecodedParameter{field}, e.limits)
-			if err != nil || strings.TrimSpace(ext.Value) == "" || !slices.Contains(e.filterExtensions, kvp.Key(ext.Name)) {
+			_, err := kvp.FromDecodedWithMultilineValues([]kvp.DecodedParameter{field}, e.limits, e.stagePolicy.multiline...)
+			if err != nil || strings.TrimSpace(ext.Value) == "" || !e.stagePolicy.allows(ext) {
 				return nil, fmt.Errorf("invalid WFS page filter extension")
 			}
 			req.pageParams.Del("FILTER")

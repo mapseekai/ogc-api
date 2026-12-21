@@ -82,6 +82,10 @@ type Config struct {
 	// alternatives to FILTER, BBOX and RESOURCEID. The Reader must validate and
 	// apply them. New copies the names. The default accepts no extensions.
 	FilterExtensions []string
+	// MultilineFilterExtensions permits CR and LF in a subset of FilterExtensions,
+	// for both requests and PageFilter results. New copies the names and matches
+	// them case-insensitively. By default, all extensions are single-line.
+	MultilineFilterExtensions []string
 	// XMLFilter maps selected FES references before the Reader is called.
 	XMLFilter XMLFilterMapping
 	// GeoJSON controls the application/geo+json representation of GetFeature.
@@ -196,7 +200,7 @@ type Engine struct {
 	defaultCount     uint64
 	maxCount         uint64
 	maxResponseBytes int
-	filterExtensions []string
+	stagePolicy      stagePolicy
 	xmlFilter        XMLFilterMapping
 	geoJSON          GeoJSONOptions
 	geoJSONID        func(context.Context, string, string) (string, error)
@@ -263,7 +267,10 @@ func New(cfg Config) (*Engine, error) {
 		xmlFilter: cfg.XMLFilter, geoJSON: cfg.GeoJSON, geoJSONID: cfg.GeoJSONID,
 		byName: make(map[string]*featureType, len(cfg.Collections)),
 	}
-	e.filterExtensions, err = filterExtensionNames(cfg.FilterExtensions)
+	e.stagePolicy, err = (StageOptions{
+		FilterExtensions:          cfg.FilterExtensions,
+		MultilineFilterExtensions: cfg.MultilineFilterExtensions,
+	}).policy()
 	if err != nil {
 		return nil, err
 	}
@@ -321,7 +328,7 @@ func (e *Engine) Handle(ctx context.Context, input Input) (*response.Plan, error
 		}
 		return plan, err
 	}
-	staged, err := stage(ctx, input, e.limits, e.filterExtensions)
+	staged, err := stage(ctx, input, e.limits, e.stagePolicy)
 	if err != nil {
 		return EncodeException(err, e.exceptionPolicy)
 	}

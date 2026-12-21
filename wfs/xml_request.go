@@ -29,7 +29,7 @@ type xmlNode struct {
 	end        int
 }
 
-func readPOST(input Input, limits owscore.Limits) (wireRequest, error) {
+func readPOST(input Input, limits owscore.Limits, deferQueryCount bool) (wireRequest, error) {
 	if input.RawQuery != "" {
 		return wireRequest{}, owscore.Fail(owscore.InvalidParameter, "QUERY", "POST operation parameters belong in the XML body")
 	}
@@ -97,25 +97,27 @@ func readPOST(input Input, limits owscore.Limits) (wireRequest, error) {
 			wire.typeNames = append(wire.typeNames, qualifiedValue{text: name.text.String(), node: name})
 		}
 	case getFeature:
-		if len(root.children) != 1 {
+		wire.multipleQueries = len(root.children) > 1
+		if len(root.children) == 0 || wire.multipleQueries && !deferQueryCount {
 			return wireRequest{}, owscore.Invalid("QUERY")
 		}
-		query := root.children[0]
-		if query.name.Space != wfsNS || query.name.Local != "Query" || len(query.children) > 1 || !query.allows(false, "typeNames", "srsName", "handle") {
-			return wireRequest{}, owscore.Invalid("QUERY")
-		}
-		types := strings.Fields(query.attribute("typeNames"))
-		if len(types) != 1 {
-			return wireRequest{}, owscore.Invalid("TYPENAMES")
-		}
-		wire.typeNames = []qualifiedValue{{text: types[0], node: query}}
-		if err := collectAttributes(query, values, false, "typeNames", "srsName", "handle"); err != nil {
-			return wireRequest{}, err
-		}
-		delete(values, "TYPENAMES")
-		if len(query.children) == 1 {
-			wire.filter = query.children[0]
-			wire.filterXML = wire.filter.standaloneXML(data)
+		for _, query := range root.children {
+			if query.name.Space != wfsNS || query.name.Local != "Query" || len(query.children) > 1 || !query.allows(false, "typeNames", "srsName", "handle") {
+				return wireRequest{}, owscore.Invalid("QUERY")
+			}
+			types := strings.Fields(query.attribute("typeNames"))
+			if len(types) != 1 {
+				return wireRequest{}, owscore.Invalid("TYPENAMES")
+			}
+			wire.typeNames = append(wire.typeNames, qualifiedValue{text: types[0], node: query})
+			if err := collectAttributes(query, values, false, "typeNames", "srsName", "handle"); err != nil {
+				return wireRequest{}, err
+			}
+			delete(values, "TYPENAMES")
+			if !wire.multipleQueries && len(query.children) == 1 {
+				wire.filter = query.children[0]
+				wire.filterXML = wire.filter.standaloneXML(data)
+			}
 		}
 	}
 	return wire, nil
