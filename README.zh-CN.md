@@ -11,7 +11,7 @@
 源码工作区需要 Go 1.25 或更高版本。在终端执行以下命令。
 
 ```sh
-git clone --branch v0.2.2 https://github.com/mapseekai/ogc-api.git
+git clone --branch v0.2.3 https://github.com/mapseekai/ogc-api.git
 cd ogc-api
 go run ./examples/ogcapi
 ```
@@ -63,13 +63,13 @@ curl --fail \
 
 ## 在 Go 模块中安装
 
-核心库只依赖 Go 标准库，需要 Go 1.24 或更高版本。在已有模块中安装 `v0.2.2`。
+核心库只依赖 Go 标准库，需要 Go 1.24 或更高版本。在已有模块中安装 `v0.2.3`。
 
 ```bash
-GOWORK=off go get github.com/mapseekai/ogc-api@v0.2.2
+GOWORK=off go get github.com/mapseekai/ogc-api@v0.2.3
 ```
 
-请导入具体子包，例如 `github.com/mapseekai/ogc-api/api`。模块根目录不包含 Go 包。升级说明见 [v0.2.2 发行说明](docs/release-v0.2.2.zh-CN.md)。
+请导入具体子包，例如 `github.com/mapseekai/ogc-api/api`。模块根目录不包含 Go 包。升级说明见 [v0.2.3 发行说明](docs/release-v0.2.3.zh-CN.md)。
 
 下面的程序不监听网络端口，直接读取服务首页。将其保存为 `main.go` 后运行 `go run main.go`，会打印 `200 Roads`。
 

@@ -2,7 +2,7 @@
 
 [English](CHANGELOG.md) · 简体中文
 
-## 尚未发布
+## [v0.2.3](docs/release-v0.2.3.zh-CN.md)，2026 年 12 月 21 日
 
 - WFS 可在选择授权目录前解析请求，支持已解码的 KVP 输入及复用已解析的 GET 和 POST 请求。
 - 可启用 FES 精确十进制比较，也可让 CQL2 Text 始终对字段名加双引号。
