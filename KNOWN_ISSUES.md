@@ -1,6 +1,6 @@
-# Known issues in v0.2.3
+# Known issues in v0.2.4
 
-English · [简体中文](KNOWN_ISSUES.zh-CN.md) · [Release notes](docs/release-v0.2.3.md)
+English · [简体中文](KNOWN_ISSUES.zh-CN.md) · [Release notes](docs/release-v0.2.4.md)
 
 Use the [protocol matrix](docs/compatibility.md) to select operations. The suite results below are historical. The release checks exercise the Go library and examples. They do not certify an OGC service.
 

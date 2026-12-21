@@ -2,6 +2,13 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
+## [v0.2.4](docs/release-v0.2.4.md), December 21, 2026
+
+- Inspect WFS routing information before validating selectors. Declare host filter extensions explicitly.
+- Choose a collection token for encoded feature IDs and carry an equivalent filter into pagination links.
+- Separate filter types from output types. Preserve decimal spelling and group nested logical expressions in CQL2 Text.
+- Declare raw GeoJSON scalar and array properties independently of GML. Opt into empty Points.
+
 ## [v0.2.3](docs/release-v0.2.3.md), December 21, 2026
 
 - Parse WFS requests before selecting an authorized catalog. Reuse parsed GET and POST requests and accept decoded KVP input.
