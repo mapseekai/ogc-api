@@ -124,6 +124,9 @@ type Literal struct {
 	Boolean  bool
 	Geometry *Geometry
 	Interval *Interval
+	// NumberSpelling optionally records a scalar numeric token. Number stays
+	// normalized and authoritative even when this spelling is available.
+	NumberSpelling string `json:",omitempty"`
 }
 
 // Geometry holds validated Simple Feature coordinate structure, not topology.
@@ -234,7 +237,14 @@ type Options struct {
 	// It does not change the input dialect. QuotedPropertyNames is still
 	// required for names outside the identifier grammar.
 	AlwaysQuotePropertyNames bool
-	CRS                      string
+	// PreserveNumberSpelling records scalar numeric tokens in Text and JSON
+	// input. EncodeText reuses a recorded spelling only after validating it
+	// against the normalized Number. Geometry coordinates are unaffected.
+	PreserveNumberSpelling bool
+	// ExplicitLogicalGrouping makes EncodeText parenthesize nested AND, OR
+	// and NOT operations even when normal precedence would allow omission.
+	ExplicitLogicalGrouping bool
+	CRS                     string
 	// CRSDefinition is required for a non-default CRS and must match CRS exactly.
 	// Zero retains standard CRS84/CRS84h handling. It never enables an authority
 	// alias or causes coordinate conversion; returned geometry owns the metadata.

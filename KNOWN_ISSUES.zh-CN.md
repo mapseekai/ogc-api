@@ -1,6 +1,6 @@
-# v0.2.3 已知问题
+# v0.2.4 已知问题
 
-[English](KNOWN_ISSUES.md) · 简体中文 · [发行说明](docs/release-v0.2.3.zh-CN.md)
+[English](KNOWN_ISSUES.md) · 简体中文 · [发行说明](docs/release-v0.2.4.zh-CN.md)
 
 请按[协议支持表](docs/compatibility.zh-CN.md)选择操作。下列套件计数来自历史运行。本次发布检查覆盖 Go 库与示例，未对具体部署进行 OGC 认证。
 

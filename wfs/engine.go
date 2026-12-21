@@ -49,6 +49,16 @@ type Config struct {
 	// PageEndpoint optionally replaces Endpoint for pagination. The host
 	// must consume fixed non-WFS query fields before parsing a page request.
 	PageEndpoint string
+	// PageFilter may replace a bound FES comparison filter with one declared
+	// FilterExtensions parameter on both continuation links. Return a zero
+	// FilterExtension to keep FILTER. The host must preserve filter semantics,
+	// treat Query as immutable and support concurrent calls. The engine controls
+	// the target, resource scope and offsets. No callback runs for hits or when
+	// no link is needed.
+	PageFilter func(context.Context, Query) (FilterExtension, error)
+	// LowercasePageKeys lowercases generated query keys, including the
+	// extension name. Fixed PageEndpoint keys keep their original spelling.
+	LowercasePageKeys bool
 	// OutputFormats restricts GetFeature to GML32 and/or common.GeoJSON.
 	// Nil enables both. GML32 remains the default for requests without a format.
 	OutputFormats []string
@@ -68,6 +78,10 @@ type Config struct {
 	MaxCount     uint64
 	// MaxResponseBytes defaults to 32 MiB and bounds a complete feature response.
 	MaxResponseBytes int
+	// FilterExtensions lists scalar GET parameters that the Reader accepts as
+	// alternatives to FILTER, BBOX and RESOURCEID. The Reader must validate and
+	// apply them. New copies the names. The default accepts no extensions.
+	FilterExtensions []string
 	// XMLFilter maps selected FES references before the Reader is called.
 	XMLFilter XMLFilterMapping
 	// GeoJSON controls the application/geo+json representation of GetFeature.
@@ -88,17 +102,29 @@ type Collection struct {
 	Abstract string
 	Bounds   []float64
 	Fields   []Field
+	// RawGeoJSONFields is the complete property allowlist for RawFeatures,
+	// keyed by original GeoJSON property names. Nil uses Fields. An empty
+	// map allows no properties. New copies it. It does not affect GML, XSD,
+	// filters or typed feature output.
+	RawGeoJSONFields map[string]RawGeoJSONField
 	// Dimensions is 2 (the default when omitted) for CRS84 or 3 for CRS84h.
 	Dimensions  int
 	Publication Publication
 }
 
 // Field names a nullable scalar property using its original host name. String,
-// Integer (signed 64-bit), Number (finite double), Boolean, Date and Timestamp
+// Integer (signed 64-bit), Number (finite double by default), Boolean, Date and Timestamp
 // are supported. Geometry is published separately as a GML property.
 type Field struct {
 	Name string
 	Type cql2.Type
+	// FilterType overrides Type for FES comparisons and null tests only. It
+	// must be a supported scalar type. The default uses the published Type.
+	FilterType cql2.Type
+	// ExactNumberOutput validates Number properties with cql2.ParseNumberLiteral
+	// and writes the JSON token unchanged, even outside the float64 range.
+	// The schema remains xsd:double. This option does not affect FES binding.
+	ExactNumberOutput bool
 }
 
 // Input is an HTTP request supplied by a host transport. Body is read once for
@@ -112,7 +138,7 @@ type Input struct {
 
 // Query selects one collection. ResourceIDs contain original, decoded feature
 // IDs. Filter is a typed FES expression using original field names. BBox is in
-// CRS84. At most one of ResourceIDs, Filter or BBox is present.
+// CRS84. At most one of ResourceIDs, Filter, BBox or FilterExtension is present.
 type Query struct {
 	CollectionID string
 	ResourceIDs  []string
@@ -121,6 +147,8 @@ type Query struct {
 	StartIndex   uint64
 	Count        uint64
 	Hits         bool
+	// FilterExtension carries the requested alternative filter for the host to evaluate.
+	FilterExtension FilterExtension
 }
 
 // Feature is a host result. ID is a stable nonempty UTF-8 ID in the collection.
@@ -157,6 +185,8 @@ type Engine struct {
 	endpoint         string
 	pageEndpoint     string
 	pageParameters   int
+	pageFilter       func(context.Context, Query) (FilterExtension, error)
+	lowerPageKeys    bool
 	formats          []string
 	byIDPrefix       map[string]*featureType
 	namespace        string
@@ -166,6 +196,7 @@ type Engine struct {
 	defaultCount     uint64
 	maxCount         uint64
 	maxResponseBytes int
+	filterExtensions []string
 	xmlFilter        XMLFilterMapping
 	geoJSON          GeoJSONOptions
 	geoJSONID        func(context.Context, string, string) (string, error)
@@ -232,6 +263,10 @@ func New(cfg Config) (*Engine, error) {
 		xmlFilter: cfg.XMLFilter, geoJSON: cfg.GeoJSON, geoJSONID: cfg.GeoJSONID,
 		byName: make(map[string]*featureType, len(cfg.Collections)),
 	}
+	e.filterExtensions, err = filterExtensionNames(cfg.FilterExtensions)
+	if err != nil {
+		return nil, err
+	}
 	if err := e.configurePublication(cfg); err != nil {
 		return nil, err
 	}
@@ -240,6 +275,9 @@ func New(cfg Config) (*Engine, error) {
 	for _, collection := range cfg.Collections {
 		ft, err := newFeatureType(collection)
 		if err != nil {
+			return nil, err
+		}
+		if err := ft.configureRawFields(collection.RawGeoJSONFields, cfg.GeoJSON.RawFeatures); err != nil {
 			return nil, err
 		}
 		if ids[ft.id] || e.byName[ft.name] != nil {
@@ -256,6 +294,12 @@ func New(cfg Config) (*Engine, error) {
 		e.byName[ft.name] = ft
 	}
 	for _, ft := range e.types {
+		if name := ft.encodedIDCollection; name != "" {
+			if (name != ft.id && ids[name]) || (name != ft.name && e.byName[name] != nil) || e.byIDPrefix["f_"+name] != nil {
+				return nil, fmt.Errorf("conflicting WFS encoded ID collection %q", name)
+			}
+			e.byIDPrefix["f_"+name] = ft
+		}
 		if e.byIDPrefix[ft.geometryPrefix] != nil {
 			return nil, fmt.Errorf("conflicting WFS geometry and feature ID prefixes")
 		}
@@ -277,11 +321,14 @@ func (e *Engine) Handle(ctx context.Context, input Input) (*response.Plan, error
 		}
 		return plan, err
 	}
-	wire, _, err := readInput(ctx, input, e.limits)
+	staged, err := stage(ctx, input, e.limits, e.filterExtensions)
 	if err != nil {
 		return EncodeException(err, e.exceptionPolicy)
 	}
-	req, err := e.bindWire(ctx, wire, false)
+	if staged.invalidFilter {
+		return EncodeException(owscore.Invalid("FILTER"), e.exceptionPolicy)
+	}
+	req, err := e.bindWire(ctx, staged.route.wire, false)
 	if err != nil {
 		return EncodeException(err, e.exceptionPolicy)
 	}
@@ -330,10 +377,12 @@ type featureType struct {
 	label                         string
 	otherCRS                      []string
 	featurePrefix, geometryPrefix string
+	encodedIDCollection           string
 	publicFields                  map[string]string
 	dimensions                    int
 	fields                        []Field
 	byProperty                    map[string]Field
+	rawFields                     map[string]RawGeoJSONField
 }
 
 func newFeatureType(collection Collection) (*featureType, error) {

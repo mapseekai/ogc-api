@@ -21,17 +21,19 @@ type request struct {
 }
 
 type wireRequest struct {
-	values       map[string]string
-	typeNames    []qualifiedValue
-	namespaces   map[string]string
-	filter       *xmlNode
-	filterXML    string
-	bodyBytes    int
-	aliases      []qualifiedValue
-	ids          []string
-	bbox         []float64
-	count, start uint64
-	media        string
+	extension         FilterExtension
+	extensionConflict bool
+	values            map[string]string
+	typeNames         []qualifiedValue
+	namespaces        map[string]string
+	filter            *xmlNode
+	filterXML         string
+	bodyBytes         int
+	aliases           []qualifiedValue
+	ids               []string
+	bbox              []float64
+	count, start      uint64
+	media             string
 }
 
 type qualifiedValue struct {
@@ -91,7 +93,19 @@ func (e *Engine) bindWire(ctx context.Context, wire wireRequest, parsed bool) (r
 	return e.featureRequest(ctx, wire, types, parsed)
 }
 
-func readKVP(params kvp.Params) (wireRequest, error) {
+func allowedParameters(op string) []string {
+	allowed := []string{"SERVICE", "REQUEST", "VERSION"}
+	switch op {
+	case getCapabilities:
+		return append(allowed, "ACCEPTVERSIONS", "ACCEPTFORMATS", "SECTIONS")
+	case describeFeatureType:
+		return append(allowed, "TYPENAMES", "TYPENAME", "NAMESPACES", "OUTPUTFORMAT")
+	default:
+		return append(allowed, "TYPENAMES", "TYPENAME", "NAMESPACES", "COUNT", "STARTINDEX", "RESULTTYPE", "OUTPUTFORMAT", "SRSNAME", "FILTER", "RESOURCEID", "BBOX")
+	}
+}
+
+func readKVP(params kvp.Params, names []string) (wireRequest, error) {
 	values := make(map[string]string)
 	for key, all := range params.All() {
 		if len(all) != 1 || all[0] == "" {
@@ -103,36 +117,47 @@ func readKVP(params kvp.Params) (wireRequest, error) {
 	if err := checkBase(values); err != nil {
 		return wireRequest{}, err
 	}
-	allowed := []string{"SERVICE", "REQUEST", "VERSION"}
-	switch values["REQUEST"] {
-	case getCapabilities:
-		allowed = append(allowed, "ACCEPTVERSIONS", "ACCEPTFORMATS", "SECTIONS")
-	case describeFeatureType:
-		allowed = append(allowed, "TYPENAMES", "TYPENAME", "NAMESPACES", "OUTPUTFORMAT")
-	case getFeature:
-		allowed = append(allowed, "TYPENAMES", "TYPENAME", "NAMESPACES", "COUNT", "STARTINDEX", "RESULTTYPE", "OUTPUTFORMAT", "SRSNAME", "FILTER", "RESOURCEID", "BBOX")
-	}
+	allowed := allowedParameters(values["REQUEST"])
+	var extension FilterExtension
+	var extensionConflict bool
 	for key := range values {
-		if !slices.Contains(allowed, key) {
+		if slices.Contains(allowed, key) {
+			continue
+		}
+		if values["REQUEST"] != getFeature || !slices.Contains(names, key) || strings.TrimSpace(values[key]) == "" {
 			return wireRequest{}, owscore.Fail(owscore.InvalidParameter, "QUERY", "Unsupported WFS parameter")
 		}
+		if extension.Name != "" || extensionConflict {
+			extensionConflict = true
+			extension = FilterExtension{}
+			continue
+		}
+		extension = FilterExtension{Name: key, Value: values[key]}
 	}
 	namespaces, err := parseNamespaces(values["NAMESPACES"])
 	if err != nil {
 		return wireRequest{}, err
 	}
-	wire := wireRequest{values: values, typeNames: kvpNames(values["TYPENAMES"]), aliases: kvpNames(values["TYPENAME"]), namespaces: namespaces}
+	return wireRequest{
+		values: values, extension: extension, extensionConflict: extensionConflict, namespaces: namespaces,
+		typeNames: kvpNames(values["TYPENAMES"]), aliases: kvpNames(values["TYPENAME"]),
+	}, nil
+}
+
+func (w *wireRequest) readFilter() bool {
+	values := w.values
 	if rawFilter := strings.TrimSpace(values["FILTER"]); values["FILTER"] != "" {
 		if strings.HasPrefix(rawFilter, "(") && strings.HasSuffix(rawFilter, ")") {
 			rawFilter = strings.TrimSpace(rawFilter[1 : len(rawFilter)-1])
 		}
-		wire.filterXML = rawFilter
-		wire.filter, err = parseXML([]byte(rawFilter))
+		w.filterXML = rawFilter
+		var err error
+		w.filter, err = parseXML([]byte(rawFilter))
 		if err != nil {
-			return wireRequest{}, owscore.Invalid("FILTER")
+			return false
 		}
 	}
-	return wire, nil
+	return true
 }
 
 func (e *Engine) featureRequest(ctx context.Context, wire wireRequest, types []*featureType, parsed bool) (request, error) {
@@ -143,7 +168,10 @@ func (e *Engine) featureRequest(ctx context.Context, wire wireRequest, types []*
 	if len(types) == 1 {
 		ft = types[0]
 	}
-	query := Query{Count: e.defaultCount, StartIndex: wire.start}
+	if wire.extension.Name != "" && !slices.Contains(e.filterExtensions, wire.extension.Name) {
+		return request{}, owscore.Invalid("QUERY")
+	}
+	query := Query{Count: e.defaultCount, StartIndex: wire.start, FilterExtension: wire.extension}
 	params := wire.values
 	if params["COUNT"] != "" {
 		if wire.count > e.maxCount {

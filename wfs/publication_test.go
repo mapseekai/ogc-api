@@ -2,6 +2,7 @@ package wfs_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"io"
@@ -192,6 +193,167 @@ func TestPageEndpointBudgets(t *testing.T) {
 				t.Fatalf("published oversized continuation: %s", data)
 			}
 		})
+	}
+}
+
+func TestEncodedIDCollection(t *testing.T) {
+	const collection = "123.道路"
+	feature := fixtureFeature()
+	public := "f_" + collection + "." + base64.RawURLEncoding.EncodeToString([]byte(feature.ID))
+	var queries []wfs.Query
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		queries = append(queries, q)
+		return wfs.Page{NumberMatched: 1, Features: []wfs.Feature{feature}}, nil
+	})
+	cfg.Collections[0].Publication.EncodedIDCollection = collection
+	e, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := request(t, e, wfs.Input{Method: "GET", RawQuery: getRoads}, 200)
+	assertContains(t, data, `gml:id="`+public+`"`, `gml:id="g_`+public+`.0"`)
+	for _, input := range []wfs.Input{
+		{Method: "GET", RawQuery: parameters + "GetFeature&RESOURCEID=" + url.QueryEscape(public)},
+		post(getRoadsXML + fesPrefix + getRoadsQuery + `><f:Filter><f:ResourceId rid="` + public + `"/></f:Filter></wfs:Query></wfs:GetFeature>`),
+	} {
+		request(t, e, input, 200)
+		q := queries[len(queries)-1]
+		if q.CollectionID != "roads" || !reflect.DeepEqual(q.ResourceIDs, []string{feature.ID}) {
+			t.Fatal(q)
+		}
+	}
+	for _, raw := range []string{getRoads + "&RESOURCEID=" + public + "=", getRoads + "&RESOURCEID=f_stations.YQ", parameters + "GetFeature&TYPENAMES=transport:stations&RESOURCEID=" + public} {
+		request(t, e, wfs.Input{Method: "GET", RawQuery: raw}, 400)
+	}
+	if len(queries) != 3 {
+		t.Fatal(queries)
+	}
+}
+
+func TestEncodedIDCollisions(t *testing.T) {
+	for _, tc := range []struct{ name, other, prefix string }{
+		{"a:b", "", ""}, {"white space", "", ""}, {"stations", "", ""}, {"station-type", "", ""}, {"same", "same", ""}, {"id", "", "roads"},
+	} {
+		cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) { return wfs.Page{}, nil })
+		cfg.Collections[0].Publication = wfs.Publication{EncodedIDCollection: tc.name, FeatureIDPrefix: tc.prefix}
+		cfg.Collections[1].Publication = wfs.Publication{TypeName: "station-type", EncodedIDCollection: tc.other}
+		if _, err := wfs.New(cfg); err == nil {
+			t.Fatal(tc)
+		}
+	}
+}
+
+func TestPageFilter(t *testing.T) {
+	var calls int
+	var got wfs.Query
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		got = q
+		if q.StartIndex == 10 {
+			return wfs.Page{}, nil
+		}
+		if q.Hits {
+			return wfs.Page{NumberMatched: 3}, nil
+		}
+		return wfs.Page{NumberMatched: 3, Features: []wfs.Feature{fixtureFeature()}}, nil
+	})
+	cfg.PageEndpoint = "https://public.test/ogc?Tenant=roads"
+	cfg.LowercasePageKeys = true
+	cfg.FilterExtensions = []string{"cql_filter"}
+	cfg.PageFilter = func(_ context.Context, q wfs.Query) (wfs.FilterExtension, error) {
+		calls++
+		if q.CollectionID != "roads" || q.Filter == nil || q.Filter.Operator != cql2.IsNull {
+			t.Fatal(q)
+		}
+		text, err := cql2.EncodeText(*q.Filter, cql2.Options{Properties: map[string]cql2.Type{"label": cql2.String}})
+		return wfs.FilterExtension{Name: "cql_filter", Value: text}, err
+	}
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const filter = `><f:Filter><f:PropertyIsNull><f:ValueReference>label</f:ValueReference></f:PropertyIsNull></f:Filter></wfs:Query></wfs:GetFeature>`
+	input := post(getRoadsXML + fesPrefix + ` count="1" startIndex="1"` + getRoadsQuery + filter)
+	data, _ := request(t, engine, input, 200)
+	var page struct {
+		Next     string `xml:"next,attr"`
+		Previous string `xml:"previous,attr"`
+	}
+	if err := xml.Unmarshal(data, &page); err != nil {
+		t.Fatal(err)
+	}
+	for offset, link := range map[string]string{"0": page.Previous, "2": page.Next} {
+		u, err := url.Parse(link)
+		if err != nil || u.Host != "public.test" {
+			t.Fatal(link, err)
+		}
+		q := u.Query()
+		if q.Get("Tenant") != "roads" || q.Get("startindex") != offset || q.Get("count") != "1" || q.Get("cql_filter") != "label IS NULL" || q.Has("filter") || q.Has("FILTER") || q.Get("typenames") != "transport:roads" {
+			t.Fatal(q)
+		}
+		q.Del("Tenant")
+		request(t, engine, wfs.Input{Method: "GET", RawQuery: q.Encode()}, 200)
+		if got.Filter != nil || got.FilterExtension.Name != "CQL_FILTER" || got.FilterExtension.Value != "label IS NULL" || strconv.FormatUint(got.StartIndex, 10) != offset {
+			t.Fatal(got)
+		}
+	}
+	request(t, engine, post(getRoadsXML+fesPrefix+` startIndex="10"`+getRoadsQuery+filter), 200)
+	request(t, engine, post(getRoadsXML+fesPrefix+` resultType="hits"`+getRoadsQuery+filter), 200)
+	if calls != 1 {
+		t.Fatal(calls)
+	}
+}
+
+func TestPageFilterValidation(t *testing.T) {
+	cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+		return wfs.Page{Features: []wfs.Feature{fixtureFeature()}, NumberMatched: 2}, nil
+	})
+	cfg.FilterExtensions = []string{"cql_filter"}
+	for _, ext := range []wfs.FilterExtension{
+		{Name: "Next", Value: "https://untrusted.test"},
+		{Name: "startindex", Value: "12"},
+		{Name: "cql_filter", Value: ""},
+		{Name: "cql_filter", Value: "   "},
+		{Name: "cql_filter", Value: "bad\rname"},
+		{Name: "cql_filter", Value: "A & B+#?"},
+	} {
+		cfg.PageFilter = func(context.Context, wfs.Query) (wfs.FilterExtension, error) { return ext, nil }
+		e, err := wfs.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status := 500
+		if ext.Value == "A & B+#?" {
+			status = 200
+		}
+		body, _ := request(t, e, post(getRoadsXML+fesPrefix+getRoadsQuery+`><f:Filter><f:PropertyIsNull><f:ValueReference>label</f:ValueReference></f:PropertyIsNull></f:Filter></wfs:Query></wfs:GetFeature>`), status)
+		if status == 200 {
+			assertContains(t, body, `cql_filter=A+%26+B%2B%23%3F`)
+		} else if strings.Contains(string(body), "gml:id") {
+			t.Fatal(string(body))
+		}
+	}
+	cfg.PageEndpoint = "https://public.test/?Cql_Filter=foo"
+	if _, err := wfs.New(cfg); err == nil {
+		t.Fatal("accepted fixed filter")
+	}
+}
+
+func TestPageFilterBudget(t *testing.T) {
+	cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+		return wfs.Page{Features: []wfs.Feature{fixtureFeature()}, NumberMatched: 2}, nil
+	})
+	cfg.FilterExtensions = []string{"cql_filter"}
+	cfg.Limits.MaxQueryBytes = 512
+	cfg.PageFilter = func(context.Context, wfs.Query) (wfs.FilterExtension, error) {
+		return wfs.FilterExtension{Name: "cql_filter", Value: strings.Repeat("&", 180)}, nil
+	}
+	e, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := request(t, e, post(getRoadsXML+fesPrefix+getRoadsQuery+`><f:Filter><f:PropertyIsNull><f:ValueReference>label</f:ValueReference></f:PropertyIsNull></f:Filter></wfs:Query></wfs:GetFeature>`), 200)
+	if strings.Contains(string(body), "next=") {
+		t.Fatal(string(body))
 	}
 }
 

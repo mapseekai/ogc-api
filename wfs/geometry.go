@@ -33,7 +33,7 @@ func (o *ordinate) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func decodeGeometry(raw json.RawMessage, dimensions, depth int) (geometry, error) {
+func decodeGeometry(raw json.RawMessage, dimensions, depth int, allowEmptyPoint bool) (geometry, error) {
 	if raw == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return geometry{}, nil
 	}
@@ -49,7 +49,7 @@ func decodeGeometry(raw json.RawMessage, dimensions, depth int) (geometry, error
 		if object["geometries"] != nil {
 			return geometry{}, fmt.Errorf("unexpected GeoJSON geometries member")
 		}
-		return decodeCoordinates(kind, object["coordinates"], dimensions)
+		return decodeCoordinates(kind, object["coordinates"], dimensions, allowEmptyPoint)
 	}
 	var children []json.RawMessage
 	if object["coordinates"] != nil || json.Unmarshal(object["geometries"], &children) != nil || children == nil {
@@ -57,7 +57,7 @@ func decodeGeometry(raw json.RawMessage, dimensions, depth int) (geometry, error
 	}
 	shape := geometry{name: "MultiGeometry", members: make([]geometry, 0, len(children))}
 	for _, child := range children {
-		member, err := decodeGeometry(child, dimensions, depth+1)
+		member, err := decodeGeometry(child, dimensions, depth+1, false)
 		if err != nil {
 			return geometry{}, err
 		}
@@ -69,12 +69,18 @@ func decodeGeometry(raw json.RawMessage, dimensions, depth int) (geometry, error
 	return shape, nil
 }
 
-func decodeCoordinates(kind string, raw json.RawMessage, dimensions int) (geometry, error) {
+func decodeCoordinates(kind string, raw json.RawMessage, dimensions int, allowEmptyPoint bool) (geometry, error) {
 	shape := geometry{name: kind}
 	switch kind {
 	case "Point":
 		var position []ordinate
-		if err := json.Unmarshal(raw, &position); err != nil || !validPosition(position, dimensions) {
+		if err := json.Unmarshal(raw, &position); err != nil {
+			return geometry{}, fmt.Errorf("invalid GeoJSON point")
+		}
+		if allowEmptyPoint && position != nil && len(position) == 0 {
+			return shape, nil
+		}
+		if !validPosition(position, dimensions) {
 			return geometry{}, fmt.Errorf("invalid GeoJSON point")
 		}
 		shape.positions = [][]ordinate{position}
@@ -105,7 +111,7 @@ func decodeCoordinates(kind string, raw json.RawMessage, dimensions int) (geomet
 		}
 		shape.members = make([]geometry, 0, len(children))
 		for _, child := range children {
-			member, err := decodeCoordinates(memberKind, child, dimensions)
+			member, err := decodeCoordinates(memberKind, child, dimensions, false)
 			if err != nil {
 				return geometry{}, err
 			}

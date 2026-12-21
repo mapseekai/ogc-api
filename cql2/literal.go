@@ -90,6 +90,14 @@ func ParseNumberLiteral(raw string) (Literal, error) {
 	return Literal{Type: Number, Number: json.Number(strings.Clone(normalized))}, nil
 }
 
+func scalarNumber(raw string, preserve bool) (Literal, error) {
+	value, err := ParseNumberLiteral(raw)
+	if err == nil && preserve {
+		value.NumberSpelling = strings.Clone(raw)
+	}
+	return value, err
+}
+
 func instantLiteral(typ Type, raw string) (Literal, error) {
 	if !validInstantText(typ, raw) {
 		return Literal{}, classified(ErrType, "temporal literal syntax or precision")

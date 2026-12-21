@@ -27,14 +27,14 @@ type TypeName struct{ Prefix, Local, Namespace string }
 // owned by the caller. Parse checks syntax and limits. Catalog-dependent
 // checks, including typed FES comparisons, take place in Engine.HandleParsed.
 func Parse(ctx context.Context, input Input, limits owscore.Limits) (ParsedRequest, error) {
-	wire, params, err := readInput(ctx, input, limits)
+	staged, err := Stage(ctx, input, limits)
 	if err != nil {
 		return ParsedRequest{}, err
 	}
-	return wire.finish(ctx, limits, params)
+	return staged.Validate(ctx)
 }
 
-func readInput(ctx context.Context, input Input, limits owscore.Limits) (wireRequest, kvp.Params, error) {
+func readInput(ctx context.Context, input Input, limits owscore.Limits, names []string) (wireRequest, kvp.Params, error) {
 	if err := ctx.Err(); err != nil {
 		return wireRequest{}, kvp.Params{}, err
 	}
@@ -44,7 +44,7 @@ func readInput(ctx context.Context, input Input, limits owscore.Limits) (wireReq
 		if err != nil {
 			return wireRequest{}, kvp.Params{}, err
 		}
-		wire, err := readKVP(params)
+		wire, err := readKVP(params, names)
 		return wire, params, err
 	case http.MethodPost:
 		if err := limits.Validate(); err != nil {
@@ -61,12 +61,20 @@ func readInput(ctx context.Context, input Input, limits owscore.Limits) (wireReq
 // Bound the raw query before decoding. Limits apply to decoded bytes and
 // separators. Items preserves list boundaries. Use Value for scalar fields.
 func ParseDecoded(ctx context.Context, fields []kvp.DecodedParameter, limits owscore.Limits) (ParsedRequest, error) {
-	if err := ctx.Err(); err != nil {
+	staged, err := StageDecoded(ctx, fields, limits)
+	if err != nil {
 		return ParsedRequest{}, err
+	}
+	return staged.Validate(ctx)
+}
+
+func readDecoded(ctx context.Context, fields []kvp.DecodedParameter, limits owscore.Limits) (kvp.Params, error) {
+	if err := ctx.Err(); err != nil {
+		return kvp.Params{}, err
 	}
 	params, err := kvp.FromDecodedWithMultilineValue(fields, limits, "FILTER")
 	if err != nil {
-		return ParsedRequest{}, err
+		return kvp.Params{}, err
 	}
 	// A literal comma inside a name, version, coordinate or ID cannot become
 	// another selector when represented in a WFS continuation URL.
@@ -79,24 +87,20 @@ func ParseDecoded(ctx context.Context, fields []kvp.DecodedParameter, limits ows
 		case "NAMESPACES":
 			for _, item := range field.Items {
 				if ns, err := parseNamespaces(item); err != nil || len(ns) != 1 {
-					return ParsedRequest{}, owscore.Invalid(key)
+					return kvp.Params{}, owscore.Invalid(key)
 				}
 			}
 		case "TYPENAMES", "TYPENAME", "RESOURCEID", "BBOX", "ACCEPTVERSIONS", "ACCEPTFORMATS", "SECTIONS":
 			for _, item := range field.Items {
 				if strings.TrimSpace(item) == "" || strings.ContainsRune(item, ',') {
-					return ParsedRequest{}, owscore.Invalid(key)
+					return kvp.Params{}, owscore.Invalid(key)
 				}
 			}
 		default:
-			return ParsedRequest{}, owscore.Invalid(key)
+			return kvp.Params{}, owscore.Invalid(key)
 		}
 	}
-	wire, err := readKVP(params)
-	if err != nil {
-		return ParsedRequest{}, err
-	}
-	return wire.finish(ctx, limits, params)
+	return params, nil
 }
 
 // Operation returns GetCapabilities, DescribeFeatureType or GetFeature.
@@ -238,14 +242,19 @@ func (w *wireRequest) validate(limits owscore.Limits, maxCount uint64) error {
 	if w.media == "" {
 		return owscore.Invalid("OUTPUTFORMAT")
 	}
-	if params["RESOURCEID"] != "" && w.filter != nil || params["BBOX"] != "" && (params["RESOURCEID"] != "" || w.filter != nil) {
+	selectors := 0
+	for _, present := range []bool{params["RESOURCEID"] != "", w.filter != nil, params["BBOX"] != "", w.extension.Name != ""} {
+		if present {
+			selectors++
+		}
+	}
+	if selectors > 1 || w.extensionConflict {
 		return owscore.Fail(owscore.InvalidParameter, "FILTER", "Use a single selection parameter")
 	}
 	if raw := params["RESOURCEID"]; raw != "" {
-		w.ids = strings.Split(raw, ",")
-		for i, id := range w.ids {
-			w.ids[i] = strings.TrimSpace(id)
-			if w.ids[i] == "" {
+		w.ids = resourceIDList(raw)
+		for _, id := range w.ids {
+			if id == "" {
 				return owscore.Invalid("RESOURCEID")
 			}
 		}

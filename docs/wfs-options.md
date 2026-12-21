@@ -21,3 +21,41 @@ The raw Feature must have a string or number `id` that matches the Reader's ID. 
 The encoder retains the original ID type, numeric spelling, and public extra members. It compacts whitespace and applies JSON string escaping. The engine validates the entire page and emits an exception for an invalid result. `GeoJSON.MaxFeatureBytes` bounds each preserved feature, including input whitespace and output escaping. A zero value uses `MaxResponseBytes`, which also bounds the complete collection.
 
 Set `Config.GeoJSON.OmitLinks` to omit the GeoJSON collection's pagination links. The engine generates counts and timestamps in both modes. Hits and zero-count requests return an empty `features` array. The zero-valued options use generated WFS feature IDs, encoded properties, and pagination links.
+
+## Authorize before checking selectors
+
+Use [Stage or StageDecoded](../wfs/stage.go) when a denied request must receive the host's authorization response even if the selector is invalid.
+
+1. Call `wfs.Stage(ctx, input, limits, "cql_filter")` or pass ordered decoded fields to `StageDecoded`. Bound the original wire bytes before decoding. The first stage checks the envelope, duplicate keys, parameter names and limits. A malformed XML envelope can fail here.
+2. Inspect `Operation()`, `TypeNames()`, `Namespaces()` and `ResourceIDs()` as untrusted hints. Authorize the caller and select a restricted catalog. Stop here for a denied request.
+3. Call `staged.Validate(ctx)`, then `engine.HandleParsed(ctx, parsed)`. The engine binds fields to that catalog. Neither step reads the body again. Finish each response plan.
+
+Declare the same extension names in `Config.FilterExtensions`. The host must validate and apply the filter. A Reader receives the uppercase name and decoded value in `Query.FilterExtension`. Only one of a host filter, FILTER, BBOX or RESOURCEID may be present. The original `Parse` and `ParseDecoded` accept standard parameters only.
+
+## Public IDs and filtered paging
+
+Set `Publication.EncodedIDCollection` to a stable public collection token. For example, token `001abc` and Reader ID `42` produce `f_001abc.NDI`. The suffix uses unpadded base64url. Use that ID for RESOURCEID or FES ResourceId. The token replaces the public type name in generated IDs. It cannot overlap another collection's ID, type name or token, or be combined with `FeatureIDPrefix`.
+
+Use `Config.PageFilter` to translate a bound FES predicate into an equivalent declared extension for both paging links. For example, return `wfs.FilterExtension{Name: "cql_filter", Value: text}` where text is the expression your Reader evaluated. A zero result keeps FILTER. The engine controls the destination, offsets and query budget. `LowercasePageKeys` applies only to generated keys. The host must consume fixed PageEndpoint parameters before dispatch.
+
+## Separate numeric input and output
+
+Set `Field.FilterType` to Number on a String field to accept numeric comparisons while returning text such as `"NaN"`. For a Number field, `ExactNumberOutput` accepts bounded JSON numbers such as `1e400` and preserves their tokens in GML and typed GeoJSON. The XSD remains xsd:double. Clients that convert to float64 can still lose precision or overflow.
+
+Enable `XMLFilter.PreserveNumberSpelling` for FES and `cql2.Options.PreserveNumberSpelling` for Text output to retain tokens such as `-1E-400`. The FES option implies exact conversion. `Literal.Number` remains authoritative. The encoder checks the spelling against that value and the target grammar. Set `ExplicitLogicalGrouping` to parenthesize nested logical operations. Dialect conversion stays with the host.
+
+## Declare a raw GeoJSON projection
+
+Set `GeoJSON.RawFeatures` and supply only the Reader ID and original Feature. A nil `Collection.RawGeoJSONFields` inherits the collection fields. An explicit map replaces them. An empty map allows no properties.
+
+```go
+cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{
+	AllowArrayProperties: true, AllowEmptyPoint: true, AllowMixedDimensions: true,
+}
+collection.RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
+	"tags": {ArrayElementType: cql2.Integer},
+	"big":  {Type: cql2.Integer},
+}
+```
+
+This example accepts integer arrays under tags and preserves large integers under big. A top-level Point with `coordinates: []` is allowed independently of null geometry. Undeclared properties, nested arrays and invalid rows fail the entire page. The projection does not change the XSD, GML or filter fields.

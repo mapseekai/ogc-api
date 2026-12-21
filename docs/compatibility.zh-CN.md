@@ -100,6 +100,8 @@ WMS 1.0.0 在 `EXCEPTIONS=WMS_XML` 时返回 `WMTException`，默认图像异常
 | [wfs.New](../wfs/engine.go) | 声明应用命名空间、集合和字段。Reader 按条件查询，返回当前页和匹配总数。 | GetFeature 每次查询一种要素类型。坐标采用 CRS84 或 CRS84h。hits 仅返回总数。 |
 | [wcs.New](../wcs/service.go) | 发布原生网格和格式。Reader 按窗口读取、重采样并编码。 | 二维北向上网格。EPSG:4326 经度在前。尺寸参数使用 `WIDTH` 和 `HEIGHT`，或 `RESX` 和 `RESY`。 |
 
+如需在校验选择器之前完成授权，使用 `wfs.Stage` 或 `wfs.StageDecoded`。公开 ID、扩展过滤、分页和原始 GeoJSON 属性配置见 [WFS 接入说明](wfs-options.zh-CN.md)。
+
 使用 `wfs.Parse` 读取 GET 或 POST 请求，或用 `wfs.ParseDecoded` 读取按原顺序解码的 GET 参数。两者都无需目录。宿主在解码前限制请求大小，列表参数通过 `kvp.DecodedParameter.Items` 提供。检查 `Operation()`、`TypeNames()`、`ResourceIDs()`、`BBox()` 和 `FilterXML()` 后选择有权限的目录。这些选择器来自客户端。DescribeFeatureType 的类型名列表为空时，可能请求全部可见类型。
 
 将请求交给已授权引擎的 `Engine.HandleParsed`。它会检查引擎限制、解析名称并按字段类型绑定筛选条件，无需重读请求体。每份响应都需要单独调用 `Finish`。如果宿主已有授权引擎，仍可直接使用 `Engine.Handle`。

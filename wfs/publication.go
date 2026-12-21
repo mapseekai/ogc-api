@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/internal/xmlutil"
 	"github.com/mapseekai/ogc-api/kvp"
 )
@@ -27,6 +28,11 @@ type Publication struct {
 	// must be an NCName. GeometryIDPrefix publishes prefix.FeatureID.index.
 	// Prefixes cannot contain dots or start with f_ or g_.
 	FeatureIDPrefix, GeometryIDPrefix string
+	// EncodedIDCollection replaces the type name in f_<name>.<encoded ID>.
+	// The suffix remains the canonical unpadded base64url of the Reader ID.
+	// The complete ID must be an NCName. The collection token cannot refer
+	// to another collection or be combined with FeatureIDPrefix.
+	EncodedIDCollection string
 	// CRS and OtherCRS are equivalent labels for the declared dimension.
 	// They do not request coordinate conversion or change axis order.
 	CRS                string
@@ -53,6 +59,12 @@ func (ft *featureType) publish(p Publication) error {
 		}
 	}
 	ft.featurePrefix, ft.geometryPrefix = p.FeatureIDPrefix, p.GeometryIDPrefix
+	if name := p.EncodedIDCollection; name != "" {
+		if p.FeatureIDPrefix != "" || !validID(name) || !ncName.MatchString("f_"+name) {
+			return fmt.Errorf("invalid WFS encoded ID collection %q", name)
+		}
+		ft.encodedIDCollection = name
+	}
 	ft.label = ft.crs
 	if p.CRS != "" {
 		if !sameCRS(p.CRS, ft.crs) {
@@ -73,6 +85,12 @@ func (ft *featureType) publish(p Publication) error {
 	for _, field := range ft.fields {
 		if !validID(field.Name) || schemaType(field.Type) == "" {
 			return fmt.Errorf("invalid field %q in collection %q", field.Name, ft.id)
+		}
+		if field.ExactNumberOutput && field.Type != cql2.Number {
+			return fmt.Errorf("exact number output requires a Number field %q", field.Name)
+		}
+		if field.FilterType != "" && schemaType(field.FilterType) == "" {
+			return fmt.Errorf("invalid filter type for field %q in collection %q", field.Name, ft.id)
 		}
 		name, alias := p.FieldNames[field.Name]
 		if alias {
@@ -109,6 +127,7 @@ func (e *Engine) configurePublication(cfg Config) error {
 		}
 		e.formats = append(e.formats, format)
 	}
+	e.pageFilter, e.lowerPageKeys = cfg.PageFilter, cfg.LowercasePageKeys
 	e.pageEndpoint = e.endpoint
 	if cfg.PageEndpoint != "" {
 		u, err := url.Parse(cfg.PageEndpoint)
@@ -123,6 +142,9 @@ func (e *Engine) configurePublication(cfg Config) error {
 			e.pageParameters = 1 + strings.Count(u.RawQuery, "&")
 		}
 		for name := range params.All() {
+			if slices.Contains(e.filterExtensions, name) {
+				return fmt.Errorf("WFS page endpoint cannot fix %s", name)
+			}
 			switch name {
 			case "SERVICE", "VERSION", "REQUEST", "TYPENAME", "TYPENAMES", "NAMESPACES", "COUNT", "STARTINDEX", "RESULTTYPE", "OUTPUTFORMAT", "SRSNAME", "FILTER", "RESOURCEID", "BBOX", "ACCEPTVERSIONS", "ACCEPTFORMATS", "SECTIONS":
 				return fmt.Errorf("WFS page endpoint cannot fix %s", name)

@@ -21,3 +21,41 @@
 编码器保留原始 ID 的类型、数字的写法和公开的扩展字段，并压缩空白、转义 JSON 字符串。引擎校验整页后再返回响应，发现无效要素时返回异常。`GeoJSON.MaxFeatureBytes` 限制每个保留要素的字节数，计入输入空白和输出转义。零值采用 `MaxResponseBytes`，后者也限制整个集合。
 
 开启 `Config.GeoJSON.OmitLinks` 可省略 GeoJSON 集合的分页链接。两种模式下，引擎均生成计数和时间戳。`hits` 和零数量请求返回空的 `features` 数组。配置为零值时，引擎生成 WFS 要素 ID、编码属性并提供分页链接。
+
+## 在校验选择器之前授权
+
+当请求同时存在权限问题与选择器错误，且宿主需要优先返回授权结果时，使用 [Stage 或 StageDecoded](../wfs/stage.go)。
+
+1. 调用 `wfs.Stage(ctx, input, limits, "cql_filter")`，或将解码后的参数按原顺序传给 `StageDecoded`。宿主须在解码前限制原始字节数。第一阶段检查请求结构、重复键、参数名和预算。XML 结构错误可能在此处返回。
+2. 将 `Operation()`、`TypeNames()`、`Namespaces()` 和 `ResourceIDs()` 视为未经验证的路由信息。宿主完成授权并选择受限目录。拒绝访问时直接返回。
+3. 调用 `staged.Validate(ctx)`，再用 `engine.HandleParsed(ctx, parsed)` 绑定目录并执行。两步都不会重读请求体。每份响应计划都需要调用 Finish。
+
+在 `Config.FilterExtensions` 中声明相同的扩展参数名。宿主负责校验并执行扩展过滤条件。Reader 通过 `Query.FilterExtension` 获取大写参数名和已解码的值。宿主过滤、FILTER、BBOX 和 RESOURCEID 只能出现一项。原有 `Parse` 和 `ParseDecoded` 只接受标准参数。
+
+## 公开 ID 和带过滤条件的分页
+
+将 `Publication.EncodedIDCollection` 设为稳定的公开集合标识。例如集合标识 `001abc` 和 Reader ID `42` 生成 `f_001abc.NDI`。后缀采用不带填充的 base64url 编码。该 ID 可用于 RESOURCEID 和 FES ResourceId 查询。标识替换生成 ID 中的公开类型名，不能与其他集合的 ID、类型名或标识重叠，也不能与 `FeatureIDPrefix` 同时设置。
+
+通过 `Config.PageFilter` 把绑定后的 FES 条件转换成前后页链接使用的等价扩展参数。例如，将 Reader 实际执行的表达式放入 `wfs.FilterExtension{Name: "cql_filter", Value: text}` 后返回。返回零值可保留 FILTER。引擎控制目标地址、偏移和查询预算。`LowercasePageKeys` 只转换生成的键名。宿主须先处理 PageEndpoint 中的固定参数。
+
+## 分别指定数值输入和输出
+
+将 String 字段的 `Field.FilterType` 设为 Number，可在过滤时使用数值比较，在输出时保留 `"NaN"` 等文本。对 Number 字段启用 `ExactNumberOutput` 后，GML 和类型化 GeoJSON 可以原样输出 `1e400` 等通过预算校验的 JSON 数字。XSD 仍声明 xsd:double。客户端若转为 float64，仍可能损失精度或溢出。
+
+在 FES 端启用 `XMLFilter.PreserveNumberSpelling`，在 Text 编码端启用 `cql2.Options.PreserveNumberSpelling`，可保留 `-1E-400` 等数字的原始写法。前者同时启用精确转换。数值以 `Literal.Number` 为准，编码器会核对原始写法与数值是否匹配，并校验目标语法。启用 `ExplicitLogicalGrouping` 可为嵌套逻辑运算加括号。数据库方言转换仍由宿主负责。
+
+## 声明原始 GeoJSON 属性
+
+启用 `GeoJSON.RawFeatures` 后，只需提供 Reader ID 和原始 Feature。`Collection.RawGeoJSONFields` 为 nil 时沿用集合字段。显式传入的映射替换整套字段声明，空映射不允许任何属性。
+
+```go
+cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{
+	AllowArrayProperties: true, AllowEmptyPoint: true, AllowMixedDimensions: true,
+}
+collection.RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
+	"tags": {ArrayElementType: cql2.Integer},
+	"big":  {Type: cql2.Integer},
+}
+```
+
+此配置允许 tags 为整数数组，big 为大整数。顶层 Point 的 `coordinates: []` 与 null 几何分别控制。未声明的属性、嵌套数组和非法要素都会使整页失败。该配置不改变 XSD、GML 或过滤字段。

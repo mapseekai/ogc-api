@@ -100,6 +100,8 @@ Build a separate endpoint for each authorized catalog. Both packages return a re
 | [wfs.New](../wfs/engine.go) | Declare the application namespace, collections, and fields. The Reader evaluates the selection and returns a page with a total. | One feature type per GetFeature query. Use CRS84 or CRS84h coordinates. Send zero features for hits. |
 | [wcs.New](../wcs/service.go) | Publish a native grid and formats. The Reader reads, resamples, and encodes the requested window. | Two-dimensional north-up grids. Use longitude first for EPSG:4326. Choose `WIDTH` and `HEIGHT` or `RESX` and `RESY`. |
 
+Use `wfs.Stage` or `wfs.StageDecoded` to authorize before selector validation. See [WFS integration options](wfs-options.md) for public IDs, filter extensions, paging and raw GeoJSON fields.
+
 Use `wfs.Parse` for GET or POST and `wfs.ParseDecoded` for ordered GET parameters. Neither requires a catalog. Limit the wire size before decoding and pass `kvp.DecodedParameter.Items` for lists. Check `Operation()`, `TypeNames()`, `ResourceIDs()`, `BBox()` and `FilterXML()` to select a permitted catalog. Treat these selectors as untrusted input. An empty list of type names can mean all visible types for DescribeFeatureType.
 
 Pass the request to `Engine.HandleParsed` on the authorized engine. It checks the engine limits, resolves names and binds typed filters without reading the body again. Each response plan needs its own `Finish` call. Use `Engine.Handle` when the authorized engine is already available.
