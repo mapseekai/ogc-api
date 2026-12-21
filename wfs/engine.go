@@ -68,6 +68,10 @@ type Config struct {
 	MaxCount     uint64
 	// MaxResponseBytes defaults to 32 MiB and bounds a complete feature response.
 	MaxResponseBytes int
+	// FilterExtensions lists scalar GET parameters that the Reader accepts as
+	// alternatives to FILTER, BBOX and RESOURCEID. The Reader must validate and
+	// apply them. New copies the names. The default accepts no extensions.
+	FilterExtensions []string
 	// XMLFilter maps selected FES references before the Reader is called.
 	XMLFilter XMLFilterMapping
 	// GeoJSON controls the application/geo+json representation of GetFeature.
@@ -124,7 +128,7 @@ type Input struct {
 
 // Query selects one collection. ResourceIDs contain original, decoded feature
 // IDs. Filter is a typed FES expression using original field names. BBox is in
-// CRS84. At most one of ResourceIDs, Filter or BBox is present.
+// CRS84. At most one of ResourceIDs, Filter, BBox or FilterExtension is present.
 type Query struct {
 	CollectionID string
 	ResourceIDs  []string
@@ -133,6 +137,8 @@ type Query struct {
 	StartIndex   uint64
 	Count        uint64
 	Hits         bool
+	// FilterExtension carries the requested alternative filter for the host to evaluate.
+	FilterExtension FilterExtension
 }
 
 // Feature is a host result. ID is a stable nonempty UTF-8 ID in the collection.
@@ -178,6 +184,7 @@ type Engine struct {
 	defaultCount     uint64
 	maxCount         uint64
 	maxResponseBytes int
+	filterExtensions []string
 	xmlFilter        XMLFilterMapping
 	geoJSON          GeoJSONOptions
 	geoJSONID        func(context.Context, string, string) (string, error)
@@ -244,6 +251,10 @@ func New(cfg Config) (*Engine, error) {
 		xmlFilter: cfg.XMLFilter, geoJSON: cfg.GeoJSON, geoJSONID: cfg.GeoJSONID,
 		byName: make(map[string]*featureType, len(cfg.Collections)),
 	}
+	e.filterExtensions, err = filterExtensionNames(cfg.FilterExtensions)
+	if err != nil {
+		return nil, err
+	}
 	if err := e.configurePublication(cfg); err != nil {
 		return nil, err
 	}
@@ -292,11 +303,14 @@ func (e *Engine) Handle(ctx context.Context, input Input) (*response.Plan, error
 		}
 		return plan, err
 	}
-	wire, _, err := readInput(ctx, input, e.limits)
+	staged, err := stage(ctx, input, e.limits, e.filterExtensions)
 	if err != nil {
 		return EncodeException(err, e.exceptionPolicy)
 	}
-	req, err := e.bindWire(ctx, wire, false)
+	if staged.invalidFilter {
+		return EncodeException(owscore.Invalid("FILTER"), e.exceptionPolicy)
+	}
+	req, err := e.bindWire(ctx, staged.route.wire, false)
 	if err != nil {
 		return EncodeException(err, e.exceptionPolicy)
 	}
