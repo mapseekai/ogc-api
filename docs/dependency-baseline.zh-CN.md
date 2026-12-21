@@ -90,7 +90,7 @@ go test -run='^$' -fuzz='^FuzzParseQuery$' -fuzztime=100000x -parallel=2 ./featu
 
 ## 复现消费者构建
 
-Gin 和 Fiber 示例模块均依赖 `github.com/mapseekai/ogc-api@v0.2.3`，并在 `go.sum` 中保留该版本校验和。默认情况下，`go.work` 将该版本映射到本地源码。在仓库根目录运行以下命令可验证用户下载到的已发布版本。
+Gin 和 Fiber 示例模块均依赖 `github.com/mapseekai/ogc-api@v0.2.4`，并在 `go.sum` 中保留该版本校验和。默认情况下，`go.work` 将该版本映射到本地源码。在仓库根目录运行以下命令可验证用户下载到的已发布版本。
 
 ```sh
 GOWORK=off CGO_ENABLED=0 go test -count=1 ./...
