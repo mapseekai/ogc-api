@@ -46,6 +46,12 @@ type Config struct {
 	ExceptionPolicy exception.Policy
 	// Endpoint is a public absolute HTTP(S) URL without credentials, query or fragment.
 	Endpoint string
+	// PageEndpoint optionally replaces Endpoint for pagination. The host
+	// must consume fixed non-WFS query fields before parsing a page request.
+	PageEndpoint string
+	// OutputFormats restricts GetFeature to GML32 and/or common.GeoJSON.
+	// Nil enables both. GML32 remains the default for requests without a format.
+	OutputFormats []string
 	// Namespace is the single application namespace used for all collections.
 	Namespace string
 	// Prefix defaults to "app".
@@ -66,10 +72,15 @@ type Config struct {
 	XMLFilter XMLFilterMapping
 	// GeoJSON controls the application/geo+json representation of GetFeature.
 	GeoJSON GeoJSONOptions
+	// GeoJSONID maps a Reader ID to its stable public GeoJSON ID. It must be
+	// safe for concurrent calls and must not map different IDs to the same
+	// value. Raw and preserved features must already contain this public ID.
+	// The callback does not change GML, queries or ResourceId resolution.
+	GeoJSONID func(ctx context.Context, collectionID, readerID string) (string, error)
 }
 
 // Collection describes a host collection and the fields published in its XSD.
-// The published element name is XMLName(ID). Bounds, if supplied, are two
+// The default element name is XMLName(ID). Bounds, if supplied, are two
 // longitude/latitude corners ordered west, south, east, north in CRS84.
 type Collection struct {
 	ID       string
@@ -78,7 +89,8 @@ type Collection struct {
 	Bounds   []float64
 	Fields   []Field
 	// Dimensions is 2 (the default when omitted) for CRS84 or 3 for CRS84h.
-	Dimensions int
+	Dimensions  int
+	Publication Publication
 }
 
 // Field names a nullable scalar property using its original host name. String,
@@ -119,9 +131,9 @@ type Feature struct {
 	ID         string
 	Geometry   json.RawMessage
 	Properties map[string]json.RawMessage
-	// GeoJSON is the complete original Feature for GeoJSONOptions.PreserveFeatures.
-	// Its ID, geometry, and properties must match the other fields. The reader
-	// transfers ownership of these bytes with the page.
+	// GeoJSON is the complete original Feature. With PreserveFeatures the
+	// geometry and properties must match the separate fields. With RawFeatures
+	// supply only ID and GeoJSON. The reader transfers ownership with the page.
 	GeoJSON json.RawMessage
 }
 
@@ -143,6 +155,10 @@ type Reader func(context.Context, Query) (Page, error)
 type Engine struct {
 	exceptionPolicy  exception.Policy
 	endpoint         string
+	pageEndpoint     string
+	pageParameters   int
+	formats          []string
+	byIDPrefix       map[string]*featureType
 	namespace        string
 	prefix           string
 	reader           Reader
@@ -152,6 +168,7 @@ type Engine struct {
 	maxResponseBytes int
 	xmlFilter        XMLFilterMapping
 	geoJSON          GeoJSONOptions
+	geoJSONID        func(context.Context, string, string) (string, error)
 	types            []*featureType
 	byName           map[string]*featureType
 	capabilities     []byte
@@ -194,6 +211,16 @@ func New(cfg Config) (*Engine, error) {
 	if cfg.MaxResponseBytes == 0 {
 		cfg.MaxResponseBytes = 32 << 20
 	}
+	if cfg.GeoJSON.MaxFeatureBytes == 0 {
+		cfg.GeoJSON.MaxFeatureBytes = cfg.MaxResponseBytes
+	}
+	if cfg.GeoJSON.RawFeatures != nil {
+		if cfg.GeoJSON.PreserveFeatures {
+			return nil, fmt.Errorf("RawFeatures and PreserveFeatures are mutually exclusive")
+		}
+		policy := *cfg.GeoJSON.RawFeatures
+		cfg.GeoJSON.RawFeatures = &policy
+	}
 	limits := cfg.Limits.Defaults()
 	if cfg.Reader == nil || len(cfg.Collections) == 0 || len(cfg.Collections) > limits.MaxLayers {
 		return nil, fmt.Errorf("WFS requires a reader and a nonempty collection catalog within the configured limit")
@@ -202,19 +229,36 @@ func New(cfg Config) (*Engine, error) {
 		exceptionPolicy: cfg.ExceptionPolicy,
 		endpoint:        endpoint.String(), namespace: cfg.Namespace, prefix: cfg.Prefix, reader: cfg.Reader, limits: limits,
 		defaultCount: cfg.DefaultCount, maxCount: cfg.MaxCount, maxResponseBytes: cfg.MaxResponseBytes,
-		xmlFilter: cfg.XMLFilter, geoJSON: cfg.GeoJSON,
+		xmlFilter: cfg.XMLFilter, geoJSON: cfg.GeoJSON, geoJSONID: cfg.GeoJSONID,
 		byName: make(map[string]*featureType, len(cfg.Collections)),
 	}
+	if err := e.configurePublication(cfg); err != nil {
+		return nil, err
+	}
+	ids := make(map[string]bool, len(cfg.Collections))
+	e.byIDPrefix = make(map[string]*featureType)
 	for _, collection := range cfg.Collections {
 		ft, err := newFeatureType(collection)
 		if err != nil {
 			return nil, err
 		}
-		if e.byName[ft.name] != nil {
+		if ids[ft.id] || e.byName[ft.name] != nil {
 			return nil, fmt.Errorf("duplicate collection %q", collection.ID)
+		}
+		ids[ft.id] = true
+		if ft.featurePrefix != "" {
+			if e.byIDPrefix[ft.featurePrefix] != nil {
+				return nil, fmt.Errorf("duplicate WFS feature ID prefix")
+			}
+			e.byIDPrefix[ft.featurePrefix] = ft
 		}
 		e.types = append(e.types, ft)
 		e.byName[ft.name] = ft
+	}
+	for _, ft := range e.types {
+		if e.byIDPrefix[ft.geometryPrefix] != nil {
+			return nil, fmt.Errorf("conflicting WFS geometry and feature ID prefixes")
+		}
 	}
 	e.capabilities, err = e.encodeCapabilities(cfg.Service)
 	if err != nil {
@@ -233,15 +277,34 @@ func (e *Engine) Handle(ctx context.Context, input Input) (*response.Plan, error
 		}
 		return plan, err
 	}
-	req, err := e.parse(ctx, input)
+	wire, _, err := readInput(ctx, input, e.limits)
 	if err != nil {
 		return EncodeException(err, e.exceptionPolicy)
 	}
+	req, err := e.bindWire(ctx, wire, false)
+	if err != nil {
+		return EncodeException(err, e.exceptionPolicy)
+	}
+	return e.execute(ctx, req)
+}
+
+// HandleParsed binds a parsed request to this engine's authorized catalog and
+// limits. It never reads the input body. Call Plan.Finish on each returned plan.
+func (e *Engine) HandleParsed(ctx context.Context, parsed ParsedRequest) (*response.Plan, error) {
+	req, err := e.bind(ctx, parsed)
+	if err != nil {
+		return EncodeException(err, e.exceptionPolicy)
+	}
+	return e.execute(ctx, req)
+}
+
+func (e *Engine) execute(ctx context.Context, req request) (*response.Plan, error) {
 	if err := ctx.Err(); err != nil {
 		return EncodeException(err, e.exceptionPolicy)
 	}
 	media := xmlMedia
 	var data []byte
+	var err error
 	switch req.operation {
 	case getCapabilities:
 		data = e.capabilities
@@ -258,15 +321,19 @@ func (e *Engine) Handle(ctx context.Context, input Input) (*response.Plan, error
 }
 
 type featureType struct {
-	id         string
-	name       string
-	title      string
-	abstract   string
-	bounds     []float64
-	crs        string
-	dimensions int
-	fields     []Field
-	byProperty map[string]Field
+	id                            string
+	name                          string
+	title                         string
+	abstract                      string
+	bounds                        []float64
+	crs                           string
+	label                         string
+	otherCRS                      []string
+	featurePrefix, geometryPrefix string
+	publicFields                  map[string]string
+	dimensions                    int
+	fields                        []Field
+	byProperty                    map[string]Field
 }
 
 func newFeatureType(collection Collection) (*featureType, error) {
@@ -281,7 +348,7 @@ func newFeatureType(collection Collection) (*featureType, error) {
 		abstract: collection.Abstract, bounds: slices.Clone(collection.Bounds), fields: slices.Clone(collection.Fields),
 		byProperty: make(map[string]Field, len(collection.Fields)), dimensions: collection.Dimensions,
 	}
-	if ft.title == "" {
+	if ft.title == "" && !collection.Publication.PreserveEmptyTitle {
 		ft.title = collection.ID
 		if !xmlutil.ValidText(ft.title) {
 			ft.title = ft.name
@@ -295,15 +362,8 @@ func newFeatureType(collection Collection) (*featureType, error) {
 	default:
 		return nil, fmt.Errorf("collection %q requires dimension 2 or 3", collection.ID)
 	}
-	for _, field := range ft.fields {
-		name := XMLName(field.Name)
-		if !validID(field.Name) || schemaType(field.Type) == "" {
-			return nil, fmt.Errorf("invalid field %q in collection %q", field.Name, collection.ID)
-		}
-		if _, ok := ft.byProperty[name]; ok {
-			return nil, fmt.Errorf("duplicate field %q in collection %q", field.Name, collection.ID)
-		}
-		ft.byProperty[name] = field
+	if err := ft.publish(collection.Publication); err != nil {
+		return nil, err
 	}
 	return ft, nil
 }

@@ -31,6 +31,28 @@ func TestMultilineValuesAreOptIn(t *testing.T) {
 	}
 }
 
+func TestDecodedMultilineValuesAreOptIn(t *testing.T) {
+	fields := []kvp.DecodedParameter{{Name: "filter", Value: "line1\r\nline2"}}
+	if _, err := kvp.FromDecoded(fields, owscore.Limits{}); err == nil {
+		t.Fatal("default allows newlines")
+	}
+	params, err := kvp.FromDecodedWithMultilineValue(fields, owscore.Limits{}, "FILTER")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := params.One("FILTER"); err != nil || !ok || got != fields[0].Value {
+		t.Fatal(got, ok, err)
+	}
+	for _, bad := range []kvp.DecodedParameter{
+		{Name: "other", Value: "\n"}, {Name: "filter", Value: "\x00"}, {Name: "filter", Value: "\xff"},
+		{Name: "filter", Items: []string{"\r"}}, {Name: "fil\nter", Value: "x"},
+	} {
+		if _, err := kvp.FromDecodedWithMultilineValue([]kvp.DecodedParameter{bad}, owscore.Limits{}, "FILTER"); err == nil {
+			t.Fatalf("accepted %#v", bad)
+		}
+	}
+}
+
 func TestListLimitPreservesWireSemantics(t *testing.T) {
 	for _, tc := range []struct {
 		query   string

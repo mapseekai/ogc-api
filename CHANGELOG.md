@@ -2,6 +2,15 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
+## Unreleased
+
+- Parse WFS requests before selecting an authorized catalog. Reuse parsed GET and POST requests and accept decoded KVP input.
+- Opt into exact decimal FES comparisons and always-quoted CQL2 Text property names.
+- Configure WFS XML names, feature and geometry IDs, equivalent CRS labels, output formats and pagination URLs. Map GeoJSON IDs separately and validate raw features without duplicating geometry or properties.
+- Preflight WCS requests without a catalog and identify grid and extent errors with `errors.Is`.
+- Encode individual landing pages and conformance documents without generating OpenAPI.
+- Construct Web Mercator WMTS grids and the corresponding numeric matrix order.
+
 ## [v0.2.2](docs/release-v0.2.2.md), December 20, 2026
 
 - Encode authorized collections, directory pages, and OpenAPI operations independently. Pass decoded queries to OGC API and WCS.

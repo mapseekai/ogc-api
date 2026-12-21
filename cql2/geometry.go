@@ -22,7 +22,7 @@ func (p *textParser) geometry(name string, depth int, z bool) Geometry {
 				p.fail("bbox ordinate")
 				break
 			}
-			n, err := numberLiteral(p.token.text)
+			n, err := ParseNumberLiteral(p.token.text)
 			if err != nil {
 				p.err = err
 				break
@@ -99,7 +99,7 @@ func (p *textParser) coordinateBody(depth int) Coordinates {
 					break
 				}
 			}
-			n, err := numberLiteral(p.token.text)
+			n, err := ParseNumberLiteral(p.token.text)
 			if err != nil {
 				p.err = err
 				break
@@ -221,7 +221,7 @@ func jsonNumbers(value any) ([]json.Number, error) {
 		if !ok {
 			return nil, invalid("coordinate number")
 		}
-		literal, err := numberLiteral(string(n))
+		literal, err := ParseNumberLiteral(string(n))
 		if err != nil {
 			return nil, err
 		}

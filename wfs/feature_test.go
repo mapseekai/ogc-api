@@ -34,7 +34,11 @@ func TestGeoJSONOptionsWithFixedTimestamp(t *testing.T) {
 	ctx := t.Context()
 	encode := func(e *Engine, rawQuery string) []byte {
 		t.Helper()
-		req, err := e.parse(ctx, Input{Method: http.MethodGet, RawQuery: rawQuery})
+		parsed, err := Parse(ctx, Input{Method: http.MethodGet, RawQuery: rawQuery}, e.limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := e.bind(ctx, parsed)
 		if err != nil {
 			t.Fatal(err)
 		}

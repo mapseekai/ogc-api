@@ -198,7 +198,7 @@ func (p *textParser) operand(depth int, predicatePosition bool) Expression {
 	case 's':
 		return p.literal(Literal{Type: String, Text: current.text}, current.start)
 	case 'n':
-		value, err := numberLiteral(current.text)
+		value, err := ParseNumberLiteral(current.text)
 		if err != nil {
 			p.err = err
 		}

@@ -101,13 +101,19 @@ func FromValues(values url.Values, limits owscore.Limits) (Params, error) {
 				}
 			}
 		}
-	}, limits)
+	}, limits, "")
 }
 
 // FromDecoded copies decoded occurrences in order. It validates text and applies
 // query limits to decoded names and content, counting the field and list separators.
 // Hosts that decode the wire query must also bound it before decoding.
 func FromDecoded(values []DecodedParameter, limits owscore.Limits) (Params, error) {
+	return FromDecodedWithMultilineValue(values, limits, "")
+}
+
+// FromDecodedWithMultilineValue accepts CR and LF in the named scalar value,
+// matching ParseWithMultilineValue. List items retain the usual text checks.
+func FromDecodedWithMultilineValue(values []DecodedParameter, limits owscore.Limits, name string) (Params, error) {
 	if err := limits.Validate(); err != nil {
 		return Params{}, err
 	}
@@ -115,7 +121,7 @@ func FromDecoded(values []DecodedParameter, limits owscore.Limits) (Params, erro
 	if len(values) > limits.MaxParameters {
 		return Params{}, tooManyParameters()
 	}
-	return fromDecoded(slices.Values(values), limits)
+	return fromDecoded(slices.Values(values), limits, Key(name))
 }
 
 // RawQuery returns the original escaped query, not a serialization of merged route values.
@@ -412,7 +418,7 @@ type parameter struct {
 	escaped, folded bool
 }
 
-func fromDecoded(values iter.Seq[DecodedParameter], limits owscore.Limits) (Params, error) {
+func fromDecoded(values iter.Seq[DecodedParameter], limits owscore.Limits, multiline string) (Params, error) {
 	p := Params{values: make(map[string][]parameter)}
 	for field := range values {
 		if p.parameterCount >= limits.MaxParameters {
@@ -430,7 +436,7 @@ func fromDecoded(values iter.Seq[DecodedParameter], limits owscore.Limits) (Para
 			return Params{}, owscore.Invalid("QUERY")
 		}
 		key := Key(field.Name)
-		value, bytes, err := decodedParameter(key, field, limits.MaxQueryBytes-p.queryBytes)
+		value, bytes, err := decodedParameter(key, field, limits.MaxQueryBytes-p.queryBytes, key == multiline)
 		if err != nil {
 			return Params{}, err
 		}
@@ -441,12 +447,12 @@ func fromDecoded(values iter.Seq[DecodedParameter], limits owscore.Limits) (Para
 	return p, nil
 }
 
-func decodedParameter(key string, field DecodedParameter, maximum int) (parameter, int, error) {
+func decodedParameter(key string, field DecodedParameter, maximum int, multiline bool) (parameter, int, error) {
 	if field.Items == nil {
 		if len(field.Value) > maximum {
 			return parameter{}, 0, queryTooLarge()
 		}
-		if !validText(field.Value) {
+		if !utf8.ValidString(field.Value) || strings.ContainsRune(field.Value, 0) || !multiline && strings.ContainsAny(field.Value, "\r\n") {
 			return parameter{}, 0, owscore.Invalid(key)
 		}
 		return parameter{text: strings.Clone(field.Value)}, len(field.Value), nil

@@ -99,7 +99,7 @@ func (e *textEncoder) property(node Expression) {
 		}
 		e.propertyTypes[node.Property] = node.PropertyType
 	}
-	if validIdentifier(node.Property) && !reservedIdentifier(node.Property) {
+	if !e.options.AlwaysQuotePropertyNames && validIdentifier(node.Property) && !reservedIdentifier(node.Property) {
 		e.write(node.Property)
 		return
 	}
@@ -517,7 +517,7 @@ func numberForText(raw string) (string, error) {
 	if len(raw) > maxNumericBytes+8 {
 		return "", classified(ErrByteLimit, "numeric literal length")
 	}
-	value, err := numberLiteral(raw)
+	value, err := ParseNumberLiteral(raw)
 	if err == nil {
 		raw = string(value.Number)
 	} else if errors.Is(err, ErrSyntax) {
@@ -564,7 +564,7 @@ func numberForText(raw string) (string, error) {
 		}
 	}
 	wire := sign + shortest
-	if candidate, candidateErr := numberLiteral(wire); candidateErr == nil && string(candidate.Number) == raw {
+	if candidate, candidateErr := ParseNumberLiteral(wire); candidateErr == nil && string(candidate.Number) == raw {
 		return wire, nil
 	}
 	return "", classified(ErrUnrepresentable, "numeric literal")

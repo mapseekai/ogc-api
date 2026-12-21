@@ -12,7 +12,7 @@ func (s *Snapshot) openAPI(title, description string) map[string]any {
 	paths := openPaths{
 		"/":            map[string]any{"get": openOperation("landingPage", "API discovery", []string{common.JSON}, nil, "LandingPage")},
 		"/conformance": map[string]any{"get": openOperation("conformance", "Declared conformance classes", []string{common.JSON}, nil, "Conformance")},
-		"/api":         map[string]any{"get": openOperation("apiDefinition", "OpenAPI definition", []string{"application/vnd.oai.openapi+json;version=3.0", common.JSON}, nil, "")},
+		"/api":         map[string]any{"get": openOperation("apiDefinition", "OpenAPI definition", []string{openAPIMediaType, common.JSON}, nil, "")},
 		"/collections": map[string]any{"get": openOperation("collections", "Available collections", []string{common.JSON}, nil, "Collections")},
 	}
 	ids, featureIDs, tileIDs := []string{}, []string{}, []string{}

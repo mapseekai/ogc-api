@@ -29,7 +29,7 @@ type xmlNode struct {
 	end        int
 }
 
-func (e *Engine) readPOST(input Input) (wireRequest, error) {
+func readPOST(input Input, limits owscore.Limits) (wireRequest, error) {
 	if input.RawQuery != "" {
 		return wireRequest{}, owscore.Fail(owscore.InvalidParameter, "QUERY", "POST operation parameters belong in the XML body")
 	}
@@ -39,7 +39,7 @@ func (e *Engine) readPOST(input Input) (wireRequest, error) {
 	if input.Body == nil {
 		return wireRequest{}, owscore.Missing("XML")
 	}
-	limit := min(int64(e.limits.MaxQueryBytes), math.MaxInt64-1)
+	limit := min(int64(limits.MaxQueryBytes), math.MaxInt64-1)
 	data, err := io.ReadAll(io.LimitReader(input.Body, limit+1))
 	if err != nil {
 		return wireRequest{}, fmt.Errorf("read WFS request body: %w", err)
@@ -47,6 +47,7 @@ func (e *Engine) readPOST(input Input) (wireRequest, error) {
 	if int64(len(data)) > limit {
 		return wireRequest{}, owscore.Fail(owscore.TooLarge, "XML", "XML body exceeds the configured limit")
 	}
+	size := len(data)
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	root, err := parseXML(data)
 	if err != nil || root.name.Space != wfsNS {
@@ -69,7 +70,7 @@ func (e *Engine) readPOST(input Input) (wireRequest, error) {
 	if err := checkBase(values); err != nil {
 		return wireRequest{}, err
 	}
-	wire := wireRequest{values: values}
+	wire := wireRequest{values: values, bodyBytes: size}
 	switch root.name.Local {
 	case getCapabilities:
 		for _, list := range root.children {

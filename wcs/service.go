@@ -168,23 +168,23 @@ func (s *Service) handle(parent context.Context, method, rawQuery string, fields
 	if err := parent.Err(); err != nil {
 		return EncodeException(err, s.config.ExceptionPolicy)
 	}
-	policy := s.config.ParsePolicy
-	params, err = policy.apply(params)
+	request, err := s.config.ParsePolicy.parse(params, s.config.Limits, s.byID)
 	if err != nil {
 		return EncodeException(err, s.config.ExceptionPolicy)
 	}
-	request, err := policy.parseOperation(params)
-	if err != nil {
-		return EncodeException(err, s.config.ExceptionPolicy)
-	}
+	return s.execute(parent, request)
+}
+
+func (s *Service) execute(ctx context.Context, request ParsedRequest) *response.Plan {
+	var err error
 	var data []byte
-	switch request {
+	switch request.operation {
 	case getCapabilities:
-		data, err = s.capabilities(params)
+		data, err = s.capabilities(request.section)
 	case describeCoverage:
-		data, err = s.describe(params)
+		data, err = s.describe(request.ids)
 	case getCoverage:
-		return s.read(parent, params)
+		return s.read(ctx, request)
 	}
 	if err != nil {
 		return EncodeException(err, s.config.ExceptionPolicy)
@@ -192,8 +192,12 @@ func (s *Service) handle(parent context.Context, method, rawQuery string, fields
 	return response.New(http.StatusOK, response.Bytes("application/xml", data))
 }
 
-func (s *Service) read(ctx context.Context, params kvp.Params) *response.Plan {
-	window, err := s.window(params)
+func (s *Service) read(ctx context.Context, request ParsedRequest) *response.Plan {
+	index, found := s.byID[request.ids[0]]
+	if !found {
+		return EncodeException(coverageUnavailable(), s.config.ExceptionPolicy)
+	}
+	window, err := request.window(s.config.Limits, &s.config.Coverages[index])
 	if err != nil {
 		return EncodeException(err, s.config.ExceptionPolicy)
 	}

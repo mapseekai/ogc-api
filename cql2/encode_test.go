@@ -66,6 +66,27 @@ func TestEncodeTextRoundTrip(t *testing.T) {
 	}
 }
 
+func TestAlwaysQuotePropertyNames(t *testing.T) {
+	o := profile()
+	o.QuotedPropertyNames = true
+	o.Properties[`a"b`] = cql2.Number
+	o.Properties["and"] = cql2.Number
+	expression, err := cql2.Parse(`height = 1 AND ("a""b" > 2 OR "and" IS NULL)`, cql2.Text, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, quote := range []bool{false, true} {
+		o.AlwaysQuotePropertyNames = quote
+		want := `height = 1 AND ("a""b" > 2 OR "and" IS NULL)`
+		if quote {
+			want = `"height" = 1 AND ("a""b" > 2 OR "and" IS NULL)`
+		}
+		if text, err := cql2.EncodeText(expression, o); err != nil || text != want {
+			t.Fatalf("quoted=%t: %q, %v", quote, text, err)
+		}
+	}
+}
+
 func TestEncodeTextRejectsMalformedAndOverBudget(t *testing.T) {
 	o := profile()
 	e, err := cql2.Parse(`name='O''Brien' AND population=9007199254740993`, cql2.Text, o)

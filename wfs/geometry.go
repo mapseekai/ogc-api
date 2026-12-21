@@ -118,7 +118,7 @@ func decodeCoordinates(kind string, raw json.RawMessage, dimensions int) (geomet
 }
 
 func (g geometry) write(w *xmlutil.Writer, ft *featureType, rootID string, serial *uint64) {
-	w.Start("gml:"+g.name, xmlutil.A("gml:id", nextGeometryID(rootID, serial)), xmlutil.A("srsName", ft.crs))
+	w.Start("gml:"+g.name, xmlutil.A("gml:id", ft.nextGeometryID(rootID, serial)), xmlutil.A("srsName", ft.label))
 	switch g.name {
 	case "Point":
 		writePositions(w, "gml:pos", g.positions, ft.dimensions)
@@ -131,7 +131,7 @@ func (g geometry) write(w *xmlutil.Writer, ft *featureType, rootID string, seria
 				boundary = "gml:exterior"
 			}
 			w.Start(boundary)
-			w.Start("gml:LinearRing", xmlutil.A("gml:id", nextGeometryID(rootID, serial)))
+			w.Start("gml:LinearRing", xmlutil.A("gml:id", ft.nextGeometryID(rootID, serial)))
 			writePositions(w, "gml:posList", ring, ft.dimensions)
 			w.End()
 			w.End()
@@ -184,8 +184,12 @@ func validPosition(position []ordinate, dimensions int) bool {
 	return len(position) == dimensions && position[0] >= -180 && position[0] <= 180 && position[1] >= -90 && position[1] <= 90
 }
 
-func nextGeometryID(feature string, serial *uint64) string {
-	id := "g_" + feature + "." + strconv.FormatUint(*serial, 10)
+func (ft *featureType) nextGeometryID(feature string, serial *uint64) string {
+	prefix := "g_"
+	if ft.geometryPrefix != "" {
+		prefix = ft.geometryPrefix + "."
+	}
+	id := prefix + feature + "." + strconv.FormatUint(*serial, 10)
 	*serial = *serial + 1
 	return id
 }

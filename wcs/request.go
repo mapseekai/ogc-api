@@ -17,6 +17,30 @@ const (
 	nearestNeighbor  = "nearest neighbor"
 )
 
+// Stable causes of coverage window errors, accessible via errors.Is.
+const (
+	BBoxFormat       ParameterReason = "invalid bbox format"
+	BBoxRange        ParameterReason = "invalid bbox range"
+	BBoxIntersection ParameterReason = "no bbox intersection"
+	SizeConflict     ParameterReason = "conflicting size modes"
+	SizeFormat       ParameterReason = "invalid image dimension"
+	Resolution       ParameterReason = "invalid resolution"
+	InvalidGrid      ParameterReason = "invalid output grid"
+	PixelLimit       ParameterReason = "grid size or pixel limit"
+)
+
+// ParameterReason classifies parameter errors without exposing client data.
+type ParameterReason string
+
+// Error returns a diagnostic description independent of the exception text.
+func (reason ParameterReason) Error() string { return string(reason) }
+
+func parameterError(err error, reason ParameterReason) error {
+	e := owscore.PublicError(err)
+	e.Cause = reason
+	return e
+}
+
 func (p ParsePolicy) parseOperation(params kvp.Params) (string, error) {
 	r := kvp.Reader{Params: params}
 	service := r.String("SERVICE", true, false)
@@ -53,88 +77,96 @@ func (p ParsePolicy) parseOperation(params kvp.Params) (string, error) {
 	return operation, r.Err
 }
 
-func (s *Service) window(params kvp.Params) (Window, error) {
-	idList, present, err := params.ListLimit("COVERAGE", 1)
-	if err != nil || (present && (len(idList) != 1 || idList[0] == "")) {
-		return Window{}, owscore.Invalid("COVERAGE")
-	}
-	if !present {
-		return Window{}, owscore.Missing("COVERAGE")
-	}
-	index, found := s.byID[idList[0]]
-	if !found {
-		return Window{}, coverageUnavailable()
-	}
-	c := s.config.Coverages[index]
+// Without metadata only intrinsic syntax, size and grid constraints apply.
+// The caller passes a local copy. Preserve the original bounds as well as the
+// rounded output grid so padding cannot make a disjoint request intersect.
+func (req *ParsedRequest) window(limits owscore.Limits, c *Coverage) (Window, error) {
+	params := req.params
 	r := kvp.Reader{Params: params}
-	if r.String("CRS", true, false) != c.NativeCRS {
+	if crs := r.String("CRS", true, false); c != nil && crs != c.NativeCRS {
 		r.SetError(owscore.Invalid("CRS"))
 	}
-	if crs := r.String("RESPONSE_CRS", false, false); crs != "" && crs != c.NativeCRS {
+	if crs := r.String("RESPONSE_CRS", false, false); c != nil && crs != "" && crs != c.NativeCRS {
 		r.SetError(owscore.Invalid("RESPONSE_CRS"))
 	}
-	format, ok := outputFormat(c.Formats, r.String("FORMAT", true, false))
-	if !ok {
-		r.SetError(owscore.Fail(owscore.InvalidFormat, "FORMAT", "The requested coverage format is unavailable"))
-	}
-	if method := r.String("INTERPOLATION", false, false); method != "" && !strings.EqualFold(method, nearestNeighbor) {
-		r.SetError(owscore.Invalid("INTERPOLATION"))
-	}
-	if media := r.String("EXCEPTIONS", false, false); media != "" && media != ExceptionMediaType {
-		r.SetError(owscore.Invalid("EXCEPTIONS"))
-	}
-	for _, field := range []string{"TIME", "DEPTH", "RESZ"} {
-		if params.Has(field) {
-			r.SetError(owscore.Invalid(field))
+	name := r.String("FORMAT", true, false)
+	var format Format
+	if c != nil {
+		var ok bool
+		format, ok = outputFormat(c.Formats, name)
+		if !ok {
+			r.SetError(owscore.Fail(owscore.InvalidFormat, "FORMAT", "The requested coverage format is unavailable"))
 		}
 	}
-	bbox := r.String("BBOX", true, false)
 	if r.Err != nil {
 		return Window{}, r.Err
 	}
-	bounds, ok := parseBounds(bbox)
-	if !ok || !bounds.overlaps(c.NativeGrid.Bounds) {
-		return Window{}, owscore.Fail(owscore.InvalidParameter, "BBOX", "BBOX must be a finite XY extent that intersects the coverage")
+	if req.grid.Height == 0 {
+		bounds, err := parseExtent(params)
+		if err != nil {
+			return Window{}, err
+		}
+		req.bounds = bounds
 	}
-	lonLat := geographic(c.NativeCRS)
-	if lonLat && !bounds.withinWGS84() {
-		return Window{}, owscore.Fail(owscore.InvalidParameter, "BBOX", "BBOX is outside longitude/latitude limits")
+	if c != nil && !req.bounds.overlaps(c.NativeGrid.Bounds) {
+		return Window{}, extentError(BBoxIntersection)
 	}
-	grid, err := outputGrid(params, bounds, s.config.Limits)
-	if err != nil {
-		return Window{}, err
+	lonLat := c != nil && geographic(c.NativeCRS)
+	if lonLat && !req.bounds.withinWGS84() {
+		return Window{}, parameterError(owscore.Fail(owscore.InvalidParameter, "BBOX", "BBOX is outside longitude/latitude limits"), BBoxRange)
+	}
+	if req.grid.Height == 0 {
+		grid, err := outputGrid(params, req.bounds)
+		if err != nil {
+			return Window{}, err
+		}
+		req.grid = grid
+	}
+	grid := req.grid
+	budgetField := "WIDTH"
+	if params.Has("RESX") {
+		budgetField = "RESX"
+	}
+	if grid.Width > limits.MaxImageWidth || grid.Height > limits.MaxImageHeight || grid.Width > limits.MaxImagePixels/grid.Height {
+		return Window{}, parameterError(owscore.Fail(owscore.InvalidParameter, budgetField, "Requested grid exceeds the configured size or pixel limit"), PixelLimit)
+	}
+	if !grid.valid() {
+		return Window{}, parameterError(owscore.Fail(owscore.InvalidParameter, budgetField, "Request produces an invalid grid"), InvalidGrid)
 	}
 	if lonLat && !grid.Bounds.withinWGS84() {
 		field := "RESX"
 		if grid.Bounds.MaxX <= 180 {
 			field = "RESY"
 		}
-		return Window{}, owscore.Fail(owscore.InvalidParameter, field, "Resolution extends the grid outside longitude/latitude limits")
+		return Window{}, parameterError(owscore.Fail(owscore.InvalidParameter, field, "Resolution extends the grid outside longitude/latitude limits"), Resolution)
+	}
+	if c == nil {
+		return Window{Grid: grid}, nil
 	}
 	return Window{CoverageID: c.ID, CRS: c.NativeCRS, Grid: grid, Format: format}, nil
 }
 
-func outputGrid(params kvp.Params, bounds Bounds, limits owscore.Limits) (Grid, error) {
+func outputGrid(params kvp.Params, bounds Bounds) (Grid, error) {
 	r := kvp.Reader{Params: params}
 	grid := Grid{Bounds: bounds}
-	budgetField := "WIDTH"
+
 	if params.Has("RESX") || params.Has("RESY") {
 		if params.Has("WIDTH") || params.Has("HEIGHT") {
-			return Grid{}, owscore.Fail(owscore.InvalidParameter, "RESX", "Choose either WIDTH and HEIGHT or RESX and RESY")
+			return Grid{}, parameterError(owscore.Fail(owscore.InvalidParameter, "RESX", "Choose either WIDTH and HEIGHT or RESX and RESY"), SizeConflict)
 		}
-		budgetField = "RESX"
+
 		rx := resolution(&r, "RESX")
 		ry := resolution(&r, "RESY")
 		if r.Err != nil {
-			return Grid{}, r.Err
+			return Grid{}, parameterError(r.Err, Resolution)
 		}
 		cols, east := coveringAxis(bounds.MinX, bounds.MaxX, rx)
 		rows, south := coveringAxis(-bounds.MaxY, -bounds.MinY, ry)
 		if cols >= 1<<64 {
-			return Grid{}, owscore.Invalid("RESX")
+			return Grid{}, parameterError(owscore.Invalid("RESX"), Resolution)
 		}
 		if rows >= 1<<64 {
-			return Grid{}, owscore.Invalid("RESY")
+			return Grid{}, parameterError(owscore.Invalid("RESY"), Resolution)
 		}
 		grid.Width, grid.Height = uint64(cols), uint64(rows)
 		grid.Bounds.MaxX, grid.Bounds.MinY = east, -south
@@ -148,14 +180,8 @@ func outputGrid(params kvp.Params, bounds Bounds, limits owscore.Limits) (Grid, 
 			r.SetError(owscore.Invalid("HEIGHT"))
 		}
 		if r.Err != nil {
-			return Grid{}, r.Err
+			return Grid{}, parameterError(r.Err, SizeFormat)
 		}
-	}
-	if grid.Width > limits.MaxImageWidth || grid.Height > limits.MaxImageHeight || grid.Width > limits.MaxImagePixels/grid.Height {
-		return Grid{}, owscore.Fail(owscore.InvalidParameter, budgetField, "Requested grid exceeds the configured size or pixel limit")
-	}
-	if !grid.valid() {
-		return Grid{}, owscore.Fail(owscore.InvalidParameter, budgetField, "Request produces an invalid grid")
 	}
 	return grid, nil
 }
@@ -178,20 +204,46 @@ func outputFormat(formats []Format, wanted string) (Format, bool) {
 	return match, match.Name != ""
 }
 
-func parseBounds(input string) (Bounds, bool) {
+func extentError(reason ParameterReason) error {
+	return parameterError(owscore.Fail(owscore.InvalidParameter, "BBOX", "BBOX must be a finite XY extent that intersects the coverage"), reason)
+}
+
+func parseExtent(params kvp.Params) (Bounds, error) {
+	r := kvp.Reader{Params: params}
+	if method := r.String("INTERPOLATION", false, false); method != "" && !strings.EqualFold(method, nearestNeighbor) {
+		r.SetError(owscore.Invalid("INTERPOLATION"))
+	}
+	if media := r.String("EXCEPTIONS", false, false); media != "" && media != ExceptionMediaType {
+		r.SetError(owscore.Invalid("EXCEPTIONS"))
+	}
+	for _, field := range []string{"TIME", "DEPTH", "RESZ"} {
+		if params.Has(field) {
+			r.SetError(owscore.Invalid(field))
+		}
+	}
+	if r.Err != nil {
+		return Bounds{}, r.Err
+	}
+	input := r.String("BBOX", true, false)
+	if r.Err != nil {
+		return Bounds{}, parameterError(r.Err, BBoxFormat)
+	}
 	if strings.Count(input, ",") != 3 {
-		return Bounds{}, false
+		return Bounds{}, extentError(BBoxFormat)
 	}
 	b := Bounds{}
 	for _, coordinate := range []*float64{&b.MinX, &b.MinY, &b.MaxX, &b.MaxY} {
 		field, remaining, _ := strings.Cut(input, ",")
 		value, ok := decimal(field)
 		if !ok {
-			return Bounds{}, false
+			return Bounds{}, extentError(BBoxFormat)
 		}
 		*coordinate, input = value, remaining
 	}
-	return b, b.valid()
+	if !b.valid() {
+		return Bounds{}, extentError(BBoxRange)
+	}
+	return b, nil
 }
 
 func resolution(r *kvp.Reader, field string) float64 {
