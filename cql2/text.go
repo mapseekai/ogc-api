@@ -7,18 +7,16 @@ import (
 )
 
 type textParser struct {
-	quotedPropertyNames bool
-	preserveNumbers     bool
-	dialect             TextDialect
-	input               string
-	position            int
-	token               token
-	err                 error
-	unsupported         error
-	limits              Limits
-	nodes               int
-	spans               map[*Literal]LiteralSpan
-	previousEnd         int
+	options     *Options
+	input       string
+	position    int
+	token       token
+	err         error
+	unsupported error
+	limits      Limits
+	nodes       int
+	spans       map[*Literal]LiteralSpan
+	previousEnd int
 }
 
 type token struct {
@@ -28,11 +26,7 @@ type token struct {
 }
 
 func parseText(input string, limits Limits, options *Options, spans map[*Literal]LiteralSpan) (Expression, error, error) {
-	p := textParser{
-		quotedPropertyNames: options.QuotedPropertyNames,
-		preserveNumbers:     options.PreserveNumberSpelling,
-		dialect:             options.TextDialect, input: input, limits: limits, spans: spans,
-	}
+	p := textParser{options: options, input: input, limits: limits, spans: spans}
 	p.advance()
 	expression := p.boolean(1, Or)
 	if p.err != nil {
@@ -190,7 +184,7 @@ func (p *textParser) operand(depth int, predicatePosition bool) Expression {
 	case '(':
 		e := p.boolean(depth, Or)
 		p.expect(')')
-		if !p.dialect.Arithmetic && !p.dialect.UnarySigns && p.unsupported == nil && p.err == nil && !p.predicateGroup(e, predicatePosition) {
+		if !p.options.TextDialect.Arithmetic && !p.options.TextDialect.UnarySigns && p.unsupported == nil && p.err == nil && !p.predicateGroup(e, predicatePosition) {
 			p.unsupported = classified(ErrUnsupported, "scalar grouping")
 		}
 		return e
@@ -203,7 +197,7 @@ func (p *textParser) operand(depth int, predicatePosition bool) Expression {
 	case 's':
 		return p.literal(Literal{Type: String, Text: current.text}, current.start)
 	case 'n':
-		value, err := scalarNumber(current.text, p.preserveNumbers)
+		value, err := p.options.scalarNumber(current.text)
 		if err != nil {
 			p.err = err
 		}
@@ -262,7 +256,7 @@ func (p *textParser) operand(depth int, predicatePosition bool) Expression {
 			kind := Operation
 			if !ok {
 				name := strings.ToLower(current.text)
-				if _, declared := p.dialect.Functions[name]; !declared || !functionIdentifier(current.text) {
+				if _, declared := p.options.TextDialect.Functions[name]; !declared || !functionIdentifier(current.text) {
 					p.fail("unknown function")
 					return Expression{}
 				}
@@ -313,7 +307,7 @@ func (p *textParser) predicateGroup(e Expression, predicatePosition bool) bool {
 		return false
 	}
 	return (e.Kind == Operation && !arithmeticOperator(e.Operator)) ||
-		(e.Kind == Function && p.dialect.Functions[string(e.Operator)].Returns == Boolean) ||
+		(e.Kind == Function && p.options.TextDialect.Functions[string(e.Operator)].Returns == Boolean) ||
 		(e.Literal != nil && e.Literal.Type == Boolean)
 }
 
@@ -401,7 +395,7 @@ func (p *textParser) advance() {
 				closed = true
 				break
 			}
-			if b == '\\' && c == '\'' && !p.dialect.LiteralBackslashes {
+			if b == '\\' && c == '\'' && !p.options.TextDialect.LiteralBackslashes {
 				if p.position == len(p.input) {
 					p.fail("unterminated escape")
 					return
@@ -432,7 +426,7 @@ func (p *textParser) advance() {
 				p.fail("property identifier")
 				return
 			}
-			if !p.quotedPropertyNames && !validIdentifier(result.String()) && p.unsupported == nil {
+			if !p.options.QuotedPropertyNames && !validIdentifier(result.String()) && p.unsupported == nil {
 				p.unsupported = classified(ErrUnsupported, "quoted property name")
 			}
 		}

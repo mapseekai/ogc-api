@@ -140,6 +140,78 @@ func TestWFSExactNumericFilter(t *testing.T) {
 	}
 }
 
+func TestFESNumberLimits(t *testing.T) {
+	var received *cql2.Expression
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		received = q.Filter
+		return wfs.Page{}, nil
+	})
+	cfg.Collections[0].Fields = append(cfg.Collections[0].Fields, wfs.Field{Name: "exact", Type: cql2.String, FilterType: cql2.Number})
+	cfg.Limits.MaxQueryBytes = 4096
+	cfg.XMLFilter.PreserveNumberSpelling = true
+	base, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.XMLFilter.NumberLimits = cql2.NumberLimits{MaxBytes: 1052, MaxExponent: 1025}
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := cql2.Options{
+		Properties:   map[string]cql2.Type{"exact": cql2.Number},
+		NumberLimits: cfg.XMLFilter.NumberLimits, Limits: cql2.Limits{MaxBytes: 4096},
+		PropertyComparisons: true, AlwaysQuotePropertyNames: true, PreserveNumberSpelling: true,
+	}
+	for _, tc := range []struct {
+		raw    string
+		status int
+	}{
+		{"1e1025", 200}, {"0e-1025", 200}, {"0." + strings.Repeat("3", 1050), 200},
+		{"1e1026", 400}, {"0e-1026", 400}, {"0." + strings.Repeat("4", 1051), 400}, {"1e--2", 400}, {"NaN", 400},
+	} {
+		t.Run(tc.raw[:min(len(tc.raw), 16)], func(t *testing.T) {
+			filter := `<f:Filter` + fesPrefix + `><f:PropertyIsLessThan><f:Literal>` + tc.raw + `</f:Literal><f:ValueReference>exact</f:ValueReference></f:PropertyIsLessThan></f:Filter>`
+			for _, target := range []*wfs.Engine{base, engine} {
+				status := tc.status
+				if target == base {
+					status = 400
+				}
+				for _, input := range []wfs.Input{
+					{Method: "GET", RawQuery: getRoads + "&FILTER=" + url.QueryEscape(filter)},
+					post(getRoadsXML + getRoadsQuery + `>` + filter + `</wfs:Query></wfs:GetFeature>`),
+				} {
+					received = nil
+					body, _ := request(t, target, input, status)
+					if status == 400 {
+						assertContains(t, body, `locator="FILTER"`)
+						if received != nil {
+							t.Fatal("invalid filter reached Reader")
+						}
+						continue
+					}
+					if received == nil {
+						t.Fatal("missing filter")
+					}
+					text, err := cql2.EncodeText(*received, o)
+					if err != nil || text != tc.raw+` < "exact"` {
+						t.Fatalf("text %q: %v", text, err)
+					}
+				}
+			}
+		})
+	}
+	cfg.XMLFilter.PreserveNumberSpelling = false
+	if _, err := wfs.New(cfg); err == nil {
+		t.Fatal("accepted numeric limits for float64")
+	}
+	cfg.XMLFilter.ExactNumbers = true
+	cfg.XMLFilter.NumberLimits.MaxBytes = -1
+	if _, err := wfs.New(cfg); err == nil {
+		t.Fatal("accepted invalid limits")
+	}
+}
+
 func BenchmarkFESNumber(b *testing.B) {
 	for _, mode := range []string{"default", "exact"} {
 		cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) { return wfs.Page{}, nil })

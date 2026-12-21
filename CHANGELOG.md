@@ -2,6 +2,13 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
+## [v0.2.5](docs/release-v0.2.5.md), December 21, 2026
+
+- Allow line breaks per filter extension. Inspect type names for authorization before rejecting multiple XML queries.
+- Accept CRS84 windows across the antimeridian. Both page links retain the original window. The Reader must interpret west greater than east.
+- Set per-number byte and exponent limits for exact WFS filters and scalar CQL2 literals. Total request and expression budgets still apply.
+- Allow objects, nested arrays or exact scalars per raw GeoJSON property. Declaring a shape publishes the entire value, including nested members.
+
 ## [v0.2.4](docs/release-v0.2.4.md), December 21, 2026
 
 - Inspect WFS routing information before validating selectors. Declare host filter extensions explicitly.

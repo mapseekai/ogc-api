@@ -38,11 +38,47 @@ Set `Publication.EncodedIDCollection` to a stable public collection token. For e
 
 Use `Config.PageFilter` to translate a bound FES predicate into an equivalent declared extension for both paging links. For example, return `wfs.FilterExtension{Name: "cql_filter", Value: text}` where text is the expression your Reader evaluated. A zero result keeps FILTER. The engine controls the destination, offsets and query budget. `LowercasePageKeys` applies only to generated keys. The host must consume fixed PageEndpoint parameters before dispatch.
 
+## Staging and paging limits
+
+For staged requests, configure the same filter and window policies at both entry points.
+
+```go
+cfg.FilterExtensions = []string{"cql_filter", "single_line"}
+cfg.MultilineFilterExtensions = []string{"cql_filter"}
+cfg.AllowCrossingBBox = true
+opts := wfs.StageOptions{
+	FilterExtensions:          cfg.FilterExtensions,
+	MultilineFilterExtensions: cfg.MultilineFilterExtensions,
+	AllowCrossingBBox:         cfg.AllowCrossingBBox,
+	DeferQueryCount:           true,
+}
+staged, err := opts.Stage(ctx, input, limits)
+```
+
+After checking the error, inspect each query's type and namespace in `staged.TypeNames()` for routing. The host may immediately deny access. Authorized requests still require `Validate`, which rejects multiple queries before the Reader runs. A missing Query, malformed XML envelope or oversized body still fails at staging. Use `opts.StageDecoded` for decoded GET fields.
+
+Only cql_filter accepts CR and LF in this example. URL-encode each GET value once. Return decoded text from `PageFilter` and let the engine escape it. Duplicate keys, selector conflicts and link budgets are still checked.
+
+For `bbox=170,-1,-170,2`, the Reader must query eastward from 170°E across the date line to 170°W. Keep the longitudes in that order. Collection metadata still requires west less than or equal to east.
+
 ## Separate numeric input and output
 
 Set `Field.FilterType` to Number on a String field to accept numeric comparisons while returning text such as `"NaN"`. For a Number field, `ExactNumberOutput` accepts bounded JSON numbers such as `1e400` and preserves their tokens in GML and typed GeoJSON. The XSD remains xsd:double. Clients that convert to float64 can still lose precision or overflow.
 
 Enable `XMLFilter.PreserveNumberSpelling` for FES and `cql2.Options.PreserveNumberSpelling` for Text output to retain tokens such as `-1E-400`. The FES option implies exact conversion. `Literal.Number` remains authoritative. The encoder checks the spelling against that value and the target grammar. Set `ExplicitLogicalGrouping` to parenthesize nested logical operations. Dialect conversion stays with the host.
+
+To retain `1e1025`, `0e-1025` or a fraction with 1,050 decimal places, use the same per-number limits for binding and encoding. Zero fields default independently to 1,024 bytes and an absolute exponent of 1,024. The maxima are 65,536 and 1,000,000,000 respectively. WFS requires exact numbers or spelling preservation for custom limits. Request, expression and output field budgets stay unchanged. Enable `PropertyComparisons` for comparisons with a literal on the left.
+
+```go
+numbers := cql2.NumberLimits{MaxBytes: 2048, MaxExponent: 2048}
+cfg.XMLFilter.PreserveNumberSpelling = true
+cfg.XMLFilter.NumberLimits = numbers
+textOptions := cql2.Options{
+	Properties:          map[string]cql2.Type{"exact": cql2.Number},
+	PropertyComparisons: true, PreserveNumberSpelling: true,
+	NumberLimits: numbers,
+}
+```
 
 ## Declare a raw GeoJSON projection
 
@@ -58,4 +94,17 @@ collection.RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
 }
 ```
 
-This example accepts integer arrays under tags and preserves large integers under big. A top-level Point with `coordinates: []` is allowed independently of null geometry. Undeclared properties, nested arrays and invalid rows fail the entire page. The projection does not change the XSD, GML or filter fields.
+This example accepts integer arrays under tags and preserves large integers under big. A top-level Point with `coordinates: []` is allowed independently of null geometry. With these typed declarations, undeclared properties, nested arrays and invalid rows fail the entire page. The projection does not change the XSD, GML or filter fields.
+
+When every nested member is public, use `JSONKind` to constrain the outer shape. Omit `Type` and `ArrayElementType` on that field.
+
+```go
+collection.RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
+	"obj":     {JSONKind: wfs.JSONKindObject},
+	"matrix":  {JSONKind: wfs.JSONKindArray},
+	"exact":   {JSONKind: wfs.JSONKindScalar},
+	"special": {JSONKind: wfs.JSONKindScalar},
+}
+```
+
+Each field is nullable. Arrays can nest. Scalars may be strings, booleans or numbers. The token `1e400` stays numeric and `"NaN"` stays a string. Each object must have unique keys. The complete feature may reach depth 64 with its root at 0. `GeoJSON.MaxFeatureBytes` and `MaxResponseBytes` still apply.

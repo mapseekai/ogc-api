@@ -53,6 +53,36 @@ func TestDecodedMultilineValuesAreOptIn(t *testing.T) {
 	}
 }
 
+func TestMultilineValuesByName(t *testing.T) {
+	limits := owscore.Limits{}
+	names := []string{"filter", "CQL_Filter"}
+	raw := "FILTER=x%0Ay&cql_filter=z%0D%0Aw"
+	fields := []kvp.DecodedParameter{{Name: "FILTER", Value: "x\ny"}, {Name: "cql_filter", Value: "z\r\nw"}}
+	a, err := kvp.ParseWithMultilineValues(raw, limits, names...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := kvp.FromDecodedWithMultilineValues(fields, limits, names...)
+	if err != nil || !reflect.DeepEqual(a.All(), b.All()) {
+		t.Fatal(a.All(), b.All(), err)
+	}
+	for _, p := range []kvp.Params{a, b} {
+		for _, f := range fields {
+			if v, ok, err := p.One(f.Name); err != nil || !ok || v != f.Value {
+				t.Fatal(f, v, ok, err)
+			}
+		}
+	}
+	if _, err := kvp.ParseWithMultilineValues(raw+"&other=x%0Ay", limits, names...); err == nil {
+		t.Fatal("accepted unrelated multiline value")
+	}
+	for _, f := range []kvp.DecodedParameter{{Name: "cql_filter", Items: []string{"a\nb"}}, {Name: "other", Value: "a\rb"}} {
+		if _, err := kvp.FromDecodedWithMultilineValues([]kvp.DecodedParameter{f}, limits, names...); err == nil {
+			t.Fatal(f)
+		}
+	}
+}
+
 func TestListLimitPreservesWireSemantics(t *testing.T) {
 	for _, tc := range []struct {
 		query   string

@@ -7,17 +7,52 @@ import (
 	"time"
 )
 
-const (
-	maxNumericBytes    = 1024
-	maxNumericExponent = 1024
-)
+// NumberLimits bounds a scalar number's wire spelling before normalization.
+// MaxBytes includes any sign, decimal point and exponent. MaxExponent bounds
+// the absolute value of the explicit exponent, including on a zero mantissa.
+// Zero fields default independently to 1024. The maximum values are 65536
+// bytes and an exponent magnitude of 1,000,000,000.
+type NumberLimits struct {
+	MaxBytes    int
+	MaxExponent int
+}
+
+// Validate rejects negative limits and values above the supported maxima.
+func (l NumberLimits) Validate() error {
+	// Leave room for decimal point shifts in 32-bit int arithmetic.
+	if l.MaxBytes < 0 || l.MaxBytes > maxBytes || l.MaxExponent < 0 || l.MaxExponent > 1_000_000_000 {
+		return classified(ErrInvalidOptions, "numeric limits")
+	}
+	return nil
+}
+
+func (l NumberLimits) defaults() NumberLimits {
+	if l.MaxBytes == 0 {
+		l.MaxBytes = 1024
+	}
+	if l.MaxExponent == 0 {
+		l.MaxExponent = 1024
+	}
+	return l
+}
 
 // ParseNumberLiteral returns an owned, exact decimal literal for a signed or
 // unsigned number without surrounding whitespace. The input is limited to 1024
 // bytes and an explicit exponent between -1024 and 1024. Large scales use
 // scientific notation to keep the normalized value bounded.
 func ParseNumberLiteral(raw string) (Literal, error) {
-	if len(raw) > maxNumericBytes {
+	return NumberLimits{}.ParseNumberLiteral(raw)
+}
+
+// ParseNumberLiteral parses one exact number under l. The owned result uses
+// the same compact normalization as the package function. Its length and
+// exponent may exceed the wire limits when the decimal point moves.
+func (l NumberLimits) ParseNumberLiteral(raw string) (Literal, error) {
+	if err := l.Validate(); err != nil {
+		return Literal{}, err
+	}
+	l = l.defaults()
+	if len(raw) > l.MaxBytes {
 		return Literal{}, classified(ErrByteLimit, "numeric literal length")
 	}
 	if len(raw) == 0 {
@@ -36,7 +71,7 @@ func ParseNumberLiteral(raw string) (Literal, error) {
 		if err != nil {
 			return Literal{}, invalid("numeric exponent")
 		}
-		if exponent < -maxNumericExponent || exponent > maxNumericExponent {
+		if exponent < -l.MaxExponent || exponent > l.MaxExponent {
 			return Literal{}, classified(ErrType, "numeric exponent range")
 		}
 	}
@@ -90,9 +125,9 @@ func ParseNumberLiteral(raw string) (Literal, error) {
 	return Literal{Type: Number, Number: json.Number(strings.Clone(normalized))}, nil
 }
 
-func scalarNumber(raw string, preserve bool) (Literal, error) {
-	value, err := ParseNumberLiteral(raw)
-	if err == nil && preserve {
+func (o *Options) scalarNumber(raw string) (Literal, error) {
+	value, err := o.NumberLimits.ParseNumberLiteral(raw)
+	if err == nil && o.PreserveNumberSpelling {
 		value.NumberSpelling = strings.Clone(raw)
 	}
 	return value, err
@@ -185,7 +220,7 @@ func intervalEndpoint(raw string) (*Literal, error) {
 	return &value, err
 }
 
-func coerceStringLiteral(e Expression, from, to Type) Type {
+func (v *validation) coerceStringLiteral(e Expression, from, to Type) Type {
 	if e.Literal == nil || from != String || to == String {
 		return from
 	}
@@ -193,7 +228,7 @@ func coerceStringLiteral(e Expression, from, to Type) Type {
 	var err error
 	switch to {
 	case Number, Integer:
-		value, err = ParseNumberLiteral(e.Literal.Text)
+		value, err = v.options.NumberLimits.ParseNumberLiteral(e.Literal.Text)
 		if err == nil && to == Integer && !integralNumber(value.Number) {
 			return from
 		}

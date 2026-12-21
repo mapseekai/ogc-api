@@ -97,7 +97,7 @@ JSON rejects duplicate keys, unknown object members, trailing values, invalid UT
 - Duplicate keys, unknown fields, invalid types, disabled operators, unsupported languages, and unsupported CRS values return 400 (`InvalidParameterValue`) without echoing the expression. Check `common.Error.Cause` in private diagnostics.
 - A request URI or query over the API limit returns 414. A filter over its own budget returns 400.
 - Hard limits cap filter input at 65,536 bytes, nesting depth at 64 (including parser stack frames), and nodes, JSON values, and coordinate containers at 4,096. You can lower these limits, but you cannot raise them or set negative values.
-- Numeric tokens allow up to 1,024 characters and an absolute exponent of 1,024. Numbers stay in exact `json.Number` form without `float64` conversion.
+- Numeric tokens default to at most 1,024 bytes and an absolute exponent of 1,024. Direct CQL2 callers can set `cql2.Options.NumberLimits` for scalars. Coordinate and expression limits stay in effect. Numbers stay in exact `json.Number` form without `float64` conversion.
 
 ## Publish queryables and conformance
 

@@ -23,6 +23,7 @@ type request struct {
 type wireRequest struct {
 	extension         FilterExtension
 	extensionConflict bool
+	multipleQueries   bool
 	values            map[string]string
 	typeNames         []qualifiedValue
 	namespaces        map[string]string
@@ -168,7 +169,8 @@ func (e *Engine) featureRequest(ctx context.Context, wire wireRequest, types []*
 	if len(types) == 1 {
 		ft = types[0]
 	}
-	if wire.extension.Name != "" && !slices.Contains(e.filterExtensions, wire.extension.Name) {
+	// A standalone stage can allow more extensions than this catalog.
+	if wire.extension.Name != "" && !e.stagePolicy.allows(wire.extension) {
 		return request{}, owscore.Invalid("QUERY")
 	}
 	query := Query{Count: e.defaultCount, StartIndex: wire.start, FilterExtension: wire.extension}
@@ -197,9 +199,11 @@ func (e *Engine) featureRequest(ctx context.Context, wire wireRequest, types []*
 		return request{}, owscore.Invalid("SRSNAME")
 	}
 	if !parsed {
-		if err := wire.parseSelection(); err != nil {
+		if err := wire.parseSelection(e.stagePolicy.crossingBBox); err != nil {
 			return request{}, err
 		}
+	} else if !e.stagePolicy.crossingBBox && wire.bbox != nil && wire.bbox[0] > wire.bbox[2] {
+		return request{}, owscore.Invalid("BBOX")
 	}
 	query.BBox = slices.Clone(wire.bbox)
 	if wire.filter != nil {
@@ -382,7 +386,7 @@ func kvpNames(raw string) []qualifiedValue {
 	return names
 }
 
-func parseBBox(raw string) ([]float64, error) {
+func parseBBox(raw string, allowCrossing bool) ([]float64, error) {
 	parts := strings.Split(raw, ",")
 	if len(parts) == 5 && sameCRS(strings.TrimSpace(parts[4]), common.CRS84) {
 		raw, parts = strings.Join(parts[:4], ","), parts[:4]
@@ -396,7 +400,7 @@ func parseBBox(raw string) ([]float64, error) {
 		}
 	}
 	bbox, err := common.ParseBBox(raw, true)
-	if err != nil || bbox[0] > bbox[2] {
+	if err != nil || !allowCrossing && bbox[0] > bbox[2] {
 		return nil, owscore.Invalid("BBOX")
 	}
 	return bbox, nil

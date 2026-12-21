@@ -142,7 +142,7 @@ func (e *Engine) configurePublication(cfg Config) error {
 			e.pageParameters = 1 + strings.Count(u.RawQuery, "&")
 		}
 		for name := range params.All() {
-			if slices.Contains(e.filterExtensions, name) {
+			if slices.Contains(e.stagePolicy.extensions, name) {
 				return fmt.Errorf("WFS page endpoint cannot fix %s", name)
 			}
 			switch name {

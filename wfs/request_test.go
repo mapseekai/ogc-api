@@ -12,11 +12,133 @@ import (
 	"testing"
 
 	"github.com/mapseekai/ogc-api/cql2"
+	"github.com/mapseekai/ogc-api/kvp"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/wfs"
 )
 
 const fesPrefix = ` xmlns:f="http://www.opengis.net/fes/2.0"`
+
+func TestCrossingBBoxPaging(t *testing.T) {
+	const window = "170,-1,-170,2"
+	want := wfs.Query{CollectionID: "roads", Count: 1, BBox: []float64{170, -1, -170, 2}}
+	var starts []uint64
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		starts = append(starts, q.StartIndex)
+		want.StartIndex = q.StartIndex
+		if !reflect.DeepEqual(q, want) {
+			t.Fatalf("query = %+v, want %+v", q, want)
+		}
+		return wfs.Page{NumberMatched: 2, Features: []wfs.Feature{{ID: strconv.FormatUint(q.StartIndex, 10)}}}, nil
+	})
+	cfg.AllowCrossingBBox = true
+	cfg.PageEndpoint = "https://public.example.test/pages"
+	cfg.LowercasePageKeys = true
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := wfs.Input{Method: "GET", RawQuery: getRoads + "&count=1&bbox=" + window}
+	body, _ := request(t, engine, first, 200)
+	for _, rel := range []string{"next", "previous"} {
+		var page struct {
+			Next     string `xml:"next,attr"`
+			Previous string `xml:"previous,attr"`
+		}
+		if err := xml.Unmarshal(body, &page); err != nil {
+			t.Fatal(err)
+		}
+		link := page.Next
+		if rel == "previous" {
+			link = page.Previous
+		}
+		u, err := url.Parse(link)
+		if err != nil || !strings.HasPrefix(link, cfg.PageEndpoint+"?") || u.Query().Get("bbox") != window {
+			t.Fatalf("%s link = %q (%v)", rel, link, err)
+		}
+		if rel == "next" {
+			cfg.Limits.MaxQueryBytes = len(u.RawQuery) - 1
+		}
+		body, _ = request(t, engine, wfs.Input{Method: "GET", RawQuery: u.RawQuery}, 200)
+	}
+	if !reflect.DeepEqual(starts, []uint64{0, 1, 0}) {
+		t.Fatal(starts)
+	}
+	small, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = request(t, small, first, 200)
+	if strings.Contains(string(body), ` next="`) {
+		t.Fatal("oversized continuation")
+	}
+	cfg.PageEndpoint += "?bbox=" + window
+	if _, err := wfs.New(cfg); err == nil {
+		t.Fatal("fixed BBOX on page endpoint")
+	}
+}
+
+func TestCrossingBBoxPolicy(t *testing.T) {
+	ctx := t.Context()
+	limits := owscore.Limits{}
+	const window = "170,-1,-170,2,CRS:84"
+	input := wfs.Input{Method: "GET", RawQuery: getRoads + "&BBOX=" + window}
+	fields := []kvp.DecodedParameter{
+		{Name: "SERVICE", Value: "WFS"}, {Name: "VERSION", Value: "2.0.0"}, {Name: "REQUEST", Value: "GetFeature"},
+		{Name: "TYPENAMES", Value: "transport:roads"}, {Name: "BBOX", Items: strings.Split(window, ",")},
+	}
+	calls := 0
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		calls++
+		if !reflect.DeepEqual(q.BBox, []float64{170, -1, -170, 2}) {
+			t.Fatal(q.BBox)
+		}
+		return wfs.Page{}, nil
+	})
+	strict, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request(t, strict, input, 400)
+	if _, err := wfs.Parse(ctx, input, limits); err == nil {
+		t.Fatal("Parse accepted crossing BBOX")
+	}
+	if _, err := wfs.ParseDecoded(ctx, fields, limits); err == nil {
+		t.Fatal("ParseDecoded accepted crossing BBOX")
+	}
+	cfg.AllowCrossingBBox = true
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := wfs.StageOptions{AllowCrossingBBox: true}
+	raw, err := opts.Stage(ctx, input, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := opts.StageDecoded(ctx, fields, limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []wfs.StagedRequest{raw, decoded} {
+		p, err := stage.Validate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertContains(t, handleParsed(t, strict, p, 400), `locator="BBOX"`)
+		handleParsed(t, engine, p, 200)
+	}
+	for _, invalid := range []string{
+		"181,-1,-170,2", "170,-1,-181,2", "170,2,-170,-1", "170,-91,-170,2",
+		"170,-1,-170,91", "170,-1,-170,2,EPSG:4326", "170,-1,-170,2,0,1", "NaN,-1,-170,2",
+	} {
+		data, _ := request(t, engine, wfs.Input{Method: "GET", RawQuery: getRoads + "&BBOX=" + invalid}, 400)
+		assertContains(t, data, `locator="BBOX"`)
+	}
+	if calls != 2 {
+		t.Fatalf("Reader called %d times, want 2", calls)
+	}
+}
 
 func TestTimestampFilterPrecision(t *testing.T) {
 	var calls int

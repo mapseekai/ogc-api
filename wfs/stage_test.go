@@ -179,6 +179,130 @@ func TestStageExtensionNames(t *testing.T) {
 	}
 }
 
+func TestMultilineFilterExtensions(t *testing.T) {
+	ctx := t.Context()
+	const value = "label = 'A+B & %2F'\nAND label <> 'W\r\nest'"
+	raw := getRoads + "&cql_filter=" + url.QueryEscape(value)
+	in := wfs.Input{Method: "GET", RawQuery: raw}
+	fields := []kvp.DecodedParameter{{Name: "SERVICE", Value: "WFS"}, {Name: "VERSION", Value: "2.0.0"}, {Name: "REQUEST", Value: "GetFeature"}, {Name: "TYPENAMES", Value: "transport:roads"}, {Name: "Cql_Filter", Value: value}}
+	opts := wfs.StageOptions{FilterExtensions: []string{"cql_filter", "other"}, MultilineFilterExtensions: []string{"CQL_FILTER"}}
+	a, err := opts.Stage(ctx, in, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := opts.StageDecoded(ctx, fields, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := opts.Stage(ctx, in, owscore.Limits{MaxQueryBytes: len(raw) - 1}); err == nil {
+		t.Fatal("ignored raw query budget")
+	}
+	if _, err := opts.StageDecoded(ctx, fields, owscore.Limits{MaxQueryBytes: len(getRoads+"&cql_filter="+value) - 1}); err == nil {
+		t.Fatal("ignored decoded query budget")
+	}
+	calls := 0
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		calls++
+		if q.FilterExtension.Name != "CQL_FILTER" || q.FilterExtension.Value != value {
+			t.Fatal(q)
+		}
+		return wfs.Page{NumberMatched: 2, Features: []wfs.Feature{{ID: "one"}}}, nil
+	})
+	cfg.FilterExtensions = opts.FilterExtensions
+	strict, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MultilineFilterExtensions = opts.MultilineFilterExtensions
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MultilineFilterExtensions[0] = "other"
+	for _, s := range []wfs.StagedRequest{a, b} {
+		if s.FilterExtension().Value != value {
+			t.Fatal(s.FilterExtension())
+		}
+		p, err := s.Validate(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handleParsed(t, strict, p, 400)
+		data := handleParsed(t, engine, p, 200)
+		assertContains(t, data, "CQL_FILTER="+url.QueryEscape(value))
+	}
+	request(t, strict, in, 400)
+	request(t, engine, in, 200)
+	for _, bad := range []string{
+		raw + "&Cql_Filter=x", raw + "&BBOX=1,2,3,4", raw + "&other=x", raw + "&FILTER=%3Cbad%2F%3E",
+		raw + "%00", raw + "%FF", raw + "%", getRoads + "&other=x%0Ay", getRoads + "&cql_filter=%0D%0A",
+	} {
+		request(t, engine, wfs.Input{Method: "GET", RawQuery: bad}, 400)
+	}
+	if calls != 3 {
+		t.Fatal(calls)
+	}
+	for _, names := range [][]string{{"cql_filter", "CQL_FILTER"}, {"unknown"}, {"FILTER"}} {
+		cfg.MultilineFilterExtensions = names
+		opts.MultilineFilterExtensions = names
+		if _, err := wfs.New(cfg); err == nil {
+			t.Fatal(names)
+		}
+		if _, err := opts.Stage(ctx, in, owscore.Limits{}); err == nil {
+			t.Fatal(names)
+		}
+	}
+}
+
+func TestStageDeferredQueryCount(t *testing.T) {
+	ctx := t.Context()
+	opts := wfs.StageOptions{DeferQueryCount: true}
+	const first = getRoadsXML + fesPrefix + getRoadsQuery + `><f:Filter><f:ResourceId rid="f_roads.b25l"/></f:Filter></wfs:Query>`
+	const end = `</wfs:GetFeature>`
+	const multi = first + `<wfs:Query typeNames="t:private" xmlns:t="urn:private"/>` + end
+	if _, err := wfs.Stage(ctx, post(multi), owscore.Limits{}); err == nil {
+		t.Fatal("default accepted multiple queries")
+	}
+	engine := fixture(t, func(context.Context, wfs.Query) (wfs.Page, error) {
+		t.Fatal("unexpected read")
+		return wfs.Page{}, nil
+	})
+	request(t, engine, post(multi), 400)
+	if _, err := opts.Stage(ctx, post(getRoadsXML+">"+end), owscore.Limits{}); err == nil {
+		t.Fatal("accepted missing query")
+	}
+	if _, err := opts.Stage(ctx, post(multi), owscore.Limits{MaxQueryBytes: len(multi) - 1}); err == nil {
+		t.Fatal("oversize body")
+	}
+	s, err := opts.Stage(ctx, post(multi), owscore.Limits{MaxQueryBytes: len(multi)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := s.TypeNames()
+	if len(names) != 2 || names[0].Local != "roads" || names[0].Namespace != appNS || names[1].Local != "private" || names[1].Namespace != "urn:private" || len(s.ResourceIDs()) != 0 {
+		t.Fatal(names, s.ResourceIDs())
+	}
+	for range 2 {
+		_, err := s.Validate(ctx)
+		var cause *owscore.Error
+		if !errors.As(err, &cause) || cause.Locator != "QUERY" {
+			t.Fatal(err)
+		}
+	}
+	for _, bad := range []string{`<wfs:Other/>`, `<wfs:Query/>`, `<wfs:Query typeNames="t:b" unknown="x"/>`, `<wfs:Query typeNames="t:b"><f:Filter/><f:Filter/></wfs:Query>`, `<wfs:Query typeNames="t:b">`} {
+		if _, err := opts.Stage(ctx, post(first+bad+end), owscore.Limits{}); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	s, err = opts.Stage(ctx, post(first+end), owscore.Limits{})
+	if err != nil || len(s.ResourceIDs()) != 1 {
+		t.Fatal(s.ResourceIDs(), err)
+	}
+	if _, err := s.Validate(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func ExampleStage() {
 	ctx := context.Background()
 	s, err := wfs.Stage(ctx, wfs.Input{Method: "GET", RawQuery: "SERVICE=WFS&REQUEST=GetFeature&VERSION=2.0.0&TYPENAMES=roads&cql_filter=lanes%3D2"}, owscore.Limits{}, "cql_filter")

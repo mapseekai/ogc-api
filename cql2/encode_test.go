@@ -184,6 +184,74 @@ func TestPreserveNumberSpelling(t *testing.T) {
 	}
 }
 
+func TestScalarNumberLimits(t *testing.T) {
+	o := profile()
+	o.NumberLimits = cql2.NumberLimits{MaxBytes: 4096, MaxExponent: 1_000_000_000}
+	for _, raw := range []string{"10e1000000000", "0.01e-1000000000", "0e-1025", strings.Repeat("1", 4096)} {
+		t.Run(raw[:min(len(raw), 20)], func(t *testing.T) {
+			for _, preserve := range []bool{false, true} {
+				o.PreserveNumberSpelling = preserve
+				expr, err := cql2.Parse(`{"op":"=","args":[{"property":"height"},`+raw+`]}`, cql2.JSON, o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				text, err := cql2.EncodeText(expr, o)
+				if err != nil || preserve && text != "height = "+raw {
+					t.Fatalf("text: %q %v", text, err)
+				}
+				if parsed, err := cql2.Parse(text, cql2.Text, o); err != nil || !reflect.DeepEqual(expr, parsed) {
+					t.Fatalf("roundtrip %q: %v", text, err)
+				}
+				if preserve {
+					strict := o
+					strict.Limits.MaxBytes = len(text) - 1
+					if wire, err := cql2.EncodeText(expr, strict); !errors.Is(err, cql2.ErrByteLimit) || wire != "" {
+						t.Fatal("aggregate byte limit ignored")
+					}
+					strict.Limits = o.Limits
+					strict.NumberLimits = cql2.NumberLimits{}
+					if wire, err := cql2.EncodeText(expr, strict); err == nil || wire != "" {
+						t.Fatal("accepted over-budget spelling")
+					}
+				}
+			}
+		})
+	}
+	o.TextDialect.CoerceStringLiterals = true
+	if _, err := cql2.Parse("height='1e1025'", cql2.Text, o); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{"height=1e1000000001", "height='0e-1000000001'", "height=0e9223372036854775808", "height=" + strings.Repeat("2", 4097), "S_INTERSECTS(geom,POINT(1e-1025 2))"} {
+		if _, err := cql2.Parse(input, cql2.Text, o); err == nil {
+			t.Fatal("accepted input outside numeric limits")
+		}
+	}
+	for _, limits := range []cql2.NumberLimits{{MaxBytes: -1}, {MaxBytes: 65537}, {MaxExponent: -1}, {MaxExponent: 1_000_000_001}} {
+		o.NumberLimits = limits
+		if !errors.Is(o.Validate(), cql2.ErrInvalidOptions) {
+			t.Fatal(limits)
+		}
+	}
+}
+
+func TestSmallNumberBudget(t *testing.T) {
+	o := profile()
+	o.NumberLimits = cql2.NumberLimits{MaxBytes: 4, MaxExponent: 99}
+	for _, raw := range []string{"1e60", "1e-9", "1e99", ".5e8"} {
+		expr, err := cql2.Parse("height="+raw, cql2.Text, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := cql2.EncodeText(expr, o)
+		if err != nil {
+			t.Fatalf("%s: %v", raw, err)
+		}
+		if parsed, err := cql2.Parse(text, cql2.Text, o); err != nil || !reflect.DeepEqual(expr, parsed) {
+			t.Fatalf("%q: %v", text, err)
+		}
+	}
+}
+
 func TestExplicitLogicalGrouping(t *testing.T) {
 	o := profile()
 	const input = `NOT height = 42 AND (height = 2 OR height = 3) OR height IS NULL`

@@ -11,6 +11,20 @@ import (
 	"github.com/mapseekai/ogc-api/owscore"
 )
 
+const (
+	// JSONKindObject permits a JSON object, including all nested members.
+	JSONKindObject JSONKind = "object"
+	// JSONKindArray permits a JSON array, including nested arrays and objects.
+	JSONKindArray JSONKind = "array"
+	// JSONKindScalar permits a JSON string, boolean or number. Number tokens
+	// retain their spelling and need not fit in a float64.
+	JSONKindScalar JSONKind = "scalar"
+)
+
+// JSONKind constrains the outer shape of a nullable raw GeoJSON property.
+// The zero value selects the typed rules of RawGeoJSONField.
+type JSONKind string
+
 // RawFeaturePolicy accepts GeoJSON features as the only source of geometry
 // and properties. Each feature still needs its internal Reader ID and a
 // matching public GeoJSON ID. The zero policy requires non-null geometry
@@ -25,18 +39,24 @@ type RawFeaturePolicy struct {
 	// Positions within each geometry must have a consistent dimension.
 	AllowMixedDimensions bool
 	// AllowArrayProperties permits one-dimensional arrays of nullable values
-	// of the declared field type. With RawGeoJSONFields, only fields with
-	// ArrayElementType admit arrays. Nested arrays and objects remain invalid.
+	// of the declared field type. With RawGeoJSONFields, this option enables
+	// ArrayElementType. JSONKindArray is independent of this option.
 	AllowArrayProperties bool
 }
 
 // RawGeoJSONField declares a nullable GeoJSON property. Set Type to allow a
 // scalar and ArrayElementType to allow a one-dimensional array of nullable
-// elements. At least one must be set. Both use the scalar types of Field.
-// ArrayElementType requires RawFeaturePolicy.AllowArrayProperties.
+// elements. Both use the scalar types of Field. ArrayElementType requires
+// RawFeaturePolicy.AllowArrayProperties. Set JSONKind instead to authorize
+// a complete JSON value by shape. At least one rule is required.
 type RawGeoJSONField struct {
 	Type             cql2.Type
 	ArrayElementType cql2.Type
+	// JSONKind excludes Type and ArrayElementType. It authorizes all nested
+	// contents within the feature and page byte limits. The complete feature
+	// must have unique keys in each object and nesting depth at most 64
+	// (feature root at depth 0).
+	JSONKind JSONKind
 }
 
 func (ft *featureType) configureRawFields(fields map[string]RawGeoJSONField, policy *RawFeaturePolicy) error {
@@ -53,6 +73,15 @@ func (ft *featureType) configureRawFields(fields map[string]RawGeoJSONField, pol
 		}
 		if rule.ArrayElementType != "" && (!policy.AllowArrayProperties || schemaType(rule.ArrayElementType) == "") {
 			return fmt.Errorf("invalid raw GeoJSON array field %q", name)
+		}
+		switch rule.JSONKind {
+		case "":
+		case JSONKindObject, JSONKindArray, JSONKindScalar:
+			if rule.Type != "" || rule.ArrayElementType != "" {
+				return fmt.Errorf("conflicting raw GeoJSON field rules for %q", name)
+			}
+		default:
+			return fmt.Errorf("invalid raw GeoJSON kind for %q", name)
 		}
 		ft.rawFields[name] = rule
 	}
@@ -101,6 +130,12 @@ func (p RawFeaturePolicy) validate(ctx context.Context, object map[string]json.R
 		return 0, fmt.Errorf("GeoJSON properties must be an object")
 	}
 	for name, value := range properties {
+		if kind := ft.rawFields[name].JSONKind; kind != "" {
+			if !kind.accepts(value) {
+				return 0, fmt.Errorf("unexpected raw GeoJSON value for %q", name)
+			}
+			continue
+		}
 		array := value[0] == '['
 		field, ok := ft.rawField(name, array)
 		if !ok || array && !p.AllowArrayProperties {
@@ -128,6 +163,21 @@ func (p RawFeaturePolicy) validate(ctx context.Context, object map[string]json.R
 		}
 	}
 	return dimensions, nil
+}
+
+// The complete feature has already passed jsonutil.Decode. RawMessage
+// starts at the first token, so no numeric conversion or second scan is needed.
+func (k JSONKind) accepts(value json.RawMessage) bool {
+	switch value[0] {
+	case 'n':
+		return true
+	case '{':
+		return k == JSONKindObject
+	case '[':
+		return k == JSONKindArray
+	default:
+		return k == JSONKindScalar
+	}
 }
 
 // A nil projection inherits the output field, including its numeric policy.
