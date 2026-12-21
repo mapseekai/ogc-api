@@ -2,7 +2,7 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
-## Unreleased
+## [v0.2.3](docs/release-v0.2.3.md), December 21, 2026
 
 - Parse WFS requests before selecting an authorized catalog. Reuse parsed GET and POST requests and accept decoded KVP input.
 - Opt into exact decimal FES comparisons and always-quoted CQL2 Text property names.
