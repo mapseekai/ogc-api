@@ -241,6 +241,9 @@ type Options struct {
 	// input. EncodeText reuses a recorded spelling only after validating it
 	// against the normalized Number. Geometry coordinates are unaffected.
 	PreserveNumberSpelling bool
+	// NumberLimits bounds each scalar numeric token, including coerced
+	// strings. It does not affect coordinates or change the total Limits.
+	NumberLimits NumberLimits
 	// ExplicitLogicalGrouping makes EncodeText parenthesize nested AND, OR
 	// and NOT operations even when normal precedence would allow omission.
 	ExplicitLogicalGrouping bool

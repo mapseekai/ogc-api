@@ -14,7 +14,7 @@ type jsonParser struct {
 	nodes   int
 }
 
-func parseJSON(input string, limits Limits, preserveNumbers bool) (Expression, error) {
+func parseJSON(input string, limits Limits, options *Options) (Expression, error) {
 	if err := validateJSONEscapes(input); err != nil {
 		return Expression{}, err
 	}
@@ -28,7 +28,7 @@ func parseJSON(input string, limits Limits, preserveNumbers bool) (Expression, e
 	if _, err := decoder.Token(); err != io.EOF {
 		return Expression{}, invalid("trailing JSON")
 	}
-	return jsonExpression(value, limits, 1, preserveNumbers)
+	return jsonExpression(value, limits, 1, options)
 }
 
 func (p *jsonParser) value(depth int) (any, error) {
@@ -92,7 +92,7 @@ func (p *jsonParser) value(depth int) (any, error) {
 	}
 }
 
-func jsonExpression(value any, limits Limits, depth int, preserveNumbers bool) (Expression, error) {
+func jsonExpression(value any, limits Limits, depth int, options *Options) (Expression, error) {
 	if depth > limits.MaxDepth {
 		return Expression{}, classified(ErrDepthLimit, "JSON expression depth")
 	}
@@ -100,7 +100,7 @@ func jsonExpression(value any, limits Limits, depth int, preserveNumbers bool) (
 	case string:
 		return literal(Literal{Type: String, Text: value}), nil
 	case json.Number:
-		n, err := scalarNumber(string(value), preserveNumbers)
+		n, err := options.scalarNumber(string(value))
 		return literal(n), err
 	case bool:
 		return literal(Literal{Type: Boolean, Boolean: value}), nil
@@ -135,7 +135,7 @@ func jsonExpression(value any, limits Limits, depth int, preserveNumbers bool) (
 			}
 			expression := operation(Operator(name))
 			for _, arg := range args {
-				child, err := jsonExpression(arg, limits, depth+1, preserveNumbers)
+				child, err := jsonExpression(arg, limits, depth+1, options)
 				if err != nil {
 					return Expression{}, err
 				}

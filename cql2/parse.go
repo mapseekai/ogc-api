@@ -87,7 +87,7 @@ func parse(input string, language Language, options *Options, spans map[*Literal
 		state.dialect = &options.TextDialect
 		expression, disabled, err = parseText(input, limits, options, spans)
 	case JSON:
-		expression, err = parseJSON(input, limits, options.PreserveNumberSpelling)
+		expression, err = parseJSON(input, limits, options)
 	default:
 		err = classified(ErrInvalidOptions, "filter language")
 	}
@@ -113,6 +113,9 @@ func parse(input string, language Language, options *Options, spans map[*Literal
 // Validate rejects unsupported property types, extension operators and CRS policy.
 func (o Options) Validate() error {
 	if _, err := o.Limits.normalized(); err != nil {
+		return err
+	}
+	if err := o.NumberLimits.Validate(); err != nil {
 		return err
 	}
 	if o.CRSDefinition != (common.CRS{}) {
@@ -322,8 +325,8 @@ func (v *validation) expression(e *Expression, depth int) (Type, error) {
 			return "", invalid("comparison arity")
 		}
 		if v.dialect != nil && v.dialect.CoerceStringLiterals {
-			types[1] = coerceStringLiteral(e.Args[1], types[1], types[0])
-			types[0] = coerceStringLiteral(e.Args[0], types[0], types[1])
+			types[1] = v.coerceStringLiteral(e.Args[1], types[1], types[0])
+			types[0] = v.coerceStringLiteral(e.Args[0], types[0], types[1])
 		}
 		if !comparable(types[0], types[1]) {
 			return "", classified(ErrType, "comparison operand")
@@ -351,7 +354,7 @@ func (v *validation) function(e *Expression, types []Type) (Type, error) {
 	for i, want := range signature.Parameters {
 		got := types[i]
 		if v.dialect.CoerceStringLiterals {
-			got = coerceStringLiteral(e.Args[i], got, want)
+			got = v.coerceStringLiteral(e.Args[i], got, want)
 		}
 		if got == want || (want == Number && got == Integer) {
 			continue
@@ -367,7 +370,7 @@ func (v *validation) function(e *Expression, types []Type) (Type, error) {
 func (v *validation) coerceArguments(args []Expression, types []Type) {
 	if v.dialect != nil && v.dialect.CoerceStringLiterals {
 		for i := 1; i < len(args); i++ {
-			types[i] = coerceStringLiteral(args[i], types[i], types[0])
+			types[i] = v.coerceStringLiteral(args[i], types[i], types[0])
 		}
 	}
 }

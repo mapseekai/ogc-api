@@ -22,12 +22,16 @@ import (
 // safe to call concurrently.
 type XMLFilterMapping struct {
 	// ExactNumbers preserves Number comparisons as exact CQL2 decimals within
-	// the limits of cql2.ParseNumberLiteral. The default uses float64.
+	// NumberLimits. The default uses float64.
 	// Integer fields retain their signed 64-bit range.
 	ExactNumbers bool
 	// PreserveNumberSpelling implies ExactNumbers and retains the trimmed
 	// spelling of Number literals for cql2.Options.PreserveNumberSpelling.
 	PreserveNumberSpelling bool
+	// NumberLimits bounds each exact Number literal after trimming. Nonzero
+	// settings require ExactNumbers or PreserveNumberSpelling. The WFS request
+	// size limit still applies. Use the same limits for CQL2 encoding.
+	NumberLimits cql2.NumberLimits
 	// ValueReference returns the original name of a field in the collection.
 	ValueReference func(context.Context, XMLReference) (string, error)
 	// ResourceID returns a feature ID and the original ID of its collection.
@@ -280,7 +284,7 @@ func invalidMapping(cause error) *owscore.Error {
 func (m XMLFilterMapping) comparisonLiteral(typ cql2.Type, text string) (cql2.Literal, bool) {
 	if typ == cql2.Number && (m.ExactNumbers || m.PreserveNumberSpelling) {
 		raw := strings.TrimSpace(text)
-		literal, err := cql2.ParseNumberLiteral(raw)
+		literal, err := m.NumberLimits.ParseNumberLiteral(raw)
 		if err == nil && m.PreserveNumberSpelling {
 			literal.NumberSpelling = strings.Clone(raw)
 		}

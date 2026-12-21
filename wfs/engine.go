@@ -240,6 +240,12 @@ func New(cfg Config) (*Engine, error) {
 	if err := cfg.Limits.Validate(); err != nil {
 		return nil, err
 	}
+	if err := cfg.XMLFilter.NumberLimits.Validate(); err != nil {
+		return nil, err
+	}
+	if cfg.XMLFilter.NumberLimits != (cql2.NumberLimits{}) && !cfg.XMLFilter.ExactNumbers && !cfg.XMLFilter.PreserveNumberSpelling {
+		return nil, fmt.Errorf("WFS number limits require exact numbers")
+	}
 	if cfg.DefaultCount == 0 {
 		cfg.DefaultCount = 100
 	}

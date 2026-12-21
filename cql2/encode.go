@@ -205,10 +205,10 @@ func (e *textEncoder) literal(value Literal, depth int) {
 		e.quoted(value.Text, '\'')
 	case Number:
 		if !e.options.PreserveNumberSpelling || value.NumberSpelling == "" {
-			e.number(value.Number)
+			e.number(value.Number, e.options.NumberLimits)
 			return
 		}
-		original, err := ParseNumberLiteral(value.NumberSpelling)
+		original, err := e.options.NumberLimits.ParseNumberLiteral(value.NumberSpelling)
 		if err != nil {
 			e.err = err
 			return
@@ -363,18 +363,18 @@ func (e *textEncoder) numbers(numbers []json.Number, separator string) {
 		if i != 0 {
 			e.write(separator)
 		}
-		e.number(n)
+		e.number(n, NumberLimits{})
 		if e.err != nil {
 			return
 		}
 	}
 }
 
-func (e *textEncoder) number(n json.Number) {
+func (e *textEncoder) number(n json.Number, limits NumberLimits) {
 	if e.err != nil {
 		return
 	}
-	wire, err := numberForText(string(n))
+	wire, err := numberForText(string(n), limits)
 	if err != nil {
 		e.err = err
 		return
@@ -528,27 +528,35 @@ func encodeCharacterEscape(c byte) string {
 	}
 }
 
-func numberForText(raw string) (string, error) {
-	if len(raw) > maxNumericBytes+8 {
-		return "", classified(ErrByteLimit, "numeric literal length")
-	}
-	value, err := ParseNumberLiteral(raw)
-	if err == nil {
-		raw = string(value.Number)
-	} else if errors.Is(err, ErrSyntax) {
+func numberForText(raw string, limits NumberLimits) (string, error) {
+	value, err := limits.ParseNumberLiteral(raw)
+	if errors.Is(err, ErrSyntax) || errors.Is(err, ErrInvalidOptions) {
 		return "", err
 	}
+	limits = limits.defaults()
+	// Normalization emits at most 64 plain digits plus a sign, or inserts
+	// a dot, "e", exponent sign and up to ten exponent digits.
+	if len(raw) > max(65, limits.MaxBytes+13) {
+		return "", classified(ErrByteLimit, "numeric literal length")
+	}
+	if err == nil {
+		raw = string(value.Number)
+	}
 	mantissa, exp, scientific := strings.Cut(raw, "e")
-	if !scientific {
-		return raw, err
+	exponent := 0
+	if scientific {
+		var exponentErr error
+		exponent, exponentErr = strconv.Atoi(exp)
+		maxScale := limits.MaxExponent + limits.MaxBytes
+		if exponentErr != nil || exponent < -maxScale || exponent > maxScale {
+			return "", classified(ErrUnrepresentable, "numeric scale")
+		}
 	}
-	exponent, exponentErr := strconv.Atoi(exp)
-	if exponentErr != nil || exponent < -2*maxNumericExponent || exponent > 2*maxNumericExponent {
-		return "", classified(ErrUnrepresentable, "numeric scale")
-	}
-	if err == nil && len(raw) <= maxNumericBytes && exponent >= -maxNumericExponent && exponent <= maxNumericExponent {
+	if err == nil && len(raw) <= limits.MaxBytes && exponent >= -limits.MaxExponent && exponent <= limits.MaxExponent {
 		return raw, nil
 	}
+	// A compact input can normalize past a wire limit (10e1024 or 1e60).
+	// Search for an equivalent spelling with a bounded decimal-point shift.
 	sign := ""
 	if strings.HasPrefix(mantissa, "-") {
 		sign, mantissa = "-", mantissa[1:]
@@ -556,12 +564,23 @@ func numberForText(raw string) (string, error) {
 	whole, fraction, _ := strings.Cut(mantissa, ".")
 	digits := whole + fraction
 	point := len(whole) + exponent
-	low, high := point-maxNumericExponent, point+maxNumericExponent
+	trimmed := strings.TrimLeft(digits, "0")
+	point -= len(digits) - len(trimmed)
+	digits = strings.TrimRight(trimmed, "0")
+	low, high := point-limits.MaxExponent, point+limits.MaxExponent
 	clamp := func(p int) int { return max(low, min(p, high)) }
 	integerPoint := clamp(len(digits))
 	fractionalPoint := clamp(max(0, min(point, len(digits)-1)))
 	shortest := ""
 	for _, at := range []int{integerPoint, fractionalPoint, point} {
+		// Skip expansions that cannot fit or beat the current spelling.
+		budget := limits.MaxBytes - len(sign)
+		if shortest != "" {
+			budget = min(budget, len(shortest)-1)
+		}
+		if at > budget || at <= 0 && 1-at+len(digits) > budget {
+			continue
+		}
 		var candidate string
 		switch {
 		case at <= 0:
@@ -579,8 +598,11 @@ func numberForText(raw string) (string, error) {
 		}
 	}
 	wire := sign + shortest
-	if candidate, candidateErr := ParseNumberLiteral(wire); candidateErr == nil && string(candidate.Number) == raw {
+	if candidate, candidateErr := limits.ParseNumberLiteral(wire); candidateErr == nil && string(candidate.Number) == raw {
 		return wire, nil
+	}
+	if errors.Is(err, ErrByteLimit) && !scientific {
+		return "", err
 	}
 	return "", classified(ErrUnrepresentable, "numeric literal")
 }
