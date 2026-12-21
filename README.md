@@ -11,7 +11,7 @@ Build a Go service that publishes spatial data over OGC APIs, WMS, WMTS, WFS, or
 Use Go 1.25 or later for the source workspace. Run these commands in a terminal.
 
 ```sh
-git clone --branch v0.2.4 https://github.com/mapseekai/ogc-api.git
+git clone --branch v0.2.5 https://github.com/mapseekai/ogc-api.git
 cd ogc-api
 go run ./examples/ogcapi
 ```
@@ -63,13 +63,13 @@ For more requests, see [tiles, coverages, and jobs](docs/ogc-api.md). Press Ctrl
 
 ## Add the library to a Go module
 
-The core uses the Go standard library and requires Go 1.24 or later. In an existing module, install v0.2.4.
+The core uses the Go standard library and requires Go 1.24 or later. In an existing module, install v0.2.5.
 
 ```bash
-GOWORK=off go get github.com/mapseekai/ogc-api@v0.2.4
+GOWORK=off go get github.com/mapseekai/ogc-api@v0.2.5
 ```
 
-Import a package such as `github.com/mapseekai/ogc-api/api`. The module root has no Go package. See the [v0.2.4 release notes](docs/release-v0.2.4.md) for upgrade instructions.
+Import a package such as `github.com/mapseekai/ogc-api/api`. The module root has no Go package. See the [v0.2.5 release notes](docs/release-v0.2.5.md) for upgrade instructions.
 
 This program reads a landing page without opening a socket. Save it as `main.go` and run `go run main.go`. It prints `200 Roads`.
 

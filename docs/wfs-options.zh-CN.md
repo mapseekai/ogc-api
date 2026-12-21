@@ -38,11 +38,47 @@
 
 通过 `Config.PageFilter` 把绑定后的 FES 条件转换成前后页链接使用的等价扩展参数。例如，将 Reader 实际执行的表达式放入 `wfs.FilterExtension{Name: "cql_filter", Value: text}` 后返回。返回零值可保留 FILTER。引擎控制目标地址、偏移和查询预算。`LowercasePageKeys` 只转换生成的键名。宿主须先处理 PageEndpoint 中的固定参数。
 
+## 分阶段解析与分页限制
+
+若分阶段处理请求，在两个入口使用相同的过滤和窗口配置。
+
+```go
+cfg.FilterExtensions = []string{"cql_filter", "single_line"}
+cfg.MultilineFilterExtensions = []string{"cql_filter"}
+cfg.AllowCrossingBBox = true
+opts := wfs.StageOptions{
+	FilterExtensions:          cfg.FilterExtensions,
+	MultilineFilterExtensions: cfg.MultilineFilterExtensions,
+	AllowCrossingBBox:         cfg.AllowCrossingBBox,
+	DeferQueryCount:           true,
+}
+staged, err := opts.Stage(ctx, input, limits)
+```
+
+检查错误后，用 `staged.TypeNames()` 查看各 Query 的类型和命名空间。该信息只用于路由。宿主可直接拒绝未授权请求。已授权时仍要调用 `Validate`，多条 Query 会在进入 Reader 前失败。缺少 Query、XML 结构错误或正文超限仍在第一阶段失败。已解码的 GET 参数可用 `opts.StageDecoded`。
+
+此例只允许 cql_filter 携带 CR 或 LF。发送 GET 时对参数值做一次 URL 编码。生成分页链接时，`PageFilter` 返回解码后的文本，库负责转义。保持原有重复键、选择器互斥和链接大小检查。
+
+对于 `bbox=170,-1,-170,2`，Reader 应查询从 170°E 向东越过日期变更线到 170°W 的区域。不得将两个经度重新排序。集合元数据边界仍要求西界不大于东界。
+
 ## 分别指定数值输入和输出
 
 将 String 字段的 `Field.FilterType` 设为 Number，可在过滤时使用数值比较，在输出时保留 `"NaN"` 等文本。对 Number 字段启用 `ExactNumberOutput` 后，GML 和类型化 GeoJSON 可以原样输出 `1e400` 等通过预算校验的 JSON 数字。XSD 仍声明 xsd:double。客户端若转为 float64，仍可能损失精度或溢出。
 
 在 FES 端启用 `XMLFilter.PreserveNumberSpelling`，在 Text 编码端启用 `cql2.Options.PreserveNumberSpelling`，可保留 `-1E-400` 等数字的原始写法。前者同时启用精确转换。数值以 `Literal.Number` 为准，编码器会核对原始写法与数值是否匹配，并校验目标语法。启用 `ExplicitLogicalGrouping` 可为嵌套逻辑运算加括号。数据库方言转换仍由宿主负责。
+
+若需保留 `1e1025`、`0e-1025` 或 1,050 位小数，请在绑定与编码时使用相同的单个数字限制。零值分别默认 1,024 字节和指数绝对值 1,024。两项上限分别为 65,536 与 1,000,000,000。此选项要求启用精确数值或保留原文，且不会扩大请求、过滤表达式或输出属性的预算。反向比较需要启用 `PropertyComparisons`。
+
+```go
+numbers := cql2.NumberLimits{MaxBytes: 2048, MaxExponent: 2048}
+cfg.XMLFilter.PreserveNumberSpelling = true
+cfg.XMLFilter.NumberLimits = numbers
+textOptions := cql2.Options{
+	Properties:          map[string]cql2.Type{"exact": cql2.Number},
+	PropertyComparisons: true, PreserveNumberSpelling: true,
+	NumberLimits: numbers,
+}
+```
 
 ## 声明原始 GeoJSON 属性
 
@@ -58,4 +94,17 @@ collection.RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
 }
 ```
 
-此配置允许 tags 为整数数组，big 为大整数。顶层 Point 的 `coordinates: []` 与 null 几何分别控制。未声明的属性、嵌套数组和非法要素都会使整页失败。该配置不改变 XSD、GML 或过滤字段。
+此配置允许 tags 为整数数组，big 为大整数。顶层 Point 的 `coordinates: []` 与 null 几何分别控制。使用上述类型声明时，未声明的属性、嵌套数组和非法要素都会使整页失败。该配置不改变 XSD、GML 或过滤字段。
+
+若整个属性及所有嵌套成员都可公开，可改用 `JSONKind` 限定最外层类型。该规则与同一字段上的 `Type` 和 `ArrayElementType` 互斥。
+
+```go
+collection.RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
+	"obj":     {JSONKind: wfs.JSONKindObject},
+	"matrix":  {JSONKind: wfs.JSONKindArray},
+	"exact":   {JSONKind: wfs.JSONKindScalar},
+	"special": {JSONKind: wfs.JSONKindScalar},
+}
+```
+
+以上字段均允许 null。数组允许嵌套，标量可为字符串、布尔值或数字。`1e400` 保持数字原文，`"NaN"` 保持字符串。每个对象的键必须唯一。完整要素的最大深度为 64，根为 0。仍需遵守 `GeoJSON.MaxFeatureBytes` 与 `MaxResponseBytes`。
