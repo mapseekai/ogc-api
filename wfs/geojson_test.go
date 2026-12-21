@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -212,6 +213,126 @@ func TestRawGeoJSONKinds(t *testing.T) {
 		t.Fatal(err)
 	}
 	request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 500)
+}
+
+func TestRawGeoJSONCombinedKinds(t *testing.T) {
+	const point = `{"type":"Point","coordinates":[1,2]}`
+	const object = `{"n":9007199254740993}`
+	const array = `[[1],1e400]`
+	const scalar = `1.200E-400`
+	input := wfs.Input{Method: "GET", RawQuery: geoRoads + "&COUNT=4"}
+	for _, tc := range []struct {
+		kind     wfs.JSONKind
+		accepted []string
+		rejected string
+	}{
+		{wfs.JSONKindObjectOrArray, []string{object, array}, scalar},
+		{wfs.JSONKindObjectOrScalar, []string{object, scalar}, array},
+		{wfs.JSONKindArrayOrScalar, []string{array, scalar}, object},
+		{wfs.JSONKindAny, []string{object, array, scalar}, ""},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			items := []wfs.Feature{rawFeature("0", "0", point, `{"doc":null}`)}
+			for i, value := range tc.accepted {
+				id := strconv.Itoa(i + 1)
+				items = append(items, rawFeature(id, id, point, `{"doc":`+value+`}`))
+			}
+			cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+				return wfs.Page{NumberMatched: uint64(len(items)), Features: items}, nil
+			})
+			cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{}
+			cfg.Collections[0].RawGeoJSONFields = map[string]wfs.RawGeoJSONField{"doc": {JSONKind: tc.kind}}
+			e, err := wfs.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, _ := request(t, e, input, 200)
+			for _, item := range items {
+				assertContains(t, data, string(item.GeoJSON))
+			}
+			if tc.rejected != "" {
+				items[0] = rawFeature("0", "0", point, `{"doc":`+tc.rejected+`}`)
+				request(t, e, input, 500)
+			}
+		})
+	}
+}
+
+func TestRawGeoJSONExtraField(t *testing.T) {
+	const point = `{"type":"Point","coordinates":[1,2]}`
+	const exact = `"big":9007199254740993`
+	items := []wfs.Feature{
+		rawFeature("1", "1", point, `{"doc":{},`+exact+`}`),
+		rawFeature("2", "2", point, `{"label":"public","big":null}`),
+	}
+	cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+		return wfs.Page{NumberMatched: 2, Features: items}, nil
+	})
+	cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{}
+	cfg.Collections[0].RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
+		"doc":   {JSONKind: wfs.JSONKindObject},
+		"label": {Type: cql2.String},
+	}
+	cfg.Collections[0].RawGeoJSONExtraField = func(_ context.Context, name string) wfs.JSONKind {
+		switch name {
+		case "big":
+			return wfs.JSONKindScalar
+		case "invalid":
+			return "any"
+		case "doc", "label", "":
+			t.Errorf("approval requested for %q", name)
+			return wfs.JSONKindAny
+		default:
+			return ""
+		}
+	}
+	e, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Collections[0].RawGeoJSONExtraField = nil
+	input := wfs.Input{Method: "GET", RawQuery: geoRoads}
+	data, _ := request(t, e, input, 200)
+	assertContains(t, data, exact, `"big":null`)
+	request(t, e, wfs.Input{Method: "GET", RawQuery: strings.Replace(geoRoads, "transport:roads", "transport:stations", 1)}, 500)
+	schema, _ := request(t, e, wfs.Input{Method: "GET", RawQuery: parameters + "DescribeFeatureType&TYPENAMES=roads"}, 200)
+	if strings.Contains(string(schema), `name="big"`) {
+		t.Fatal("approved raw field leaked into XSD")
+	}
+
+	for _, tc := range []struct{ name, properties string }{
+		{"unknown field", `{"private":null}`},
+		{"invalid kind", `{"invalid":null}`},
+		{"empty name", `{"":null}`},
+		{"wrong approved kind", `{"big":[]}`},
+		{"declared kind", `{"doc":[]}`},
+		{"declared type", `{"label":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items[1] = rawFeature("2", "2", point, tc.properties)
+			data, _ := request(t, e, input, 500)
+			if strings.Contains(string(data), exact) {
+				t.Fatalf("partial page: %s", data)
+			}
+		})
+	}
+}
+
+func TestRawGeoJSONExtraFieldConfiguration(t *testing.T) {
+	cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) { return wfs.Page{}, nil })
+	cfg.Collections[0].RawGeoJSONExtraField = func(context.Context, string) wfs.JSONKind { return "" }
+	cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{}
+	if _, err := wfs.New(cfg); err == nil {
+		t.Fatal("accepted extra field approval without an explicit projection")
+	}
+	cfg.Collections[0].RawGeoJSONFields = map[string]wfs.RawGeoJSONField{}
+	if _, err := wfs.New(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.GeoJSON.RawFeatures = nil
+	if _, err := wfs.New(cfg); err == nil {
+		t.Fatal("accepted extra field approval without RawFeatures")
+	}
 }
 
 func TestRawGeoJSONFieldDeclarations(t *testing.T) {

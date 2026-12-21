@@ -19,6 +19,14 @@ const (
 	// JSONKindScalar permits a JSON string, boolean or number. Number tokens
 	// retain their spelling and need not fit in a float64.
 	JSONKindScalar JSONKind = "scalar"
+	// JSONKindObjectOrArray permits JSON objects and arrays.
+	JSONKindObjectOrArray JSONKind = "object|array"
+	// JSONKindObjectOrScalar permits JSON objects and scalars.
+	JSONKindObjectOrScalar JSONKind = "object|scalar"
+	// JSONKindArrayOrScalar permits JSON arrays and scalars.
+	JSONKindArrayOrScalar JSONKind = "array|scalar"
+	// JSONKindAny permits every JSON value.
+	JSONKindAny JSONKind = "object|array|scalar"
 )
 
 // JSONKind constrains the outer shape of a nullable raw GeoJSON property.
@@ -40,7 +48,7 @@ type RawFeaturePolicy struct {
 	AllowMixedDimensions bool
 	// AllowArrayProperties permits one-dimensional arrays of nullable values
 	// of the declared field type. With RawGeoJSONFields, this option enables
-	// ArrayElementType. JSONKindArray is independent of this option.
+	// ArrayElementType. JSONKind rules are independent of this option.
 	AllowArrayProperties bool
 }
 
@@ -59,12 +67,16 @@ type RawGeoJSONField struct {
 	JSONKind JSONKind
 }
 
-func (ft *featureType) configureRawFields(fields map[string]RawGeoJSONField, policy *RawFeaturePolicy) error {
-	if fields == nil {
+func (ft *featureType) configureRawFields(collection Collection, policy *RawFeaturePolicy) error {
+	fields, extra := collection.RawGeoJSONFields, collection.RawGeoJSONExtraField
+	if fields == nil && extra == nil {
 		return nil
 	}
 	if policy == nil {
 		return fmt.Errorf("raw GeoJSON fields require RawFeatures")
+	}
+	if fields == nil {
+		return fmt.Errorf("raw GeoJSON extra field approval requires RawGeoJSONFields")
 	}
 	ft.rawFields = make(map[string]RawGeoJSONField, len(fields))
 	for name, rule := range fields {
@@ -74,17 +86,17 @@ func (ft *featureType) configureRawFields(fields map[string]RawGeoJSONField, pol
 		if rule.ArrayElementType != "" && (!policy.AllowArrayProperties || schemaType(rule.ArrayElementType) == "") {
 			return fmt.Errorf("invalid raw GeoJSON array field %q", name)
 		}
-		switch rule.JSONKind {
-		case "":
-		case JSONKindObject, JSONKindArray, JSONKindScalar:
+		if kind := rule.JSONKind; kind != "" {
+			if !kind.valid() {
+				return fmt.Errorf("invalid raw GeoJSON kind for %q", name)
+			}
 			if rule.Type != "" || rule.ArrayElementType != "" {
 				return fmt.Errorf("conflicting raw GeoJSON field rules for %q", name)
 			}
-		default:
-			return fmt.Errorf("invalid raw GeoJSON kind for %q", name)
 		}
 		ft.rawFields[name] = rule
 	}
+	ft.rawExtraField = extra
 	return nil
 }
 
@@ -130,7 +142,18 @@ func (p RawFeaturePolicy) validate(ctx context.Context, object map[string]json.R
 		return 0, fmt.Errorf("GeoJSON properties must be an object")
 	}
 	for name, value := range properties {
-		if kind := ft.rawFields[name].JSONKind; kind != "" {
+		rule, declared := ft.rawFields[name]
+		kind := rule.JSONKind
+		if !declared && ft.rawExtraField != nil && validID(name) {
+			kind = ft.rawExtraField(ctx, name)
+			if err := ctx.Err(); err != nil {
+				return 0, err
+			}
+			if !kind.valid() {
+				return 0, fmt.Errorf("unexpected raw GeoJSON property %q", name)
+			}
+		}
+		if kind != "" {
 			if !kind.accepts(value) {
 				return 0, fmt.Errorf("unexpected raw GeoJSON value for %q", name)
 			}
@@ -165,18 +188,28 @@ func (p RawFeaturePolicy) validate(ctx context.Context, object map[string]json.R
 	return dimensions, nil
 }
 
+func (k JSONKind) valid() bool {
+	switch k {
+	case JSONKindObject, JSONKindArray, JSONKindScalar, JSONKindObjectOrArray, JSONKindObjectOrScalar, JSONKindArrayOrScalar, JSONKindAny:
+		return true
+	default:
+		return false
+	}
+}
+
 // The complete feature has already passed jsonutil.Decode. RawMessage
 // starts at the first token, so no numeric conversion or second scan is needed.
 func (k JSONKind) accepts(value json.RawMessage) bool {
-	switch value[0] {
-	case 'n':
+	if k == JSONKindAny || value[0] == 'n' {
 		return true
+	}
+	switch value[0] {
 	case '{':
-		return k == JSONKindObject
+		return k == JSONKindObject || k == JSONKindObjectOrArray || k == JSONKindObjectOrScalar
 	case '[':
-		return k == JSONKindArray
+		return k == JSONKindArray || k == JSONKindObjectOrArray || k == JSONKindArrayOrScalar
 	default:
-		return k == JSONKindScalar
+		return k == JSONKindScalar || k == JSONKindObjectOrScalar || k == JSONKindArrayOrScalar
 	}
 }
 

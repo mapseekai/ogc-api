@@ -48,26 +48,15 @@ func ParseNumberLiteral(raw string) (Literal, error) {
 // the same compact normalization as the package function. Its length and
 // exponent may exceed the wire limits when the decimal point moves.
 func (l NumberLimits) ParseNumberLiteral(raw string) (Literal, error) {
-	if err := l.Validate(); err != nil {
+	l = l.defaults()
+	if err := l.checkNumberInput(raw); err != nil {
 		return Literal{}, err
 	}
-	l = l.defaults()
-	if len(raw) > l.MaxBytes {
-		return Literal{}, classified(ErrByteLimit, "numeric literal length")
-	}
-	if len(raw) == 0 {
-		return Literal{}, invalid("numeric literal")
-	}
-	negative := false
-	if raw[0] == '+' || raw[0] == '-' {
-		negative = raw[0] == '-'
-		raw = raw[1:]
-	}
-	mantissa, expText, exponentPresent := strings.Cut(strings.ToLower(raw), "e")
+	sign, mantissa, expText := splitNumber(raw)
 	exponent := 0
-	if exponentPresent {
+	if expText != "" {
 		var err error
-		exponent, err = strconv.Atoi(expText)
+		exponent, err = strconv.Atoi(expText[1:])
 		if err != nil {
 			return Literal{}, invalid("numeric exponent")
 		}
@@ -75,20 +64,11 @@ func (l NumberLimits) ParseNumberLiteral(raw string) (Literal, error) {
 			return Literal{}, classified(ErrType, "numeric exponent range")
 		}
 	}
-	whole, fraction, dot := strings.Cut(mantissa, ".")
-	if whole == "" && (!dot || fraction == "") {
+	whole, fraction, ok := numberMantissa(mantissa)
+	if !ok {
 		return Literal{}, invalid("numeric literal")
 	}
-	digits := whole + fraction
-	if digits == "" {
-		return Literal{}, invalid("numeric literal")
-	}
-	for _, c := range digits {
-		if c < '0' || c > '9' {
-			return Literal{}, invalid("numeric literal")
-		}
-	}
-	digits = strings.TrimLeft(digits, "0")
+	digits := strings.TrimLeft(whole+fraction, "0")
 	if digits == "" {
 		return Literal{Type: Number, Number: "0"}, nil
 	}
@@ -119,10 +99,86 @@ func (l NumberLimits) ParseNumberLiteral(raw string) (Literal, error) {
 	default:
 		normalized = digits[:point] + "." + digits[point:]
 	}
-	if negative {
+	if sign == "-" {
 		normalized = "-" + normalized
 	}
 	return Literal{Type: Number, Number: json.Number(strings.Clone(normalized))}, nil
+}
+
+// ParseNumberSpelling returns an owned scalar number for forwarding. It checks
+// decimal syntax and MaxBytes. It leaves the exponent unchanged regardless of
+// its magnitude. NumberSpelling holds raw and Number uses JSON number syntax.
+func (l NumberLimits) ParseNumberSpelling(raw string) (Literal, error) {
+	l = l.defaults()
+	if err := l.checkNumberInput(raw); err != nil {
+		return Literal{}, err
+	}
+	sign, mantissa, expText := splitNumber(raw)
+	if expText != "" {
+		digits := expText[1:]
+		if len(digits) != 0 && (digits[0] == '+' || digits[0] == '-') {
+			digits = digits[1:]
+		}
+		if digits == "" || !decimalDigits(digits) {
+			return Literal{}, invalid("numeric exponent")
+		}
+	}
+	whole, fraction, ok := numberMantissa(mantissa)
+	if !ok {
+		return Literal{}, invalid("numeric literal")
+	}
+	spelling := strings.Clone(raw)
+	number := spelling
+	if sign == "+" || whole == "" || (len(whole) > 1 && whole[0] == '0') || strings.HasSuffix(mantissa, ".") {
+		sign = strings.TrimPrefix(sign, "+")
+		whole = strings.TrimLeft(whole, "0")
+		if whole == "" {
+			whole = "0"
+		}
+		point := ""
+		if fraction != "" {
+			point = "."
+		}
+		number = strings.Clone(sign + whole + point + fraction + expText)
+	}
+	return Literal{Type: Number, Number: json.Number(number), NumberSpelling: spelling}, nil
+}
+
+func (l NumberLimits) checkNumberInput(raw string) error {
+	if err := l.Validate(); err != nil {
+		return err
+	}
+	if len(raw) > l.MaxBytes {
+		return classified(ErrByteLimit, "numeric literal length")
+	}
+	if raw == "" {
+		return invalid("numeric literal")
+	}
+	return nil
+}
+
+func splitNumber(raw string) (sign, mantissa, exponent string) {
+	if raw[0] == '+' || raw[0] == '-' {
+		sign, raw = raw[:1], raw[1:]
+	}
+	if i := strings.IndexAny(raw, "eE"); i >= 0 {
+		return sign, raw[:i], raw[i:]
+	}
+	return sign, raw, ""
+}
+
+func numberMantissa(raw string) (whole, fraction string, ok bool) {
+	whole, fraction, _ = strings.Cut(raw, ".")
+	return whole, fraction, (whole != "" || fraction != "") && decimalDigits(whole) && decimalDigits(fraction)
+}
+
+func decimalDigits(raw string) bool {
+	for i := range len(raw) {
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *Options) scalarNumber(raw string) (Literal, error) {

@@ -212,6 +212,77 @@ func TestFESNumberLimits(t *testing.T) {
 	}
 }
 
+func TestFESLexicalNumbers(t *testing.T) {
+	var received *cql2.Expression
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		received = q.Filter
+		return wfs.Page{}, nil
+	})
+	cfg.Collections[0].Fields = append(cfg.Collections[0].Fields,
+		wfs.Field{Name: "exact", Type: cql2.String, FilterType: cql2.Number},
+		wfs.Field{Name: "counter", Type: cql2.Integer},
+	)
+	cfg.XMLFilter.LexicalNumbers = true
+	cfg.XMLFilter.NumberLimits = cql2.NumberLimits{MaxBytes: 48}
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := cql2.Options{
+		Properties:          map[string]cql2.Type{"exact": cql2.Number},
+		NumberLimits:        cfg.XMLFilter.NumberLimits,
+		PropertyComparisons: true, AlwaysQuotePropertyNames: true, LexicalNumbers: true,
+	}
+	for _, tc := range []struct {
+		field, raw, number string
+	}{
+		{"exact", "0e1000000001", "0e1000000001"},
+		{"exact", "1e1000000001", "1e1000000001"},
+		{"exact", "+001.50E-999999999999999999999999999999", "1.50E-999999999999999999999999999999"},
+		{"exact", "1e+" + strings.Repeat("9", 45), "1e+" + strings.Repeat("9", 45)},
+		{"exact", "1e+" + strings.Repeat("9", 46), ""},
+		{"exact", "1e+-2", ""},
+		{"exact", "1e", ""},
+		{"exact", "NaN", ""},
+		{"counter", "9223372036854775808", ""},
+		{"counter", "1e1000000001", ""},
+	} {
+		t.Run(tc.field+"/"+tc.raw, func(t *testing.T) {
+			filter := `<f:Filter` + fesPrefix + `><f:PropertyIsLessThan><f:Literal> ` + tc.raw + ` </f:Literal><f:ValueReference>` + tc.field + `</f:ValueReference></f:PropertyIsLessThan></f:Filter>`
+			for _, input := range []wfs.Input{
+				{Method: "GET", RawQuery: getRoads + "&FILTER=" + url.QueryEscape(filter)},
+				post(getRoadsXML + getRoadsQuery + `>` + filter + `</wfs:Query></wfs:GetFeature>`),
+			} {
+				received = nil
+				if tc.number == "" {
+					data, _ := request(t, engine, input, 400)
+					assertContains(t, data, `locator="FILTER"`)
+					if received != nil {
+						t.Fatal("invalid literal reached Reader")
+					}
+					continue
+				}
+				request(t, engine, input, 200)
+				if received == nil || received.Args[0].Literal == nil || received.Args[1].Property != tc.field {
+					t.Fatalf("lost FES operand order: %+v", received)
+				}
+				value := received.Args[0].Literal
+				if string(value.Number) != tc.number || value.NumberSpelling != tc.raw {
+					t.Fatalf("numeric literal = %+v", value)
+				}
+				text, err := cql2.EncodeText(*received, options)
+				if err != nil || text != tc.raw+` < "exact"` {
+					t.Fatalf("text %q: %v", text, err)
+				}
+				decoded, err := cql2.Parse(text, cql2.Text, options)
+				if err != nil || !reflect.DeepEqual(*received, decoded) {
+					t.Fatalf("round trip %q: %v", text, err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkFESNumber(b *testing.B) {
 	for _, mode := range []string{"default", "exact"} {
 		cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) { return wfs.Page{}, nil })

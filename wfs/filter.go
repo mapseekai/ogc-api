@@ -28,9 +28,13 @@ type XMLFilterMapping struct {
 	// PreserveNumberSpelling implies ExactNumbers and retains the trimmed
 	// spelling of Number literals for cql2.Options.PreserveNumberSpelling.
 	PreserveNumberSpelling bool
+	// LexicalNumbers forwards Number comparisons with the trimmed literal
+	// spelling. It uses NumberLimits.MaxBytes without applying MaxExponent.
+	// Encode with cql2.Options.LexicalNumbers to retain the spelling.
+	LexicalNumbers bool
 	// NumberLimits bounds each exact Number literal after trimming. Nonzero
-	// settings require ExactNumbers or PreserveNumberSpelling. The WFS request
-	// size limit still applies. Use the same limits for CQL2 encoding.
+	// settings require ExactNumbers, PreserveNumberSpelling or LexicalNumbers.
+	// The WFS request size limit still applies. Use the same limits for CQL2 encoding.
 	NumberLimits cql2.NumberLimits
 	// ValueReference returns the original name of a field in the collection.
 	ValueReference func(context.Context, XMLReference) (string, error)
@@ -282,6 +286,10 @@ func invalidMapping(cause error) *owscore.Error {
 }
 
 func (m XMLFilterMapping) comparisonLiteral(typ cql2.Type, text string) (cql2.Literal, bool) {
+	if typ == cql2.Number && m.LexicalNumbers {
+		literal, err := m.NumberLimits.ParseNumberSpelling(strings.TrimSpace(text))
+		return literal, err == nil
+	}
 	if typ == cql2.Number && (m.ExactNumbers || m.PreserveNumberSpelling) {
 		raw := strings.TrimSpace(text)
 		literal, err := m.NumberLimits.ParseNumberLiteral(raw)

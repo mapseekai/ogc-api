@@ -32,6 +32,10 @@ type StageOptions struct {
 	// MultilineFilterExtensions is the subset that may contain CR and LF.
 	// Enable the same names on the target engine to accept those requests.
 	MultilineFilterExtensions []string
+	// WhitespaceFilterExtensions permits nonempty whitespace-only values in a
+	// subset of FilterExtensions. CR and LF still require MultilineFilterExtensions.
+	// Enable the same names on the target engine.
+	WhitespaceFilterExtensions []string
 	// DeferQueryCount exposes type names from multiple XML GetFeature Query
 	// elements for authorization. Validate still rejects such requests.
 	// A missing Query fails at Stage because there is no routing hint.
@@ -78,7 +82,7 @@ func (o StageOptions) StageDecoded(ctx context.Context, fields []kvp.DecodedPara
 	if err != nil {
 		return StagedRequest{}, err
 	}
-	wire, err := readKVP(params, policy.extensions)
+	wire, err := readKVP(params, policy)
 	if err != nil {
 		return StagedRequest{}, err
 	}
@@ -132,6 +136,7 @@ func (s StagedRequest) Validate(ctx context.Context) (ParsedRequest, error) {
 type stagePolicy struct {
 	extensions      []string
 	multiline       []string
+	whitespace      []string
 	deferQueryCount bool
 	crossingBBox    bool
 }
@@ -174,12 +179,20 @@ func (o StageOptions) policy() (stagePolicy, error) {
 		}
 		policy.multiline = append(policy.multiline, key)
 	}
+	for _, name := range o.WhitespaceFilterExtensions {
+		key := kvp.Key(name)
+		if !slices.Contains(policy.extensions, key) || slices.Contains(policy.whitespace, key) {
+			return stagePolicy{}, fmt.Errorf("invalid whitespace WFS filter extension %q", name)
+		}
+		policy.whitespace = append(policy.whitespace, key)
+	}
 	return policy, nil
 }
 
 func (p stagePolicy) allows(ext FilterExtension) bool {
 	key := kvp.Key(ext.Name)
-	return slices.Contains(p.extensions, key) &&
+	return ext.Value != "" && slices.Contains(p.extensions, key) &&
+		(strings.TrimSpace(ext.Value) != "" || slices.Contains(p.whitespace, key)) &&
 		(!strings.ContainsAny(ext.Value, "\r\n") || slices.Contains(p.multiline, key))
 }
 

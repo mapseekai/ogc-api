@@ -113,10 +113,10 @@ type Expression struct {
 	Args         []Expression
 }
 
-// Literal holds a typed value. Text is used for string/date/timestamp, Number is
-// an exact normalized decimal/scientific value (never a float64), and only the corresponding
-// value field is populated. NULL is a runtime value tested with IsNull, not
-// a CQL2 literal. Dates retain day granularity.
+// Literal holds a typed value. Text is used for string/date/timestamp. Number
+// is an exact decimal or scientific value in JSON number syntax. It is
+// normally normalized. LexicalNumbers keeps its original exponent and scale
+// for forwarding. Dates retain day granularity. Test runtime NULL with IsNull.
 type Literal struct {
 	Type     Type
 	Text     string
@@ -124,8 +124,8 @@ type Literal struct {
 	Boolean  bool
 	Geometry *Geometry
 	Interval *Interval
-	// NumberSpelling optionally records a scalar numeric token. Number stays
-	// normalized and authoritative even when this spelling is available.
+	// NumberSpelling optionally records the original scalar numeric token.
+	// Number and NumberSpelling represent the same value.
 	NumberSpelling string `json:",omitempty"`
 }
 
@@ -241,6 +241,12 @@ type Options struct {
 	// input. EncodeText reuses a recorded spelling only after validating it
 	// against the normalized Number. Geometry coordinates are unaffected.
 	PreserveNumberSpelling bool
+	// LexicalNumbers preserves CQL2 Text scalar numeric tokens for forwarding
+	// and lets EncodeText emit them unchanged. It uses the byte limits without
+	// applying MaxExponent to those tokens. JSON, quoted strings and coordinates
+	// retain their usual validation. Integer function arguments still require
+	// bounded, integral values.
+	LexicalNumbers bool
 	// NumberLimits bounds each scalar numeric token, including coerced
 	// strings. It does not affect coordinates or change the total Limits.
 	NumberLimits NumberLimits
