@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/wfs"
 )
@@ -41,6 +42,128 @@ func TestRawGeoJSON(t *testing.T) {
 	cfg.GeoJSON.PreserveFeatures = true
 	if _, err := wfs.New(cfg); err == nil {
 		t.Fatal("accepted ambiguous input mode")
+	}
+}
+
+func TestRawGeoJSONProjection(t *testing.T) {
+	items := []wfs.Feature{
+		rawFeature("42", "roads.42", `{"type":"Point","coordinates":[ ]}`, `{"big":9007199254740993,"tags":[1,2,3]}`),
+		rawFeature("43", "roads.43", `{"type":"Point","coordinates":[1,2,3]}`, `{"tags":[1,null,3]}`),
+	}
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		if q.Hits {
+			return wfs.Page{NumberMatched: 2}, nil
+		}
+		if len(q.ResourceIDs) > 0 {
+			if len(q.ResourceIDs) != 1 || q.ResourceIDs[0] != "42" {
+				t.Fatalf("unexpected selection %v", q.ResourceIDs)
+			}
+			return wfs.Page{NumberMatched: 1, Features: items[:1]}, nil
+		}
+		return wfs.Page{NumberMatched: uint64(len(items)), Features: items}, nil
+	})
+	cfg.GeoJSONID = roadID
+	cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{AllowArrayProperties: true, AllowEmptyPoint: true, AllowMixedDimensions: true}
+	cfg.Collections[0].Fields = append(cfg.Collections[0].Fields, wfs.Field{Name: "tags", Type: cql2.String})
+	cfg.Collections[0].RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
+		"tags": {ArrayElementType: cql2.Integer},
+		"big":  {Type: cql2.Integer},
+	}
+	e, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(cfg.Collections[0].RawGeoJSONFields)
+	data, _ := request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 200)
+	assertContains(t, data, `"tags":[1,2,3]`, `"coordinates":[]`, `"coordinates":[1,2,3]`, `"tags":[1,null,3]`, `"numberReturned":2`)
+	data, _ = request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads + "&RESOURCEID=f_roads.NDI"}, 200)
+	assertContains(t, data, `"id":"roads.42"`, `"big":9007199254740993`)
+	data, _ = request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads + "&RESULTTYPE=hits"}, 200)
+	assertContains(t, data, `"features":[]`, `"numberMatched":2`, `"numberReturned":0`)
+
+	schema, _ := request(t, e, wfs.Input{Method: "GET", RawQuery: parameters + "DescribeFeatureType&TYPENAMES=roads"}, 200)
+	assertContains(t, schema, `name="tags" type="xsd:string"`)
+	if strings.Contains(string(schema), `name="big"`) {
+		t.Fatal("raw projection leaked into XSD")
+	}
+	items = []wfs.Feature{{ID: "42", Properties: map[string]json.RawMessage{"tags": []byte(`"abc"`)}}}
+	data, _ = request(t, e, wfs.Input{Method: "GET", RawQuery: getRoads}, 200)
+	assertContains(t, data, `<transport:tags>abc</transport:tags>`)
+	items[0].Geometry = []byte(`{"type":"Point","coordinates":[]}`)
+	request(t, e, wfs.Input{Method: "GET", RawQuery: getRoads}, 500)
+}
+
+func TestRawGeoJSONProjectionValidation(t *testing.T) {
+	const point = `{"type":"Point","coordinates":[1,2]}`
+	first := rawFeature("1", "1", point, `{"tags":[1]}`)
+	var last wfs.Feature
+	cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+		return wfs.Page{NumberMatched: 2, Features: []wfs.Feature{first, last}}, nil
+	})
+	cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{AllowArrayProperties: true, AllowEmptyPoint: true}
+	cfg.Collections[0].RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
+		"tags": {ArrayElementType: cql2.Integer},
+		"big":  {Type: cql2.Integer},
+	}
+	e, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, shape, properties string }{
+		{"omitted shared field", point, `{"label":"secret"}`},
+		{"undeclared field", point, `{"extra":null}`},
+		{"scalar in array field", point, `{"tags":1}`},
+		{"array in scalar field", point, `{"big":[]}`},
+		{"array element", point, `{"tags":[1,"2"]}`},
+		{"nested array", point, `{"tags":[[]]}`},
+		{"null geometry", "null", "{}"},
+		{"null coordinates", `{"type":"Point","coordinates":null}`, "{}"},
+		{"malformed point", `{"type":"Point","coordinates":[1]}`, "{}"},
+		{"empty line", `{"type":"LineString","coordinates":[]}`, "{}"},
+		{"empty child", `{"type":"MultiPoint","coordinates":[[]]}`, "{}"},
+		{"point with crs", `{"type":"Point","coordinates":[],"crs":null}`, "{}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			last = rawFeature("2", "2", tc.shape, tc.properties)
+			data, _ := request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 500)
+			if strings.Contains(string(data), "tags") {
+				t.Fatalf("partial page: %s", data)
+			}
+		})
+	}
+	cfg.Collections[0].RawGeoJSONFields = map[string]wfs.RawGeoJSONField{}
+	first = rawFeature("1", "1", point, "{}")
+	last = rawFeature("2", "2", point, `{"grade":1}`)
+	e, err = wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 500)
+	last = rawFeature("2", "2", point, "{}")
+	request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 200)
+}
+
+func TestRawGeoJSONFieldDeclarations(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		field  wfs.RawGeoJSONField
+		policy *wfs.RawFeaturePolicy
+	}{
+		{"", wfs.RawGeoJSONField{Type: cql2.String}, &wfs.RawFeaturePolicy{}},
+		{"missing type", wfs.RawGeoJSONField{}, &wfs.RawFeaturePolicy{}},
+		{"invalid type", wfs.RawGeoJSONField{Type: cql2.GeometryType}, &wfs.RawFeaturePolicy{}},
+		{"invalid elements", wfs.RawGeoJSONField{ArrayElementType: cql2.GeometryType}, &wfs.RawFeaturePolicy{AllowArrayProperties: true}},
+		{"arrays disabled", wfs.RawGeoJSONField{ArrayElementType: cql2.String}, &wfs.RawFeaturePolicy{}},
+		{"raw disabled", wfs.RawGeoJSONField{Type: cql2.Integer}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) { return wfs.Page{}, nil })
+			cfg.GeoJSON.RawFeatures = tc.policy
+			cfg.Collections[0].RawGeoJSONFields = map[string]wfs.RawGeoJSONField{tc.name: tc.field}
+			if _, err := wfs.New(cfg); err == nil {
+				t.Fatal("accepted invalid GeoJSON field configuration")
+			}
+		})
 	}
 }
 
@@ -103,6 +226,7 @@ func TestRawGeoJSONValidation(t *testing.T) {
 		{"extra input", preservedFeature("2", `"roads.2"`), nil},
 		{"hidden property", rawFeature("2", "roads.2", pt, `{"private":1}`), nil},
 		{"duplicate key", rawFeature("2", "roads.2", pt, `{"grade":2,"grade":3}`), nil},
+		{"empty Point disabled", rawFeature("2", "roads.2", `{"type":"Point","coordinates":[]}`, "{}"), func(c *wfs.Config) { c.GeoJSON.RawFeatures.AllowNullGeometry = true }},
 		{"null disabled", rawFeature("2", "roads.2", "null", "{}"), nil},
 		{"mixed disabled", rawFeature("2", "roads.2", `{"type":"Point","coordinates":[1,2,3]}`, "{}"), nil},
 		{"mixed positions", rawFeature("2", "roads.2", `{"type":"LineString","coordinates":[[1,2],[3,4,5]]}`, "{}"), func(c *wfs.Config) { c.GeoJSON.RawFeatures.AllowMixedDimensions = true }},

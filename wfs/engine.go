@@ -88,6 +88,11 @@ type Collection struct {
 	Abstract string
 	Bounds   []float64
 	Fields   []Field
+	// RawGeoJSONFields is the complete property allowlist for RawFeatures,
+	// keyed by original GeoJSON property names. Nil uses Fields. An empty
+	// map allows no properties. New copies it. It does not affect GML, XSD,
+	// filters or typed feature output.
+	RawGeoJSONFields map[string]RawGeoJSONField
 	// Dimensions is 2 (the default when omitted) for CRS84 or 3 for CRS84h.
 	Dimensions  int
 	Publication Publication
@@ -249,6 +254,9 @@ func New(cfg Config) (*Engine, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := ft.configureRawFields(collection.RawGeoJSONFields, cfg.GeoJSON.RawFeatures); err != nil {
+			return nil, err
+		}
 		if ids[ft.id] || e.byName[ft.name] != nil {
 			return nil, fmt.Errorf("duplicate collection %q", collection.ID)
 		}
@@ -341,6 +349,7 @@ type featureType struct {
 	dimensions                    int
 	fields                        []Field
 	byProperty                    map[string]Field
+	rawFields                     map[string]RawGeoJSONField
 }
 
 func newFeatureType(collection Collection) (*featureType, error) {

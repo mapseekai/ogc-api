@@ -178,7 +178,7 @@ func prepareTypedFeature(ft *featureType, item Feature, id string, budget *jsonu
 	if err := budget.Raw(item.Geometry); err != nil {
 		return preparedFeature{}, err
 	}
-	shape, err := decodeGeometry(item.Geometry, ft.dimensions, 0)
+	shape, err := decodeGeometry(item.Geometry, ft.dimensions, 0, false)
 	if err != nil {
 		return preparedFeature{}, err
 	}

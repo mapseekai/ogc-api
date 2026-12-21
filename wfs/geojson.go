@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/owscore"
 )
 
@@ -17,12 +18,45 @@ import (
 type RawFeaturePolicy struct {
 	// AllowNullGeometry permits an explicit null geometry.
 	AllowNullGeometry bool
+	// AllowEmptyPoint permits a top-level Point with an empty coordinates
+	// array. It does not permit null geometry or null coordinates.
+	AllowEmptyPoint bool
 	// AllowMixedDimensions permits 2D and 3D features on the same page.
 	// Positions within each geometry must have a consistent dimension.
 	AllowMixedDimensions bool
 	// AllowArrayProperties permits one-dimensional arrays of nullable values
-	// of the declared field type. Nested arrays and objects remain invalid.
+	// of the declared field type. With RawGeoJSONFields, only fields with
+	// ArrayElementType admit arrays. Nested arrays and objects remain invalid.
 	AllowArrayProperties bool
+}
+
+// RawGeoJSONField declares a nullable GeoJSON property. Set Type to allow a
+// scalar and ArrayElementType to allow a one-dimensional array of nullable
+// elements. At least one must be set. Both use the scalar types of Field.
+// ArrayElementType requires RawFeaturePolicy.AllowArrayProperties.
+type RawGeoJSONField struct {
+	Type             cql2.Type
+	ArrayElementType cql2.Type
+}
+
+func (ft *featureType) configureRawFields(fields map[string]RawGeoJSONField, policy *RawFeaturePolicy) error {
+	if fields == nil {
+		return nil
+	}
+	if policy == nil {
+		return fmt.Errorf("raw GeoJSON fields require RawFeatures")
+	}
+	ft.rawFields = make(map[string]RawGeoJSONField, len(fields))
+	for name, rule := range fields {
+		if !validID(name) || rule == (RawGeoJSONField{}) || rule.Type != "" && schemaType(rule.Type) == "" {
+			return fmt.Errorf("invalid raw GeoJSON field %q", name)
+		}
+		if rule.ArrayElementType != "" && (!policy.AllowArrayProperties || schemaType(rule.ArrayElementType) == "") {
+			return fmt.Errorf("invalid raw GeoJSON array field %q", name)
+		}
+		ft.rawFields[name] = rule
+	}
+	return nil
 }
 
 func (e *Engine) mapGeoJSONID(ctx context.Context, ft *featureType, id string) (string, error) {
@@ -49,7 +83,7 @@ func (p RawFeaturePolicy) validate(ctx context.Context, object map[string]json.R
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) && !p.AllowNullGeometry {
 		return 0, fmt.Errorf("missing or null GeoJSON geometry")
 	}
-	if _, err := decodeGeometry(raw, dimensions, 0); err != nil {
+	if _, err := decodeGeometry(raw, dimensions, 0, p.AllowEmptyPoint); err != nil {
 		if !p.AllowMixedDimensions {
 			return 0, err
 		}
@@ -58,7 +92,7 @@ func (p RawFeaturePolicy) validate(ctx context.Context, object map[string]json.R
 		} else {
 			dimensions = 2
 		}
-		if _, err := decodeGeometry(raw, dimensions, 0); err != nil {
+		if _, err := decodeGeometry(raw, dimensions, 0, p.AllowEmptyPoint); err != nil {
 			return 0, err
 		}
 	}
@@ -67,11 +101,12 @@ func (p RawFeaturePolicy) validate(ctx context.Context, object map[string]json.R
 		return 0, fmt.Errorf("GeoJSON properties must be an object")
 	}
 	for name, value := range properties {
-		field, ok := ft.byProperty[ft.publicFields[name]]
-		if !ok {
-			return 0, fmt.Errorf("WFS provider returned an undeclared field")
+		array := value[0] == '['
+		field, ok := ft.rawField(name, array)
+		if !ok || array && !p.AllowArrayProperties {
+			return 0, fmt.Errorf("unexpected raw GeoJSON property %q", name)
 		}
-		if p.AllowArrayProperties && value[0] == '[' {
+		if array {
 			decoder := json.NewDecoder(bytes.NewReader(value))
 			if _, err := decoder.Token(); err != nil {
 				return 0, err
@@ -93,4 +128,19 @@ func (p RawFeaturePolicy) validate(ctx context.Context, object map[string]json.R
 		}
 	}
 	return dimensions, nil
+}
+
+// A nil projection inherits the output field, including its numeric policy.
+// An explicit projection replaces it even when the map is empty.
+func (ft *featureType) rawField(name string, array bool) (Field, bool) {
+	if ft.rawFields == nil {
+		field, ok := ft.byProperty[ft.publicFields[name]]
+		return field, ok
+	}
+	rule, ok := ft.rawFields[name]
+	typ := rule.Type
+	if array {
+		typ = rule.ArrayElementType
+	}
+	return Field{Name: name, Type: typ}, ok && typ != ""
 }
