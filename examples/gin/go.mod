@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/gin-gonic/gin v1.12.0
-	github.com/mapseekai/ogc-api v0.2.5
+	github.com/mapseekai/ogc-api v0.2.6
 )
 
 require (

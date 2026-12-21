@@ -90,7 +90,7 @@ go test -run='^$' -fuzz='^FuzzParseQuery$' -fuzztime=100000x -parallel=2 ./featu
 
 ## Reproduce a consumer build
 
-The Gin and Fiber modules both require `github.com/mapseekai/ogc-api@v0.2.5` and retain its checksums in `go.sum`. By default, `go.work` maps that version to the local checkout. To check the published version a user downloads, run these commands from the repository root.
+The Gin and Fiber modules both require `github.com/mapseekai/ogc-api@v0.2.6` and retain its checksums in `go.sum`. By default, `go.work` maps that version to the local checkout. To check the published version a user downloads, run these commands from the repository root.
 
 ```sh
 GOWORK=off CGO_ENABLED=0 go test -count=1 ./...
