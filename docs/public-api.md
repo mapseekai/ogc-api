@@ -22,7 +22,7 @@ Pin a version and review the [changelog](../CHANGELOG.md) and [v0.2.5 release no
 
 During v0 development, prefer optional configuration fields or separate small interfaces over adding required methods to existing Reader and Renderer interfaces. Document replacements and migration steps before removing a contract. Protocol support scope and Go API versions are tracked separately in [protocol support](compatibility.md).
 
-Run `make tools` and `make apidiff`. [check_api.py](../scripts/check_api.py) compares all 19 public packages against `v0.2.4`, including `adaptertest` and `providertest`. Missing packages or incompatible declarations fail the check. Update the baseline in `scripts/check_api.py` after a new release is published.
+Run `make tools` and `make apidiff`. [check_api.py](../scripts/check_api.py) compares all 19 public packages against `v0.2.5`, including `adaptertest` and `providertest`. Missing packages or incompatible declarations fail the check. Update the baseline in `scripts/check_api.py` after a new release is published.
 
 `make consumers` verifies the standalone modules and calls the current library from an external module. Declaration comparisons cannot catch changes to defaults, status codes, validators, error identity, or resource ownership. Unit tests, runnable examples, and TCP contract tests cover those behaviors.
 

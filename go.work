@@ -6,4 +6,4 @@ use (
 	./examples/gin
 )
 
-replace github.com/mapseekai/ogc-api v0.2.4 => .
+replace github.com/mapseekai/ogc-api v0.2.5 => .
