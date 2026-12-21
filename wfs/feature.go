@@ -364,10 +364,15 @@ func prepareProperty(field Field, raw json.RawMessage) (property, error) {
 		}
 	case cql2.Integer, cql2.Number:
 		if raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9') {
-			if _, ok := scalarLiteral(field.Type, text); ok {
-				p.text, p.value = text, json.Number(text)
-				return p, nil
+			if field.ExactNumberOutput {
+				if _, err := cql2.ParseNumberLiteral(text); err != nil {
+					return p, fmt.Errorf("invalid exact number for property %q: %w", field.Name, err)
+				}
+			} else if _, ok := scalarLiteral(field.Type, text); !ok {
+				break
 			}
+			p.text, p.value = text, json.Number(text)
+			return p, nil
 		}
 	case cql2.Boolean:
 		if text == "true" || text == "false" {

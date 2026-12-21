@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/internal/xmlutil"
 	"github.com/mapseekai/ogc-api/kvp"
 )
@@ -73,6 +74,12 @@ func (ft *featureType) publish(p Publication) error {
 	for _, field := range ft.fields {
 		if !validID(field.Name) || schemaType(field.Type) == "" {
 			return fmt.Errorf("invalid field %q in collection %q", field.Name, ft.id)
+		}
+		if field.ExactNumberOutput && field.Type != cql2.Number {
+			return fmt.Errorf("exact number output requires a Number field %q", field.Name)
+		}
+		if field.FilterType != "" && schemaType(field.FilterType) == "" {
+			return fmt.Errorf("invalid filter type for field %q in collection %q", field.Name, ft.id)
 		}
 		name, alias := p.FieldNames[field.Name]
 		if alias {

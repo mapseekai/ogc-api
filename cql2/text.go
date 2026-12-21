@@ -8,6 +8,7 @@ import (
 
 type textParser struct {
 	quotedPropertyNames bool
+	preserveNumbers     bool
 	dialect             TextDialect
 	input               string
 	position            int
@@ -27,7 +28,11 @@ type token struct {
 }
 
 func parseText(input string, limits Limits, options *Options, spans map[*Literal]LiteralSpan) (Expression, error, error) {
-	p := textParser{quotedPropertyNames: options.QuotedPropertyNames, dialect: options.TextDialect, input: input, limits: limits, spans: spans}
+	p := textParser{
+		quotedPropertyNames: options.QuotedPropertyNames,
+		preserveNumbers:     options.PreserveNumberSpelling,
+		dialect:             options.TextDialect, input: input, limits: limits, spans: spans,
+	}
 	p.advance()
 	expression := p.boolean(1, Or)
 	if p.err != nil {
@@ -198,7 +203,7 @@ func (p *textParser) operand(depth int, predicatePosition bool) Expression {
 	case 's':
 		return p.literal(Literal{Type: String, Text: current.text}, current.start)
 	case 'n':
-		value, err := ParseNumberLiteral(current.text)
+		value, err := scalarNumber(current.text, p.preserveNumbers)
 		if err != nil {
 			p.err = err
 		}

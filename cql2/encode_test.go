@@ -144,6 +144,67 @@ func TestEncodeTextRejectsMalformedAndOverBudget(t *testing.T) {
 	}
 }
 
+func TestPreserveNumberSpelling(t *testing.T) {
+	o := profile()
+	o.PreserveNumberSpelling = true
+	for _, test := range []struct {
+		language cql2.Language
+		input    string
+	}{
+		{cql2.Text, `height=-1.230E+002`},
+		{cql2.JSON, `{"op":"=","args":[{"property":"height"},-1.230E+002]}`},
+	} {
+		e, err := cql2.Parse(test.input, test.language, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		literal := e.Args[1].Literal
+		if literal.Number != "-123" || literal.NumberSpelling != "-1.230E+002" {
+			t.Fatalf("%+v", literal)
+		}
+		const want = "height = -1.230E+002"
+		if text, err := cql2.EncodeText(e, profile()); err != nil || text != "height = -123" {
+			t.Fatalf("canonical %q: %v", text, err)
+		}
+		limited := o
+		limited.Limits.MaxBytes = len(want)
+		if text, err := cql2.EncodeText(e, limited); err != nil || text != want {
+			t.Fatalf("preserved %q: %v", text, err)
+		}
+		limited.Limits.MaxBytes--
+		if text, err := cql2.EncodeText(e, limited); text != "" || !errors.Is(err, cql2.ErrByteLimit) {
+			t.Fatalf("over budget %q: %v", text, err)
+		}
+		for _, raw := range []string{"-124", "NaN", "-123 OR TRUE", "1e1025", strings.Repeat("9", 1025)} {
+			literal.NumberSpelling = raw
+			if text, err := cql2.EncodeText(e, o); text != "" || !errors.Is(err, cql2.ErrInvalid) {
+				t.Fatalf("invalid spelling %q: %v", text, err)
+			}
+		}
+	}
+}
+
+func TestExplicitLogicalGrouping(t *testing.T) {
+	o := profile()
+	const input = `NOT height = 42 AND (height = 2 OR height = 3) OR height IS NULL`
+	e, err := cql2.Parse(input, cql2.Text, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err := cql2.EncodeText(e, o); err != nil || text != input {
+		t.Fatalf("default %q: %v", text, err)
+	}
+	o.ExplicitLogicalGrouping = true
+	const want = `((NOT height = 42) AND (height = 2 OR height = 3)) OR height IS NULL`
+	if text, err := cql2.EncodeText(e, o); err != nil || text != want {
+		t.Fatalf("grouped %q: %v", text, err)
+	}
+	o.Limits.MaxBytes = len(want) - 1
+	if text, err := cql2.EncodeText(e, o); text != "" || !errors.Is(err, cql2.ErrByteLimit) {
+		t.Fatalf("over budget %q: %v", text, err)
+	}
+}
+
 func FuzzEncodeTextRoundTrip(f *testing.F) {
 	for _, input := range []string{`name='O''Brien' AND population=9007199254740993`, `NOT (height+2*-population>3 OR name ILIKE 'A%')`, `height=10e1024 OR height=.01e-1024`, `S_INTERSECTS(geom,POINT Z(1 2 3))`, `(FALSE IS NULL) IS NOT NULL`} {
 		f.Add(input)

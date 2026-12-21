@@ -94,11 +94,18 @@ type Collection struct {
 }
 
 // Field names a nullable scalar property using its original host name. String,
-// Integer (signed 64-bit), Number (finite double), Boolean, Date and Timestamp
+// Integer (signed 64-bit), Number (finite double by default), Boolean, Date and Timestamp
 // are supported. Geometry is published separately as a GML property.
 type Field struct {
 	Name string
 	Type cql2.Type
+	// FilterType overrides Type for FES comparisons and null tests only. It
+	// must be a supported scalar type. The default uses the published Type.
+	FilterType cql2.Type
+	// ExactNumberOutput validates Number properties with cql2.ParseNumberLiteral
+	// and writes the JSON token unchanged, even outside the float64 range.
+	// The schema remains xsd:double. This option does not affect FES binding.
+	ExactNumberOutput bool
 }
 
 // Input is an HTTP request supplied by a host transport. Body is read once for

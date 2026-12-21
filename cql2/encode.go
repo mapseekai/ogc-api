@@ -37,6 +37,7 @@ func EncodeText(expression Expression, options Options) (string, error) {
 	}
 	text := e.output.String()
 	options.TextDialect.CoerceStringLiterals = false
+	options.PreserveNumberSpelling = false
 	parsed, err := parse(text, Text, &options, nil)
 	if err != nil {
 		return "", err
@@ -126,7 +127,8 @@ func (e *textEncoder) operation(node Expression, depth, minimum int) {
 		return
 	}
 	precedence := textPrecedence(op)
-	if precedence < minimum {
+	group := precedence < minimum || e.options.ExplicitLogicalGrouping && depth > 1 && precedence <= notPrecedence
+	if group {
 		e.write("(")
 	}
 	childDepth := depth + 1
@@ -173,7 +175,7 @@ func (e *textEncoder) operation(node Expression, depth, minimum int) {
 		e.write(" " + strings.ToUpper(string(op)) + " ")
 		e.expression(args[1], childDepth, sumPrecedence)
 	}
-	if precedence < minimum {
+	if group {
 		e.write(")")
 	}
 }
@@ -202,7 +204,20 @@ func (e *textEncoder) literal(value Literal, depth int) {
 	case String:
 		e.quoted(value.Text, '\'')
 	case Number:
-		e.number(value.Number)
+		if !e.options.PreserveNumberSpelling || value.NumberSpelling == "" {
+			e.number(value.Number)
+			return
+		}
+		original, err := ParseNumberLiteral(value.NumberSpelling)
+		if err != nil {
+			e.err = err
+			return
+		}
+		if original.Number != value.Number {
+			e.err = classified(ErrType, "numeric spelling disagrees with value")
+			return
+		}
+		e.write(value.NumberSpelling)
 	case Boolean:
 		if value.Boolean {
 			e.write("TRUE")
@@ -484,7 +499,7 @@ func validArity(op Operator, n int) bool {
 
 func validLiteralFields(value Literal) bool {
 	return (value.Text == "" || value.Type == String || value.Type == Date || value.Type == Timestamp) &&
-		(value.Number == "" || value.Type == Number) && (!value.Boolean || value.Type == Boolean) &&
+		(value.Number == "" && value.NumberSpelling == "" || value.Type == Number) && (!value.Boolean || value.Type == Boolean) &&
 		(value.Geometry != nil) == (value.Type == GeometryType) && (value.Interval != nil) == (value.Type == IntervalType)
 }
 

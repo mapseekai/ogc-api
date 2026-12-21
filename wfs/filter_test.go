@@ -2,6 +2,7 @@ package wfs_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"reflect"
@@ -71,6 +72,72 @@ func TestExactFESNumbers(t *testing.T) {
 	}
 	const filter = `<f:Filter><f:PropertyIsEqualTo><f:ValueReference>price</f:ValueReference><f:Literal>1e400</f:Literal></f:PropertyIsEqualTo></f:Filter>`
 	request(t, legacy, post(getRoadsXML+fesPrefix+getRoadsQuery+`>`+filter+`</wfs:Query></wfs:GetFeature>`), 400)
+}
+
+func TestWFSExactNumericFilter(t *testing.T) {
+	var received *cql2.Expression
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		received = q.Filter
+		first, second := fixtureFeature(), fixtureFeature()
+		second.ID = "second"
+		first.Properties["price"] = json.RawMessage(`"1e400"`)
+		second.Properties["price"] = json.RawMessage(`"NaN"`)
+		return wfs.Page{NumberMatched: 2, Features: []wfs.Feature{first, second}}, nil
+	})
+	cfg.Collections[0].Fields = append(cfg.Collections[0].Fields, wfs.Field{Name: "price", Type: cql2.String, FilterType: cql2.Number})
+	cfg.XMLFilter.PreserveNumberSpelling = true
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, _ := request(t, engine, wfs.Input{Method: "GET", RawQuery: parameters + "DescribeFeatureType&TYPENAMES=transport:roads"}, 200)
+	assertContains(t, schema, `name="price" type="xsd:string"`)
+	options := cql2.Options{
+		Properties:          map[string]cql2.Type{"price": cql2.Number, "label": cql2.String},
+		PropertyComparisons: true, AlwaysQuotePropertyNames: true, PreserveNumberSpelling: true, ExplicitLogicalGrouping: true,
+	}
+	for _, tc := range []struct {
+		raw    string
+		status int
+	}{
+		{"9007199254740993.0123456789", 200}, {"1e400", 200}, {"-1E-400", 200}, {"+001.2300E+2", 200}, {"10E1024", 200},
+		{"NaN", 400}, {"Inf", 400}, {"1e-1025", 400}, {strings.Repeat("2", 1025), 400},
+	} {
+		raw := tc.raw
+		t.Run(raw[:min(len(raw), 30)], func(t *testing.T) {
+			filter := `<f:Filter` + fesPrefix + `><f:And><f:Not><f:PropertyIsLessThan><f:Literal> ` + raw + ` </f:Literal><f:ValueReference>price</f:ValueReference></f:PropertyIsLessThan></f:Not><f:PropertyIsNull><f:ValueReference>label</f:ValueReference></f:PropertyIsNull></f:And></f:Filter>`
+			for _, input := range []wfs.Input{
+				{Method: "GET", RawQuery: getRoads + "&FILTER=" + url.QueryEscape(filter)},
+				post(getRoadsXML + getRoadsQuery + `>` + filter + `</wfs:Query></wfs:GetFeature>`),
+			} {
+				received = nil
+				body, _ := request(t, engine, input, tc.status)
+				if tc.status == 400 {
+					assertContains(t, body, `locator="FILTER"`)
+					if received != nil {
+						t.Fatal("invalid numeric filter reached Reader")
+					}
+					continue
+				}
+				assertContains(t, body, `<transport:price>1e400</transport:price>`, `<transport:price>NaN</transport:price>`)
+				if received == nil {
+					t.Fatal("missing filter")
+				}
+				text, err := cql2.EncodeText(*received, options)
+				if err != nil || text != `(NOT `+raw+` < "price") AND "label" IS NULL` {
+					t.Fatalf("text %q: %v", text, err)
+				}
+				parsed, err := cql2.Parse(text, cql2.Text, options)
+				if err != nil || !reflect.DeepEqual(*received, parsed) {
+					t.Fatalf("round trip %q: %v", text, err)
+				}
+			}
+		})
+	}
+	cfg.Collections[0].Fields[0].FilterType = cql2.GeometryType
+	if _, err := wfs.New(cfg); err == nil {
+		t.Fatal("accepted non-scalar filter type")
+	}
 }
 
 func BenchmarkFESNumber(b *testing.B) {

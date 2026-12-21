@@ -87,7 +87,7 @@ func parse(input string, language Language, options *Options, spans map[*Literal
 		state.dialect = &options.TextDialect
 		expression, disabled, err = parseText(input, limits, options, spans)
 	case JSON:
-		expression, err = parseJSON(input, limits)
+		expression, err = parseJSON(input, limits, options.PreserveNumberSpelling)
 	default:
 		err = classified(ErrInvalidOptions, "filter language")
 	}

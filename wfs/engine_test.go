@@ -31,6 +31,47 @@ const (
 	getRoadsQuery = `><wfs:Query typeNames="t:roads"`
 )
 
+func TestExactNumberOutput(t *testing.T) {
+	value := "1e400"
+	cfg := fixtureConfig(func(_ context.Context, _ wfs.Query) (wfs.Page, error) {
+		return wfs.Page{NumberMatched: 1, Features: []wfs.Feature{{
+			ID: "42", Properties: map[string]json.RawMessage{
+				"exact": []byte(value), "special": []byte(`"NaN"`),
+			},
+		}}}, nil
+	})
+	cfg.Collections[0].Fields = []wfs.Field{
+		{Name: "exact", Type: cql2.Number},
+		{Name: "special", Type: cql2.String, FilterType: cql2.Number},
+	}
+	cfg.XMLFilter.ExactNumbers = true
+	legacy, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request(t, legacy, wfs.Input{Method: "GET", RawQuery: getRoads}, 500)
+	cfg.Collections[0].Fields[0].ExactNumberOutput = true
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema, _ := request(t, engine, wfs.Input{Method: "GET", RawQuery: parameters + "DescribeFeatureType&TYPENAMES=transport:roads"}, 200)
+	assertContains(t, schema, `name="exact" type="xsd:double"`, `name="special" type="xsd:string"`)
+	for _, value = range []string{"1e400", "-1E-400", "9007199254740993.0123456789"} {
+		body, _ := request(t, engine, wfs.Input{Method: "GET", RawQuery: getRoads}, 200)
+		assertContains(t, body, "<transport:exact>"+value+"</transport:exact>", "<transport:special>NaN</transport:special>")
+		data, _ := request(t, engine, wfs.Input{Method: "GET", RawQuery: geoRoads}, 200)
+		assertContains(t, data, `"exact":`+value, `"special":"NaN"`)
+	}
+	for _, value = range []string{"1e1025", strings.Repeat("9", 1025), "true", `"NaN"`, "1e"} {
+		request(t, engine, wfs.Input{Method: "GET", RawQuery: getRoads}, 500)
+	}
+	cfg.Collections[0].Fields[1].ExactNumberOutput = true
+	if _, err := wfs.New(cfg); err == nil {
+		t.Fatal("non-numeric output accepted an exact numeric policy")
+	}
+}
+
 func TestCustomFeatureException(t *testing.T) {
 	t.Parallel()
 	failure := owscore.Invalid("FILTER")

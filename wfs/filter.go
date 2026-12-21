@@ -25,6 +25,9 @@ type XMLFilterMapping struct {
 	// the limits of cql2.ParseNumberLiteral. The default uses float64.
 	// Integer fields retain their signed 64-bit range.
 	ExactNumbers bool
+	// PreserveNumberSpelling implies ExactNumbers and retains the trimmed
+	// spelling of Number literals for cql2.Options.PreserveNumberSpelling.
+	PreserveNumberSpelling bool
 	// ValueReference returns the original name of a field in the collection.
 	ValueReference func(context.Context, XMLReference) (string, error)
 	// ResourceID returns a feature ID and the original ID of its collection.
@@ -240,6 +243,9 @@ func (e *Engine) filterField(ctx context.Context, ft *featureType, namespaces ma
 		name = e.resolveQName(value, namespaces, false)
 	}
 	if field, exists := ft.byProperty[name]; exists {
+		if field.FilterType != "" {
+			field.Type = field.FilterType
+		}
 		return field, nil
 	}
 	return Field{}, owscore.Invalid("FILTER")
@@ -272,8 +278,12 @@ func invalidMapping(cause error) *owscore.Error {
 }
 
 func (m XMLFilterMapping) comparisonLiteral(typ cql2.Type, text string) (cql2.Literal, bool) {
-	if typ == cql2.Number && m.ExactNumbers {
-		literal, err := cql2.ParseNumberLiteral(strings.TrimSpace(text))
+	if typ == cql2.Number && (m.ExactNumbers || m.PreserveNumberSpelling) {
+		raw := strings.TrimSpace(text)
+		literal, err := cql2.ParseNumberLiteral(raw)
+		if err == nil && m.PreserveNumberSpelling {
+			literal.NumberSpelling = strings.Clone(raw)
+		}
 		return literal, err == nil
 	}
 	return scalarLiteral(typ, text)
