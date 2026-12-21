@@ -86,6 +86,10 @@ type Config struct {
 	// for both requests and PageFilter results. New copies the names and matches
 	// them case-insensitively. By default, all extensions are single-line.
 	MultilineFilterExtensions []string
+	// AllowCrossingBBox accepts CRS84 GetFeature windows that cross the
+	// antimeridian. The Reader must interpret west > east as a wrapped interval.
+	// Collection bounds still require west <= east.
+	AllowCrossingBBox bool
 	// XMLFilter maps selected FES references before the Reader is called.
 	XMLFilter XMLFilterMapping
 	// GeoJSON controls the application/geo+json representation of GetFeature.
@@ -142,7 +146,9 @@ type Input struct {
 
 // Query selects one collection. ResourceIDs contain original, decoded feature
 // IDs. Filter is a typed FES expression using original field names. BBox is in
-// CRS84. At most one of ResourceIDs, Filter, BBox or FilterExtension is present.
+// CRS84 west, south, east, north order. With Config.AllowCrossingBBox the west
+// longitude may exceed the east longitude. At most one of ResourceIDs, Filter,
+// BBox or FilterExtension is present.
 type Query struct {
 	CollectionID string
 	ResourceIDs  []string
@@ -270,6 +276,7 @@ func New(cfg Config) (*Engine, error) {
 	e.stagePolicy, err = (StageOptions{
 		FilterExtensions:          cfg.FilterExtensions,
 		MultilineFilterExtensions: cfg.MultilineFilterExtensions,
+		AllowCrossingBBox:         cfg.AllowCrossingBBox,
 	}).policy()
 	if err != nil {
 		return nil, err

@@ -17,6 +17,7 @@ type StagedRequest struct {
 	route         ParsedRequest
 	limits        owscore.Limits
 	invalidFilter bool
+	crossingBBox  bool
 }
 
 // FilterExtension holds a host-defined GetFeature filter. Name is uppercase,
@@ -35,6 +36,9 @@ type StageOptions struct {
 	// elements for authorization. Validate still rejects such requests.
 	// A missing Query fails at Stage because there is no routing hint.
 	DeferQueryCount bool
+	// AllowCrossingBBox lets Validate accept CRS84 windows crossing the
+	// antimeridian. Enable Config.AllowCrossingBBox on the receiving engine too.
+	AllowCrossingBBox bool
 }
 
 // Stage reads a bounded GET query or POST body once. It checks the envelope,
@@ -78,7 +82,7 @@ func (o StageOptions) StageDecoded(ctx context.Context, fields []kvp.DecodedPara
 	if err != nil {
 		return StagedRequest{}, err
 	}
-	return stageRoute(ctx, wire, params, limits)
+	return stageRoute(ctx, wire, params, limits, policy.crossingBBox)
 }
 
 // Operation returns the requested WFS operation.
@@ -122,13 +126,14 @@ func (s StagedRequest) Validate(ctx context.Context) (ParsedRequest, error) {
 	if s.invalidFilter {
 		return ParsedRequest{}, owscore.Invalid("FILTER")
 	}
-	return s.route.wire.finish(ctx, s.limits, s.route.params)
+	return s.route.wire.finish(ctx, s.limits, s.route.params, s.crossingBBox)
 }
 
 type stagePolicy struct {
 	extensions      []string
 	multiline       []string
 	deferQueryCount bool
+	crossingBBox    bool
 }
 
 func stage(ctx context.Context, input Input, limits owscore.Limits, policy stagePolicy) (StagedRequest, error) {
@@ -136,21 +141,24 @@ func stage(ctx context.Context, input Input, limits owscore.Limits, policy stage
 	if err != nil {
 		return StagedRequest{}, err
 	}
-	return stageRoute(ctx, wire, params, limits)
+	return stageRoute(ctx, wire, params, limits, policy.crossingBBox)
 }
 
-func stageRoute(ctx context.Context, wire wireRequest, params kvp.Params, limits owscore.Limits) (StagedRequest, error) {
+func stageRoute(ctx context.Context, wire wireRequest, params kvp.Params, limits owscore.Limits, crossingBBox bool) (StagedRequest, error) {
 	// Read GET FILTER once for ResourceId hints, deferring errors until the
 	// host can choose the appropriate response for the requested catalog.
 	invalidFilter := !wire.readFilter()
 	if err := ctx.Err(); err != nil {
 		return StagedRequest{}, err
 	}
-	return StagedRequest{route: ParsedRequest{wire: wire, params: params}, limits: limits, invalidFilter: invalidFilter}, nil
+	return StagedRequest{route: ParsedRequest{wire: wire, params: params}, limits: limits, invalidFilter: invalidFilter, crossingBBox: crossingBBox}, nil
 }
 
 func (o StageOptions) policy() (stagePolicy, error) {
-	policy := stagePolicy{extensions: slices.Clone(o.FilterExtensions), multiline: []string{"FILTER"}, deferQueryCount: o.DeferQueryCount}
+	policy := stagePolicy{
+		extensions: slices.Clone(o.FilterExtensions), multiline: []string{"FILTER"},
+		deferQueryCount: o.DeferQueryCount, crossingBBox: o.AllowCrossingBBox,
+	}
 	for i, name := range policy.extensions {
 		key := kvp.Key(name)
 		if !namePattern.MatchString(name) || slices.Contains(policy.extensions[:i], key) ||

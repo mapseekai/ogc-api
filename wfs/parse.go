@@ -170,7 +170,7 @@ func (p ParsedRequest) FilterXML() string { return p.wire.filterXML }
 // BBox returns the requested CRS84 bounds, or nil when absent.
 func (p ParsedRequest) BBox() []float64 { return slices.Clone(p.wire.bbox) }
 
-func (w wireRequest) finish(ctx context.Context, limits owscore.Limits, params kvp.Params) (ParsedRequest, error) {
+func (w wireRequest) finish(ctx context.Context, limits owscore.Limits, params kvp.Params, crossingBBox bool) (ParsedRequest, error) {
 	if err := ctx.Err(); err != nil {
 		return ParsedRequest{}, err
 	}
@@ -178,7 +178,7 @@ func (w wireRequest) finish(ctx context.Context, limits owscore.Limits, params k
 		return ParsedRequest{}, err
 	}
 	if w.values["REQUEST"] == getFeature {
-		if err := w.parseSelection(); err != nil {
+		if err := w.parseSelection(crossingBBox); err != nil {
 			return ParsedRequest{}, err
 		}
 	}
@@ -264,10 +264,10 @@ func (w *wireRequest) validate(limits owscore.Limits, maxCount uint64) error {
 	return nil
 }
 
-func (w *wireRequest) parseSelection() error {
+func (w *wireRequest) parseSelection(crossingBBox bool) error {
 	if raw := w.values["BBOX"]; raw != "" {
 		var err error
-		w.bbox, err = parseBBox(raw)
+		w.bbox, err = parseBBox(raw, crossingBBox)
 		if err != nil {
 			return err
 		}
