@@ -50,11 +50,11 @@
 
 ```go
 cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{
-    AllowArrayProperties: true, AllowEmptyPoint: true, AllowMixedDimensions: true,
+	AllowArrayProperties: true, AllowEmptyPoint: true, AllowMixedDimensions: true,
 }
 collection.RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
-    "tags": {ArrayElementType: cql2.Integer},
-    "big":  {Type: cql2.Integer},
+	"tags": {ArrayElementType: cql2.Integer},
+	"big":  {Type: cql2.Integer},
 }
 ```
 
