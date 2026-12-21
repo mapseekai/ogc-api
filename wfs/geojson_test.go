@@ -145,6 +145,75 @@ func TestRawGeoJSONProjectionValidation(t *testing.T) {
 	request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 200)
 }
 
+func TestRawGeoJSONKinds(t *testing.T) {
+	const point = `{"type":"Point","coordinates":[1,2]}`
+	const properties = `{"doc":{"nested":{"n":9007199254740993}},"matrix":[[1,2],[3,4]],"exact":1e400,"special":"NaN"}`
+	items := []wfs.Feature{
+		rawFeature("1", "1", point, properties),
+		rawFeature("2", "2", point, `{"doc":{"nested":[1.200E-400,null]},"matrix":[{"key":true}],"exact":false,"special":null}`),
+	}
+	cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+		return wfs.Page{NumberMatched: 2, Features: items}, nil
+	})
+	cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{}
+	cfg.Collections[0].RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
+		"doc":     {JSONKind: wfs.JSONKindObject},
+		"matrix":  {JSONKind: wfs.JSONKindArray},
+		"exact":   {JSONKind: wfs.JSONKindScalar},
+		"special": {JSONKind: wfs.JSONKindScalar},
+	}
+	e, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 200)
+	assertContains(t, data, properties, string(items[1].GeoJSON))
+	items[1] = rawFeature("2", "2", point, `{"doc":null,"matrix":null,"exact":null}`)
+	request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 200)
+
+	matrix := func(depth int) string {
+		return `{"matrix":` + strings.Repeat("[", depth) + "0" + strings.Repeat("]", depth) + "}"
+	}
+	items[1] = rawFeature("2", "2", point, matrix(62))
+	request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 200)
+	for _, tc := range []struct{ name, properties string }{
+		{"undeclared", `{"extra":null}`},
+		{"array as object", `{"doc":[]}`},
+		{"object as array", `{"matrix":{}}`},
+		{"string as array", `{"matrix":"[]"}`},
+		{"object as scalar", `{"exact":{}}`},
+		{"array as scalar", `{"special":[]}`},
+		{"duplicate nested key", `{"doc":{"nested":[{"n":1,"\u006e":2}]}}`},
+		{"invalid number", `{"exact":1e+}`},
+		{"invalid special", `{"special":NaN}`},
+		{"too deep", matrix(63)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items[1] = rawFeature("2", "2", point, tc.properties)
+			data, _ := request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 500)
+			if strings.Contains(string(data), "9007199254740993") {
+				t.Fatalf("partial page: %s", data)
+			}
+		})
+	}
+
+	items[1] = rawFeature("2", "2", point, properties)
+	size := len(items[0].GeoJSON)
+	cfg.GeoJSON.MaxFeatureBytes = size - 1
+	e, err = wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 500)
+	cfg.GeoJSON.MaxFeatureBytes = size
+	cfg.MaxResponseBytes = size * 2
+	e, err = wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 500)
+}
+
 func TestRawGeoJSONFieldDeclarations(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -156,6 +225,10 @@ func TestRawGeoJSONFieldDeclarations(t *testing.T) {
 		{"invalid type", wfs.RawGeoJSONField{Type: cql2.GeometryType}, &wfs.RawFeaturePolicy{}},
 		{"invalid elements", wfs.RawGeoJSONField{ArrayElementType: cql2.GeometryType}, &wfs.RawFeaturePolicy{AllowArrayProperties: true}},
 		{"arrays disabled", wfs.RawGeoJSONField{ArrayElementType: cql2.String}, &wfs.RawFeaturePolicy{}},
+		{"unknown kind", wfs.RawGeoJSONField{JSONKind: "any"}, &wfs.RawFeaturePolicy{}},
+		{"kind and scalar", wfs.RawGeoJSONField{JSONKind: wfs.JSONKindScalar, Type: cql2.String}, &wfs.RawFeaturePolicy{}},
+		{"kind and elements", wfs.RawGeoJSONField{JSONKind: wfs.JSONKindArray, ArrayElementType: cql2.String}, &wfs.RawFeaturePolicy{AllowArrayProperties: true}},
+		{"kind without raw", wfs.RawGeoJSONField{JSONKind: wfs.JSONKindObject}, nil},
 		{"raw disabled", wfs.RawGeoJSONField{Type: cql2.Integer}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
