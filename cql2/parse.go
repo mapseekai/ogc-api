@@ -359,8 +359,18 @@ func (v *validation) function(e *Expression, types []Type) (Type, error) {
 		if got == want || (want == Number && got == Integer) {
 			continue
 		}
-		if want == Integer && got == Number && e.Args[i].Literal != nil && integralNumber(e.Args[i].Literal.Number) {
-			continue
+		if want == Integer && got == Number && e.Args[i].Literal != nil {
+			value := *e.Args[i].Literal
+			if v.options.LexicalNumbers && value.NumberSpelling != "" {
+				var err error
+				value, err = v.options.NumberLimits.ParseNumberLiteral(value.NumberSpelling)
+				if err != nil {
+					return "", err
+				}
+			}
+			if integralNumber(value.Number) {
+				continue
+			}
 		}
 		return "", classified(ErrType, "function argument type")
 	}

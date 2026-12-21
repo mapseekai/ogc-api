@@ -44,7 +44,7 @@ func readInput(ctx context.Context, input Input, limits owscore.Limits, policy s
 		if err != nil {
 			return wireRequest{}, kvp.Params{}, err
 		}
-		wire, err := readKVP(params, policy.extensions)
+		wire, err := readKVP(params, policy)
 		return wire, params, err
 	case http.MethodPost:
 		if err := limits.Validate(); err != nil {

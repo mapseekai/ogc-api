@@ -18,7 +18,7 @@
 
 ## 升级与验证
 
-升级时固定具体版本，并查阅[变更记录](../CHANGELOG.zh-CN.md)与 [v0.2.5 发行说明](release-v0.2.5.zh-CN.md)。构造公开结构体时使用带字段名的字面量，以免新增可选字段破坏构建。如果将 `processes.Execute` 序列化为 JSON，请注意 v0.2.1 把 `Outputs` 的标签从 `omitempty` 改为 `omitzero`，以区分非空映射、空映射和 `nil`。
+升级时固定具体版本，并查阅[变更记录](../CHANGELOG.zh-CN.md)与 [v0.2.6 发行说明](release-v0.2.6.zh-CN.md)。构造公开结构体时使用带字段名的字面量，以免新增可选字段破坏构建。如果将 `processes.Execute` 序列化为 JSON，请注意 v0.2.1 把 `Outputs` 的标签从 `omitempty` 改为 `omitzero`，以区分非空映射、空映射和 `nil`。
 
 v0 演进期间，优先通过可选配置字段或独立小接口扩展能力，避免向既有 Reader 和 Renderer 接口添加必需方法。删除或替换公开契约前须注明替代方式和迁移步骤。协议支持范围与 Go API 版本分开维护，见[协议支持说明](compatibility.zh-CN.md)。
 

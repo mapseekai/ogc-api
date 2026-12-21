@@ -177,6 +177,12 @@ func TestStageExtensionNames(t *testing.T) {
 			t.Fatal(raw)
 		}
 	}
+	for _, names := range [][]string{{"cql_filter", "CQL_FILTER"}, {"unknown"}, {"FILTER"}} {
+		opts := wfs.StageOptions{FilterExtensions: []string{"cql_filter"}, WhitespaceFilterExtensions: names}
+		if _, err := opts.Stage(t.Context(), wfs.Input{Method: "GET", RawQuery: getRoads}, owscore.Limits{}); err == nil {
+			t.Fatalf("accepted invalid whitespace extension names %v", names)
+		}
+	}
 }
 
 func TestMultilineFilterExtensions(t *testing.T) {
@@ -251,6 +257,93 @@ func TestMultilineFilterExtensions(t *testing.T) {
 		if _, err := opts.Stage(ctx, in, owscore.Limits{}); err == nil {
 			t.Fatal(names)
 		}
+	}
+}
+
+func TestWhitespaceFilterExtensions(t *testing.T) {
+	opts := wfs.StageOptions{
+		FilterExtensions:           []string{"cql_filter", "single_line", "strict"},
+		MultilineFilterExtensions:  []string{"CQL_FILTER", "strict"},
+		WhitespaceFilterExtensions: []string{"cql_filter", "SINGLE_LINE"},
+	}
+	for _, tc := range []struct {
+		name, key, value string
+		allowed          bool
+	}{
+		{"space and tab", "single_line", " \t", true},
+		{"multiline whitespace", "cQl_FiLtEr", " \r\n\t", true},
+		{"Unicode whitespace", "cql_filter", "\u00a0\u2003", true},
+		{"empty", "cql_filter", "", false},
+		{"line break without multiline", "single_line", "\r\n", false},
+		{"multiline without whitespace", "strict", "\r\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			input := wfs.Input{Method: "GET", RawQuery: getRoads + "&" + tc.key + "=" + url.QueryEscape(tc.value)}
+			fields := []kvp.DecodedParameter{
+				{Name: "SERVICE", Value: "WFS"}, {Name: "VERSION", Value: "2.0.0"},
+				{Name: "REQUEST", Value: "GetFeature"}, {Name: "TYPENAMES", Value: "transport:roads"},
+				{Name: tc.key, Value: tc.value},
+			}
+			want := wfs.FilterExtension{Name: kvp.Key(tc.key), Value: tc.value}
+			var calls int
+			cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+				calls++
+				if q.FilterExtension != want || q.Filter != nil {
+					t.Fatalf("Reader received filter %#v, want %#v", q.FilterExtension, want)
+				}
+				return wfs.Page{NumberMatched: 1, Features: []wfs.Feature{{ID: "one"}}}, nil
+			})
+			cfg.FilterExtensions = opts.FilterExtensions
+			cfg.MultilineFilterExtensions = opts.MultilineFilterExtensions
+			strict, err := wfs.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.WhitespaceFilterExtensions = []string{"cql_filter", "SINGLE_LINE"}
+			engine, err := wfs.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.WhitespaceFilterExtensions[0] = "strict"
+			for _, stage := range []struct {
+				name string
+				call func() (wfs.StagedRequest, error)
+			}{
+				{"raw", func() (wfs.StagedRequest, error) { return opts.Stage(ctx, input, owscore.Limits{}) }},
+				{"decoded", func() (wfs.StagedRequest, error) { return opts.StageDecoded(ctx, fields, owscore.Limits{}) }},
+			} {
+				staged, err := stage.call()
+				if !tc.allowed {
+					var cause *owscore.Error
+					if !errors.As(err, &cause) || cause.Kind != owscore.InvalidParameter {
+						t.Fatalf("%s staging error = %v, want InvalidParameterValue", stage.name, err)
+					}
+					continue
+				}
+				if err != nil || staged.FilterExtension() != want {
+					t.Fatalf("%s staged filter = %#v, want %#v (%v)", stage.name, staged.FilterExtension(), want, err)
+				}
+				parsed, err := staged.Validate(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				handleParsed(t, strict, parsed, 400)
+				handleParsed(t, engine, parsed, 200)
+			}
+			request(t, strict, input, 400)
+			if tc.allowed {
+				request(t, engine, input, 200)
+				if calls != 3 {
+					t.Fatalf("Reader calls = %d, want 3", calls)
+				}
+			} else {
+				request(t, engine, input, 400)
+				if calls != 0 {
+					t.Fatalf("Reader calls = %d, want 0", calls)
+				}
+			}
+		})
 	}
 }
 

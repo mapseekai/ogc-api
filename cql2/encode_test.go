@@ -234,6 +234,104 @@ func TestScalarNumberLimits(t *testing.T) {
 	}
 }
 
+func TestForwardLexicalNumbers(t *testing.T) {
+	options := profile()
+	options.PropertyComparisons = true
+	options.LexicalNumbers = true
+	options.NumberLimits = cql2.NumberLimits{MaxBytes: 64, MaxExponent: 1_000_000_000}
+	const wire = `+001.2300E-99999999999999999999999999999 < height AND height >= 0e1000000001`
+	expr, err := cql2.Parse(wire, cql2.Text, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cql2.EncodeText(expr, options); err != nil || got != wire {
+		t.Fatalf("round trip = %q, %v", got, err)
+	}
+	literal := expr.Args[0].Args[0].Literal
+	if literal.Number != "1.2300E-99999999999999999999999999999" ||
+		literal.NumberSpelling != "+001.2300E-99999999999999999999999999999" {
+		t.Fatalf("unexpected lexical number %+v", literal)
+	}
+	legacy := options
+	legacy.LexicalNumbers = false
+	legacy.PreserveNumberSpelling = true
+	for _, raw := range []string{"0e1000000001", "1e1000000001"} {
+		if _, err := cql2.Parse("height = "+raw, cql2.Text, legacy); !errors.Is(err, cql2.ErrType) {
+			t.Fatalf("legacy exponent limit for %q: %v", raw, err)
+		}
+	}
+	if got, err := cql2.EncodeText(expr, legacy); err == nil || got != "" {
+		t.Fatalf("legacy mode encoded lexical number: %q, %v", got, err)
+	}
+	ordinary, err := cql2.Parse("height = +001.2300E+2", cql2.Text, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := cql2.EncodeText(ordinary, options); err != nil || got != "height = +001.2300E+2" {
+		t.Fatalf("ordinary number in lexical mode = %q, %v", got, err)
+	}
+
+	options.Limits.MaxBytes = len(wire) - 1
+	if _, err := cql2.Parse(wire, cql2.Text, options); !errors.Is(err, cql2.ErrByteLimit) {
+		t.Fatalf("aggregate input limit: %v", err)
+	}
+	if got, err := cql2.EncodeText(expr, options); !errors.Is(err, cql2.ErrByteLimit) || got != "" {
+		t.Fatalf("aggregate output limit: %q, %v", got, err)
+	}
+	options.Limits.MaxBytes = len(wire)
+	if got, err := cql2.EncodeText(expr, options); err != nil || got != wire {
+		t.Fatalf("aggregate output at limit: %q, %v", got, err)
+	}
+	literal.Number = "0"
+	if got, err := cql2.EncodeText(expr, options); !errors.Is(err, cql2.ErrType) || got != "" {
+		t.Fatalf("inconsistent number and spelling: %q, %v", got, err)
+	}
+	literal.NumberSpelling = "0 OR TRUE"
+	if got, err := cql2.EncodeText(expr, options); !errors.Is(err, cql2.ErrSyntax) || got != "" {
+		t.Fatalf("invalid spelling: %q, %v", got, err)
+	}
+}
+
+func TestLexicalNumbersKeepOtherNumericLimits(t *testing.T) {
+	options := profile()
+	options.LexicalNumbers = true
+	options.NumberLimits = cql2.NumberLimits{MaxBytes: 16, MaxExponent: 1_000_000_000}
+	options.TextDialect.CoerceStringLiterals = true
+	options.TextDialect.Functions = map[string]cql2.FunctionSignature{
+		"int_only": {Parameters: []cql2.Type{cql2.Integer}, Returns: cql2.Boolean},
+	}
+	for _, tc := range []struct {
+		input    string
+		language cql2.Language
+		category error
+	}{
+		{`{"op":"=","args":[{"property":"height"},0e1000000001]}`, cql2.JSON, cql2.ErrType},
+		{`S_INTERSECTS(geom,POINT(0e1000000001 0))`, cql2.Text, cql2.ErrType},
+		{`height = '0e1000000001'`, cql2.Text, cql2.ErrType},
+		{`height = 1e+`, cql2.Text, cql2.ErrSyntax},
+		{`height = 1e999999999999999`, cql2.Text, cql2.ErrByteLimit},
+		{`int_only(1.5)`, cql2.Text, cql2.ErrType},
+		{`int_only(1e1000000001)`, cql2.Text, cql2.ErrType},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			if _, err := cql2.Parse(tc.input, tc.language, options); !errors.Is(err, tc.category) {
+				t.Fatalf("parse error = %v, want %v", err, tc.category)
+			}
+		})
+	}
+	expr, err := cql2.Parse(`int_only(population) AND int_only('1')`, cql2.Text, options)
+	if err != nil {
+		t.Fatalf("integer operands: %v", err)
+	}
+	if got, err := cql2.EncodeText(expr, options); err != nil || got != `int_only(population) AND int_only(1)` {
+		t.Fatalf("integer function round trip = %q, %v", got, err)
+	}
+	options.LexicalNumbers = false
+	if _, err := cql2.Parse(`int_only(1)`, cql2.Text, options); err != nil {
+		t.Fatalf("bounded integer literal: %v", err)
+	}
+}
+
 func TestSmallNumberBudget(t *testing.T) {
 	o := profile()
 	o.NumberLimits = cql2.NumberLimits{MaxBytes: 4, MaxExponent: 99}

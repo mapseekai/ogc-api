@@ -2,6 +2,12 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
+## [v0.2.6](docs/release-v0.2.6.md), December 21, 2026
+
+- Allow multiple JSON shapes per raw GeoJSON field and approve extra properties per WFS collection.
+- Limit WFS link offsets, compute previous links from the requested position and allow whitespace-only values for selected filter extensions.
+- Forward numeric tokens from FES to CQL2 Text without expanding exponents.
+
 ## [v0.2.5](docs/release-v0.2.5.md), December 21, 2026
 
 - Allow line breaks per filter extension. Inspect type names for authorization before rejecting multiple XML queries.

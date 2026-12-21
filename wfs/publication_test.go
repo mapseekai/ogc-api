@@ -196,6 +196,85 @@ func TestPageEndpointBudgets(t *testing.T) {
 	}
 }
 
+func TestPageLinkOffsets(t *testing.T) {
+	const maxOffset = 2147483647
+	const filter = `><f:Filter><f:PropertyIsNull><f:ValueReference>label</f:ValueReference></f:PropertyIsNull></f:Filter></wfs:Query></wfs:GetFeature>`
+	for _, tc := range []struct {
+		name                           string
+		start, count, matched, maximum uint64
+		requestedPrevious, geoJSON     bool
+		previous, next                 string
+	}{
+		{"default past end", 9, 1, 2, 0, false, false, "1", ""},
+		{"default empty", 9, 1, 0, 0, false, false, "", ""},
+		{"default next", maxOffset, 1, maxOffset + 2, 0, false, false, "2147483646", "2147483648"},
+		{"requested past end", 9, 1, 2, 0, true, false, "8", ""},
+		{"requested empty", 9, 1, 0, 0, true, true, "8", ""},
+		{"requested first page", 9, 10, 0, 0, true, false, "0", ""},
+		{"next at maximum", maxOffset - 1, 1, maxOffset + 2, maxOffset, false, true, "2147483645", "2147483647"},
+		{"next above maximum", maxOffset, 1, maxOffset + 2, maxOffset, false, false, "2147483646", ""},
+		{"previous at maximum", maxOffset + 1, 1, maxOffset + 3, maxOffset, true, true, "2147483647", ""},
+		{"both above maximum", maxOffset + 2, 1, maxOffset + 4, maxOffset, true, false, "", ""},
+		{"zero count", 9, 0, 0, 0, true, false, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+				if q.StartIndex != tc.start || q.Count != tc.count {
+					t.Fatalf("Reader received start %d and count %d, want %d and %d", q.StartIndex, q.Count, tc.start, tc.count)
+				}
+				page := wfs.Page{NumberMatched: tc.matched}
+				if q.Count != 0 && q.StartIndex < page.NumberMatched {
+					page.Features = []wfs.Feature{fixtureFeature()}
+				}
+				return page, nil
+			})
+			cfg.MaxPageOffset = tc.maximum
+			cfg.PreviousFromStartIndex = tc.requestedPrevious
+			var calls int
+			cfg.PageFilter = func(context.Context, wfs.Query) (wfs.FilterExtension, error) {
+				calls++
+				return wfs.FilterExtension{}, nil
+			}
+			engine, err := wfs.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			attrs := ` startIndex="` + strconv.FormatUint(tc.start, 10) + `" count="` + strconv.FormatUint(tc.count, 10) + `"`
+			if tc.geoJSON {
+				attrs += ` outputFormat="application/geo+json"`
+			}
+			body, _ := request(t, engine, post(getRoadsXML+fesPrefix+attrs+getRoadsQuery+filter), 200)
+			if tc.geoJSON {
+				var page struct {
+					Links []common.Link `json:"links"`
+				}
+				if err := json.Unmarshal(body, &page); err != nil {
+					t.Fatal(err)
+				}
+				links := make(map[string]string, len(page.Links))
+				for _, link := range page.Links {
+					links[link.Rel] = link.Href
+				}
+				assertPageOffset(t, links["previous"], tc.previous)
+				assertPageOffset(t, links["next"], tc.next)
+			} else {
+				var page struct {
+					Previous string `xml:"previous,attr"`
+					Next     string `xml:"next,attr"`
+				}
+				if err := xml.Unmarshal(body, &page); err != nil {
+					t.Fatal(err)
+				}
+				assertPageOffset(t, page.Previous, tc.previous)
+				assertPageOffset(t, page.Next, tc.next)
+			}
+			if want := tc.previous != "" || tc.next != ""; calls > 1 || (calls == 1) != want {
+				t.Fatalf("PageFilter calls = %d, have links = %t", calls, want)
+			}
+		})
+	}
+}
+
 func TestEncodedIDCollection(t *testing.T) {
 	const collection = "123.道路"
 	feature := fixtureFeature()
@@ -345,6 +424,53 @@ West &amp; +%2B</f:Literal></f:PropertyIsEqualTo></f:Filter></wfs:Query></wfs:Ge
 	}
 }
 
+func TestWhitespacePageFilter(t *testing.T) {
+	const value = " \r\n\t"
+	var seen []wfs.Query
+	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {
+		seen = append(seen, q)
+		return wfs.Page{NumberMatched: 3, Features: []wfs.Feature{fixtureFeature()}}, nil
+	})
+	cfg.FilterExtensions = []string{"CQL_FILTER"}
+	cfg.MultilineFilterExtensions = []string{"cql_filter"}
+	cfg.WhitespaceFilterExtensions = []string{"Cql_Filter"}
+	cfg.LowercasePageKeys = true
+	cfg.PageFilter = func(context.Context, wfs.Query) (wfs.FilterExtension, error) {
+		return wfs.FilterExtension{Name: "Cql_FILTER", Value: value}, nil
+	}
+	engine, err := wfs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const filter = `><f:Filter><f:PropertyIsNull><f:ValueReference>label</f:ValueReference></f:PropertyIsNull></f:Filter></wfs:Query></wfs:GetFeature>`
+	data, _ := request(t, engine, post(getRoadsXML+fesPrefix+` count="1" startIndex="1"`+getRoadsQuery+filter), 200)
+	var page struct {
+		Previous string `xml:"previous,attr"`
+		Next     string `xml:"next,attr"`
+	}
+	if err := xml.Unmarshal(data, &page); err != nil {
+		t.Fatal(err)
+	}
+	for _, href := range []string{page.Previous, page.Next} {
+		u, err := url.Parse(href)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		if fields := q["cql_filter"]; len(fields) != 1 || fields[0] != value || q.Has("filter") {
+			t.Fatalf("invalid filter in continuation %q", href)
+		}
+		body, _ := request(t, engine, wfs.Input{Method: "GET", RawQuery: u.RawQuery}, 200)
+		if got := strings.Count(string(body), "cql_filter="+url.QueryEscape(value)); got != 1 {
+			t.Fatalf("filter occurrences in followed response = %d, want 1", got)
+		}
+	}
+	want := wfs.FilterExtension{Name: "CQL_FILTER", Value: value}
+	if len(seen) != 3 || seen[0].Filter == nil || seen[1].StartIndex != 0 || seen[2].StartIndex != 2 || seen[1].FilterExtension != want || seen[2].FilterExtension != want {
+		t.Fatalf("unexpected reader queries: %#v", seen)
+	}
+}
+
 func TestPageFilterValidation(t *testing.T) {
 	cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
 		return wfs.Page{Features: []wfs.Feature{fixtureFeature()}, NumberMatched: 2}, nil
@@ -431,5 +557,16 @@ func BenchmarkPublication(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func assertPageOffset(t *testing.T, href, want string) {
+	t.Helper()
+	if href == "" && want == "" {
+		return
+	}
+	u, err := url.Parse(href)
+	if err != nil || want == "" || u.Query().Get("STARTINDEX") != want {
+		t.Fatalf("page link = %q, want STARTINDEX %q (%v)", href, want, err)
 	}
 }

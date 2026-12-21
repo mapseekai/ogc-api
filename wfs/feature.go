@@ -387,9 +387,23 @@ func prepareProperty(field Field, raw json.RawMessage) (property, error) {
 }
 
 func (e *Engine) pageLinks(ctx context.Context, req request, page Page) ([]common.Link, error) {
+	if req.query.Count == 0 {
+		return nil, nil
+	}
 	offset := min(req.query.StartIndex, page.NumberMatched)
 	next := offset + uint64(len(page.Features))
-	if req.query.Count == 0 || offset == 0 && next >= page.NumberMatched {
+	previous := offset
+	if e.previousFromStartIndex {
+		previous = req.query.StartIndex
+	}
+	hasPrevious := previous != 0
+	previous -= min(previous, req.query.Count)
+	hasNext := next < page.NumberMatched
+	if e.maxPageOffset != 0 {
+		hasPrevious = hasPrevious && previous <= e.maxPageOffset
+		hasNext = hasNext && next <= e.maxPageOffset
+	}
+	if !hasPrevious && !hasNext {
 		return nil, nil
 	}
 	if e.pageFilter != nil && req.query.Filter != nil {
@@ -403,7 +417,7 @@ func (e *Engine) pageLinks(ctx context.Context, req request, page Page) ([]commo
 		if ext != (FilterExtension{}) {
 			field := kvp.DecodedParameter{Name: ext.Name, Value: ext.Value}
 			_, err := kvp.FromDecodedWithMultilineValues([]kvp.DecodedParameter{field}, e.limits, e.stagePolicy.multiline...)
-			if err != nil || strings.TrimSpace(ext.Value) == "" || !e.stagePolicy.allows(ext) {
+			if err != nil || !e.stagePolicy.allows(ext) {
 				return nil, fmt.Errorf("invalid WFS page filter extension")
 			}
 			req.pageParams.Del("FILTER")
@@ -437,10 +451,10 @@ func (e *Engine) pageLinks(ctx context.Context, req request, page Page) ([]commo
 		return append(links, common.Link{Rel: rel, Href: endpoint + query, Type: req.media})
 	}
 	var links []common.Link
-	if offset != 0 {
-		links = appendLink(links, "previous", offset-min(offset, req.query.Count))
+	if hasPrevious {
+		links = appendLink(links, "previous", previous)
 	}
-	if next < page.NumberMatched {
+	if hasNext {
 		links = appendLink(links, "next", next)
 	}
 	return links, nil

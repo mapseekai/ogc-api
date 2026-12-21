@@ -59,6 +59,12 @@ type Config struct {
 	// LowercasePageKeys lowercases generated query keys, including the
 	// extension name. Fixed PageEndpoint keys keep their original spelling.
 	LowercasePageKeys bool
+	// MaxPageOffset omits generated links with STARTINDEX above this value.
+	// Zero is unlimited. Incoming requests retain the full uint64 range.
+	MaxPageOffset uint64
+	// PreviousFromStartIndex computes the previous link from the requested
+	// STARTINDEX. By default, it uses the smaller of STARTINDEX and NumberMatched.
+	PreviousFromStartIndex bool
 	// OutputFormats restricts GetFeature to GML32 and/or common.GeoJSON.
 	// Nil enables both. GML32 remains the default for requests without a format.
 	OutputFormats []string
@@ -86,6 +92,11 @@ type Config struct {
 	// for both requests and PageFilter results. New copies the names and matches
 	// them case-insensitively. By default, all extensions are single-line.
 	MultilineFilterExtensions []string
+	// WhitespaceFilterExtensions permits nonempty whitespace-only values in a
+	// subset of FilterExtensions, for requests and PageFilter results. New copies
+	// the names and matches them case-insensitively. CR and LF still require
+	// MultilineFilterExtensions.
+	WhitespaceFilterExtensions []string
 	// AllowCrossingBBox accepts CRS84 GetFeature windows that cross the
 	// antimeridian. The Reader must interpret west > east as a wrapped interval.
 	// Collection bounds still require west <= east.
@@ -110,11 +121,16 @@ type Collection struct {
 	Abstract string
 	Bounds   []float64
 	Fields   []Field
-	// RawGeoJSONFields is the complete property allowlist for RawFeatures,
+	// RawGeoJSONFields is the static property allowlist for RawFeatures,
 	// keyed by original GeoJSON property names. Nil uses Fields. An empty
-	// map allows no properties. New copies it. It does not affect GML, XSD,
+	// map declares no properties. New copies it. It does not affect GML, XSD,
 	// filters or typed feature output.
 	RawGeoJSONFields map[string]RawGeoJSONField
+	// RawGeoJSONExtraField approves a property absent from RawGeoJSONFields
+	// by returning its allowed JSONKind. A zero kind denies the property.
+	// It requires RawFeatures and a non-nil RawGeoJSONFields map. The
+	// callback must honor cancellation and be safe for concurrent calls.
+	RawGeoJSONExtraField func(ctx context.Context, name string) JSONKind
 	// Dimensions is 2 (the default when omitted) for CRS84 or 3 for CRS84h.
 	Dimensions  int
 	Publication Publication
@@ -191,12 +207,16 @@ type Reader func(context.Context, Query) (Page, error)
 // Engine owns an immutable catalog and encodes WFS requests and responses.
 // Requests may run concurrently if the Reader supports concurrent calls.
 type Engine struct {
-	exceptionPolicy  exception.Policy
-	endpoint         string
-	pageEndpoint     string
-	pageParameters   int
-	pageFilter       func(context.Context, Query) (FilterExtension, error)
-	lowerPageKeys    bool
+	exceptionPolicy exception.Policy
+	endpoint        string
+
+	pageEndpoint           string
+	pageParameters         int
+	pageFilter             func(context.Context, Query) (FilterExtension, error)
+	lowerPageKeys          bool
+	maxPageOffset          uint64
+	previousFromStartIndex bool
+
 	formats          []string
 	byIDPrefix       map[string]*featureType
 	namespace        string
@@ -243,8 +263,9 @@ func New(cfg Config) (*Engine, error) {
 	if err := cfg.XMLFilter.NumberLimits.Validate(); err != nil {
 		return nil, err
 	}
-	if cfg.XMLFilter.NumberLimits != (cql2.NumberLimits{}) && !cfg.XMLFilter.ExactNumbers && !cfg.XMLFilter.PreserveNumberSpelling {
-		return nil, fmt.Errorf("WFS number limits require exact numbers")
+	if cfg.XMLFilter.NumberLimits != (cql2.NumberLimits{}) &&
+		!cfg.XMLFilter.ExactNumbers && !cfg.XMLFilter.PreserveNumberSpelling && !cfg.XMLFilter.LexicalNumbers {
+		return nil, fmt.Errorf("WFS number limits require exact or lexical numbers")
 	}
 	if cfg.DefaultCount == 0 {
 		cfg.DefaultCount = 100
@@ -280,9 +301,10 @@ func New(cfg Config) (*Engine, error) {
 		byName: make(map[string]*featureType, len(cfg.Collections)),
 	}
 	e.stagePolicy, err = (StageOptions{
-		FilterExtensions:          cfg.FilterExtensions,
-		MultilineFilterExtensions: cfg.MultilineFilterExtensions,
-		AllowCrossingBBox:         cfg.AllowCrossingBBox,
+		FilterExtensions:           cfg.FilterExtensions,
+		MultilineFilterExtensions:  cfg.MultilineFilterExtensions,
+		WhitespaceFilterExtensions: cfg.WhitespaceFilterExtensions,
+		AllowCrossingBBox:          cfg.AllowCrossingBBox,
 	}).policy()
 	if err != nil {
 		return nil, err
@@ -297,7 +319,7 @@ func New(cfg Config) (*Engine, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := ft.configureRawFields(collection.RawGeoJSONFields, cfg.GeoJSON.RawFeatures); err != nil {
+		if err := ft.configureRawFields(collection, cfg.GeoJSON.RawFeatures); err != nil {
 			return nil, err
 		}
 		if ids[ft.id] || e.byName[ft.name] != nil {
@@ -403,6 +425,7 @@ type featureType struct {
 	fields                        []Field
 	byProperty                    map[string]Field
 	rawFields                     map[string]RawGeoJSONField
+	rawExtraField                 func(context.Context, string) JSONKind
 }
 
 func newFeatureType(collection Collection) (*featureType, error) {

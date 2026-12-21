@@ -66,6 +66,44 @@ func TestLargeScaleNormalizationIsCompactAndEncodingIndependent(t *testing.T) {
 	}
 }
 
+func TestParseNumberSpelling(t *testing.T) {
+	const huge = "99999999999999999999999999999"
+	for _, tc := range []struct{ raw, want string }{
+		{"0e1000000001", "0e1000000001"},
+		{"-1E-" + huge, "-1E-" + huge},
+		{"+000.500E+0" + huge, "0.500E+0" + huge},
+		{"-.50e+" + huge, "-0.50e+" + huge},
+		{"001.e-" + huge, "1e-" + huge},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			limits := cql2.NumberLimits{MaxBytes: len(tc.raw)}
+			literal, err := limits.ParseNumberSpelling(tc.raw)
+			if err != nil || literal.Type != cql2.Number || literal.NumberSpelling != tc.raw || string(literal.Number) != tc.want {
+				t.Fatalf("literal = %+v, %v", literal, err)
+			}
+			data, err := json.Marshal(literal.Number)
+			if err != nil || string(data) != tc.want {
+				t.Fatalf("JSON number = %s, %v", data, err)
+			}
+			limits.MaxBytes--
+			if _, err := limits.ParseNumberSpelling(tc.raw); !errors.Is(err, cql2.ErrByteLimit) {
+				t.Fatalf("one byte over budget: %v", err)
+			}
+		})
+	}
+	for _, raw := range []string{"", "+", "-", ".", "++1", "1.2.3", "NaN", "Inf", "0x1p2", "1_000", " 1", "1 ", "1e", "1e+", "1e--2", "1ee2", "1e2.0", "1e２"} {
+		t.Run(raw, func(t *testing.T) {
+			if _, err := (cql2.NumberLimits{}).ParseNumberSpelling(raw); !errors.Is(err, cql2.ErrSyntax) {
+				t.Fatalf("invalid numeric spelling %q: %v", raw, err)
+			}
+		})
+	}
+	raw := "1e" + strings.Repeat("9", 1023)
+	if _, err := (cql2.NumberLimits{}).ParseNumberSpelling(raw); !errors.Is(err, cql2.ErrByteLimit) {
+		t.Fatalf("default numeric byte budget: %v", err)
+	}
+}
+
 func TestTimestampStrictWireSyntaxAndPrecision(t *testing.T) {
 	for _, stamp := range []string{
 		"2024-01-01T00:00:00,1Z", "2024-01-01T00:00:00,1234567899Z",

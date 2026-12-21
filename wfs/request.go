@@ -106,7 +106,7 @@ func allowedParameters(op string) []string {
 	}
 }
 
-func readKVP(params kvp.Params, names []string) (wireRequest, error) {
+func readKVP(params kvp.Params, policy stagePolicy) (wireRequest, error) {
 	values := make(map[string]string)
 	for key, all := range params.All() {
 		if len(all) != 1 || all[0] == "" {
@@ -125,7 +125,8 @@ func readKVP(params kvp.Params, names []string) (wireRequest, error) {
 		if slices.Contains(allowed, key) {
 			continue
 		}
-		if values["REQUEST"] != getFeature || !slices.Contains(names, key) || strings.TrimSpace(values[key]) == "" {
+		candidate := FilterExtension{Name: key, Value: values[key]}
+		if values["REQUEST"] != getFeature || !policy.allows(candidate) {
 			return wireRequest{}, owscore.Fail(owscore.InvalidParameter, "QUERY", "Unsupported WFS parameter")
 		}
 		if extension.Name != "" || extensionConflict {
@@ -133,7 +134,7 @@ func readKVP(params kvp.Params, names []string) (wireRequest, error) {
 			extension = FilterExtension{}
 			continue
 		}
-		extension = FilterExtension{Name: key, Value: values[key]}
+		extension = candidate
 	}
 	namespaces, err := parseNamespaces(values["NAMESPACES"])
 	if err != nil {
@@ -170,7 +171,7 @@ func (e *Engine) featureRequest(ctx context.Context, wire wireRequest, types []*
 		ft = types[0]
 	}
 	// A standalone stage can allow more extensions than this catalog.
-	if wire.extension.Name != "" && !e.stagePolicy.allows(wire.extension) {
+	if parsed && wire.extension.Name != "" && !e.stagePolicy.allows(wire.extension) {
 		return request{}, owscore.Invalid("QUERY")
 	}
 	query := Query{Count: e.defaultCount, StartIndex: wire.start, FilterExtension: wire.extension}

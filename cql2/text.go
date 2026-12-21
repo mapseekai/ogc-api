@@ -197,7 +197,13 @@ func (p *textParser) operand(depth int, predicatePosition bool) Expression {
 	case 's':
 		return p.literal(Literal{Type: String, Text: current.text}, current.start)
 	case 'n':
-		value, err := p.options.scalarNumber(current.text)
+		var value Literal
+		var err error
+		if p.options.LexicalNumbers {
+			value, err = p.options.NumberLimits.ParseNumberSpelling(current.text)
+		} else {
+			value, err = p.options.scalarNumber(current.text)
+		}
 		if err != nil {
 			p.err = err
 		}

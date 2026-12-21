@@ -204,16 +204,27 @@ func (e *textEncoder) literal(value Literal, depth int) {
 	case String:
 		e.quoted(value.Text, '\'')
 	case Number:
-		if !e.options.PreserveNumberSpelling || value.NumberSpelling == "" {
+		if value.NumberSpelling == "" || (!e.options.PreserveNumberSpelling && !e.options.LexicalNumbers) {
 			e.number(value.Number, e.options.NumberLimits)
 			return
 		}
+		if e.options.LexicalNumbers {
+			original, err := e.options.NumberLimits.ParseNumberSpelling(value.NumberSpelling)
+			if err != nil {
+				e.err = err
+				return
+			}
+			if original.Number == value.Number {
+				e.write(value.NumberSpelling)
+				return
+			}
+		}
 		original, err := e.options.NumberLimits.ParseNumberLiteral(value.NumberSpelling)
-		if err != nil {
+		if err != nil && !e.options.LexicalNumbers {
 			e.err = err
 			return
 		}
-		if original.Number != value.Number {
+		if err != nil || original.Number != value.Number {
 			e.err = classified(ErrType, "numeric spelling disagrees with value")
 			return
 		}

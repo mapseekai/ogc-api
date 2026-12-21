@@ -61,13 +61,19 @@ staged, err := opts.Stage(ctx, input, limits)
 
 对于 `bbox=170,-1,-170,2`，Reader 应查询从 170°E 向东越过日期变更线到 170°W 的区域。不得将两个经度重新排序。集合元数据边界仍要求西界不大于东界。
 
+若 Reader 接收非空的纯空白过滤文本，在 `StageOptions` 和 `Config` 的 `WhitespaceFilterExtensions` 中列出对应的扩展名。该名称必须已在 `FilterExtensions` 中声明。含换行的值还需要 `MultilineFilterExtensions`。空字符串始终无效。Reader 负责判断表达式是否合法。
+
+若后端偏移量为有符号 32 位整数，设置 `cfg.MaxPageOffset = 2147483647`。引擎会省略偏移量超过上限的分页链接。零值不限制链接偏移量。宿主仍须检查请求中的偏移量。
+
+默认情况下，引擎先将起始位置限制在匹配总数内，再计算上一页。设置 `cfg.PreviousFromStartIndex = true` 后，引擎从请求位置回退一页，最小为零。例如，匹配两条记录时，`STARTINDEX=9&COUNT=1` 返回空页，上一页从 8 开始。
+
 ## 分别指定数值输入和输出
 
 将 String 字段的 `Field.FilterType` 设为 Number，可在过滤时使用数值比较，在输出时保留 `"NaN"` 等文本。对 Number 字段启用 `ExactNumberOutput` 后，GML 和类型化 GeoJSON 可以原样输出 `1e400` 等通过预算校验的 JSON 数字。XSD 仍声明 xsd:double。客户端若转为 float64，仍可能损失精度或溢出。
 
 在 FES 端启用 `XMLFilter.PreserveNumberSpelling`，在 Text 编码端启用 `cql2.Options.PreserveNumberSpelling`，可保留 `-1E-400` 等数字的原始写法。前者同时启用精确转换。数值以 `Literal.Number` 为准，编码器会核对原始写法与数值是否匹配，并校验目标语法。启用 `ExplicitLogicalGrouping` 可为嵌套逻辑运算加括号。数据库方言转换仍由宿主负责。
 
-若需保留 `1e1025`、`0e-1025` 或 1,050 位小数，请在绑定与编码时使用相同的单个数字限制。零值分别默认 1,024 字节和指数绝对值 1,024。两项上限分别为 65,536 与 1,000,000,000。此选项要求启用精确数值或保留原文，且不会扩大请求、过滤表达式或输出属性的预算。反向比较需要启用 `PropertyComparisons`。
+若需保留 `1e1025`、`0e-1025` 或 1,050 位小数，请在绑定与编码时使用相同的单个数字限制。零值分别默认 1,024 字节和指数绝对值 1,024。两项上限分别为 65,536 与 1,000,000,000。WFS 在启用 `ExactNumbers`、`PreserveNumberSpelling` 或 `LexicalNumbers` 时允许自定义限制。请求、过滤表达式和输出属性的预算保持不变。反向比较需要启用 `PropertyComparisons`。
 
 ```go
 numbers := cql2.NumberLimits{MaxBytes: 2048, MaxExponent: 2048}
@@ -80,9 +86,13 @@ textOptions := cql2.Options{
 }
 ```
 
+如果宿主仅转发数字文本，可在 `cfg.XMLFilter` 和 `cql2.Options` 上同时设置 `LexicalNumbers = true`。例如，`1e1000000001` 可以从 FES 传到 CQL2 Text。该模式校验数字语法和字节数，保留 `Literal.NumberSpelling`，不展开指数。它不保证后端能计算该数值。需要规范化数值或限制指数时，沿用上面的配置。
+
+此选项只影响 FES 的 Number 字段和 CQL2 Text 的标量数字。它不放宽 FES 整数、几何坐标、CQL2 JSON 输入或字符串类型转换的限制。函数的 Integer 参数仍须通过指数范围和整数校验。
+
 ## 声明原始 GeoJSON 属性
 
-启用 `GeoJSON.RawFeatures` 后，只需提供 Reader ID 和原始 Feature。`Collection.RawGeoJSONFields` 为 nil 时沿用集合字段。显式传入的映射替换整套字段声明，空映射不允许任何属性。
+启用 `GeoJSON.RawFeatures` 后，只需提供 Reader ID 和原始 Feature。`Collection.RawGeoJSONFields` 为 nil 时沿用集合字段。显式传入的映射替换整套字段声明，默认情况下，空映射不允许任何属性。
 
 ```go
 cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{
@@ -108,3 +118,19 @@ collection.RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
 ```
 
 以上字段均允许 null。数组允许嵌套，标量可为字符串、布尔值或数字。`1e400` 保持数字原文，`"NaN"` 保持字符串。每个对象的键必须唯一。完整要素的最大深度为 64，根为 0。仍需遵守 `GeoJSON.MaxFeatureBytes` 与 `MaxResponseBytes`。
+
+同一属性在不同记录中可以有不同类型。用 `JSONKindObjectOrArray`、`JSONKindObjectOrScalar` 或 `JSONKindArrayOrScalar` 允许两种类型。仅在所有类型和嵌套内容都可公开时使用 `JSONKindAny`。
+
+显式设置 `RawGeoJSONFields` 后，可以用 `RawGeoJSONExtraField` 批准映射之外的属性。回调可能并发执行。已声明字段始终按原规则校验。返回空值或未知类型会使整页失败。
+
+```go
+collection.RawGeoJSONFields = map[string]wfs.RawGeoJSONField{
+	"nested": {JSONKind: wfs.JSONKindAny},
+}
+collection.RawGeoJSONExtraField = func(ctx context.Context, name string) wfs.JSONKind {
+	if name == "big" {
+		return wfs.JSONKindScalar
+	}
+	return ""
+}
+```

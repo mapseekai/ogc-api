@@ -128,6 +128,8 @@ func (e *Engine) configurePublication(cfg Config) error {
 		e.formats = append(e.formats, format)
 	}
 	e.pageFilter, e.lowerPageKeys = cfg.PageFilter, cfg.LowercasePageKeys
+	e.maxPageOffset = cfg.MaxPageOffset
+	e.previousFromStartIndex = cfg.PreviousFromStartIndex
 	e.pageEndpoint = e.endpoint
 	if cfg.PageEndpoint != "" {
 		u, err := url.Parse(cfg.PageEndpoint)
