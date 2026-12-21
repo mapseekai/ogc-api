@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/internal/jsonutil"
 	"github.com/mapseekai/ogc-api/internal/xmlutil"
+	"github.com/mapseekai/ogc-api/kvp"
 )
 
 // GeoJSONOptions configures the GeoJSON feature collection. Its zero value
@@ -60,11 +62,14 @@ func (e *Engine) encodeFeatures(ctx context.Context, req request, page Page, sta
 	if err != nil {
 		return nil, err
 	}
-	if req.media == common.GeoJSON {
-		var links []common.Link
-		if !e.geoJSON.OmitLinks {
-			links = e.pageLinks(req, page)
+	var links []common.Link
+	if req.media != common.GeoJSON || !e.geoJSON.OmitLinks {
+		links, err = e.pageLinks(ctx, req, page)
+		if err != nil {
+			return nil, err
 		}
+	}
+	if req.media == common.GeoJSON {
 		if raw := features.raw; raw != nil {
 			return jsonutil.Marshal(geoJSONCollection[json.RawMessage]{
 				"FeatureCollection", raw, page.NumberMatched, len(raw), stamp, links,
@@ -72,7 +77,6 @@ func (e *Engine) encodeFeatures(ctx context.Context, req request, page Page, sta
 		}
 		return encodeGeoJSON(features.typed, page.NumberMatched, links, stamp, e.maxResponseBytes)
 	}
-	links := e.pageLinks(req, page)
 	w := xmlutil.New(e.maxResponseBytes)
 	schemaURL := e.endpoint + "?" + url.Values{
 		"SERVICE": {"WFS"}, "VERSION": {Version}, "REQUEST": {describeFeatureType}, "TYPENAMES": {e.prefix + ":" + ft.name},
@@ -383,12 +387,41 @@ func prepareProperty(field Field, raw json.RawMessage) (property, error) {
 	return p, fmt.Errorf("WFS provider property %q does not match its declared type", field.Name)
 }
 
-func (e *Engine) pageLinks(req request, page Page) []common.Link {
-	if req.query.Count == 0 || page.NumberMatched == 0 {
-		return nil
+func (e *Engine) pageLinks(ctx context.Context, req request, page Page) ([]common.Link, error) {
+	offset := min(req.query.StartIndex, page.NumberMatched)
+	next := offset + uint64(len(page.Features))
+	if req.query.Count == 0 || offset == 0 && next >= page.NumberMatched {
+		return nil, nil
+	}
+	if e.pageFilter != nil && req.query.Filter != nil {
+		ext, err := e.pageFilter(ctx, req.query)
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if ext != (FilterExtension{}) {
+			field := kvp.DecodedParameter{Name: ext.Name, Value: ext.Value}
+			_, err := kvp.FromDecoded([]kvp.DecodedParameter{field}, e.limits)
+			if err != nil || strings.TrimSpace(ext.Value) == "" || !slices.Contains(e.filterExtensions, kvp.Key(ext.Name)) {
+				return nil, fmt.Errorf("invalid WFS page filter extension")
+			}
+			req.pageParams.Del("FILTER")
+			req.pageParams.Set(ext.Name, ext.Value)
+		}
+	}
+	startKey := "STARTINDEX"
+	if e.lowerPageKeys {
+		params := make(url.Values, len(req.pageParams))
+		for k, v := range req.pageParams {
+			params[strings.ToLower(k)] = v
+		}
+		req.pageParams = params
+		startKey = "startindex"
 	}
 	appendLink := func(links []common.Link, rel string, offset uint64) []common.Link {
-		req.pageParams.Set("STARTINDEX", strconv.FormatUint(offset, 10))
+		req.pageParams.Set(startKey, strconv.FormatUint(offset, 10))
 		query := req.pageParams.Encode()
 		endpoint := e.pageEndpoint
 		if _, fixed, hasQuery := strings.Cut(endpoint, "?"); hasQuery {
@@ -405,13 +438,11 @@ func (e *Engine) pageLinks(req request, page Page) []common.Link {
 		return append(links, common.Link{Rel: rel, Href: endpoint + query, Type: req.media})
 	}
 	var links []common.Link
-	offset := min(req.query.StartIndex, page.NumberMatched)
 	if offset != 0 {
 		links = appendLink(links, "previous", offset-min(offset, req.query.Count))
 	}
-	next := offset + uint64(len(page.Features))
 	if next < page.NumberMatched {
 		links = appendLink(links, "next", next)
 	}
-	return links
+	return links, nil
 }

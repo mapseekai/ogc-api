@@ -28,6 +28,11 @@ type Publication struct {
 	// must be an NCName. GeometryIDPrefix publishes prefix.FeatureID.index.
 	// Prefixes cannot contain dots or start with f_ or g_.
 	FeatureIDPrefix, GeometryIDPrefix string
+	// EncodedIDCollection replaces the type name in f_<name>.<encoded ID>.
+	// The suffix remains the canonical unpadded base64url of the Reader ID.
+	// The complete ID must be an NCName. The collection token cannot refer
+	// to another collection or be combined with FeatureIDPrefix.
+	EncodedIDCollection string
 	// CRS and OtherCRS are equivalent labels for the declared dimension.
 	// They do not request coordinate conversion or change axis order.
 	CRS                string
@@ -54,6 +59,12 @@ func (ft *featureType) publish(p Publication) error {
 		}
 	}
 	ft.featurePrefix, ft.geometryPrefix = p.FeatureIDPrefix, p.GeometryIDPrefix
+	if name := p.EncodedIDCollection; name != "" {
+		if p.FeatureIDPrefix != "" || !validID(name) || !ncName.MatchString("f_"+name) {
+			return fmt.Errorf("invalid WFS encoded ID collection %q", name)
+		}
+		ft.encodedIDCollection = name
+	}
 	ft.label = ft.crs
 	if p.CRS != "" {
 		if !sameCRS(p.CRS, ft.crs) {
@@ -116,6 +127,7 @@ func (e *Engine) configurePublication(cfg Config) error {
 		}
 		e.formats = append(e.formats, format)
 	}
+	e.pageFilter, e.lowerPageKeys = cfg.PageFilter, cfg.LowercasePageKeys
 	e.pageEndpoint = e.endpoint
 	if cfg.PageEndpoint != "" {
 		u, err := url.Parse(cfg.PageEndpoint)
@@ -130,6 +142,9 @@ func (e *Engine) configurePublication(cfg Config) error {
 			e.pageParameters = 1 + strings.Count(u.RawQuery, "&")
 		}
 		for name := range params.All() {
+			if slices.Contains(e.filterExtensions, name) {
+				return fmt.Errorf("WFS page endpoint cannot fix %s", name)
+			}
 			switch name {
 			case "SERVICE", "VERSION", "REQUEST", "TYPENAME", "TYPENAMES", "NAMESPACES", "COUNT", "STARTINDEX", "RESULTTYPE", "OUTPUTFORMAT", "SRSNAME", "FILTER", "RESOURCEID", "BBOX", "ACCEPTVERSIONS", "ACCEPTFORMATS", "SECTIONS":
 				return fmt.Errorf("WFS page endpoint cannot fix %s", name)

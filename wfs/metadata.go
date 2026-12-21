@@ -215,11 +215,15 @@ func schemaType(typ cql2.Type) string {
 }
 
 func featureID(ft *featureType, id string) string {
-	return "f_" + ft.name + "." + base64.RawURLEncoding.EncodeToString([]byte(id))
+	name := ft.encodedIDCollection
+	if name == "" {
+		name = ft.name
+	}
+	return "f_" + name + "." + base64.RawURLEncoding.EncodeToString([]byte(id))
 }
 
 func (e *Engine) parseFeatureID(wireID string) (*featureType, string) {
-	if prefix, id, ok := strings.Cut(wireID, "."); ok {
+	if prefix, id, ok := strings.Cut(wireID, "."); ok && !strings.HasPrefix(wireID, "f_") {
 		if ft := e.byIDPrefix[prefix]; ft != nil && validID(id) && ncName.MatchString(wireID) {
 			return ft, id
 		}
@@ -229,6 +233,9 @@ func (e *Engine) parseFeatureID(wireID string) (*featureType, string) {
 		return nil, ""
 	}
 	ft := e.byName[wireID[2:split]]
+	if ft == nil {
+		ft = e.byIDPrefix[wireID[:split]]
+	}
 	if ft == nil {
 		return nil, ""
 	}

@@ -49,6 +49,16 @@ type Config struct {
 	// PageEndpoint optionally replaces Endpoint for pagination. The host
 	// must consume fixed non-WFS query fields before parsing a page request.
 	PageEndpoint string
+	// PageFilter may replace a bound FES comparison filter with one declared
+	// FilterExtensions parameter on both continuation links. Return a zero
+	// FilterExtension to keep FILTER. The host must preserve filter semantics,
+	// treat Query as immutable and support concurrent calls. The engine controls
+	// the target, resource scope and offsets. No callback runs for hits or when
+	// no link is needed.
+	PageFilter func(context.Context, Query) (FilterExtension, error)
+	// LowercasePageKeys lowercases generated query keys, including the
+	// extension name. Fixed PageEndpoint keys keep their original spelling.
+	LowercasePageKeys bool
 	// OutputFormats restricts GetFeature to GML32 and/or common.GeoJSON.
 	// Nil enables both. GML32 remains the default for requests without a format.
 	OutputFormats []string
@@ -175,6 +185,8 @@ type Engine struct {
 	endpoint         string
 	pageEndpoint     string
 	pageParameters   int
+	pageFilter       func(context.Context, Query) (FilterExtension, error)
+	lowerPageKeys    bool
 	formats          []string
 	byIDPrefix       map[string]*featureType
 	namespace        string
@@ -282,6 +294,12 @@ func New(cfg Config) (*Engine, error) {
 		e.byName[ft.name] = ft
 	}
 	for _, ft := range e.types {
+		if name := ft.encodedIDCollection; name != "" {
+			if (name != ft.id && ids[name]) || (name != ft.name && e.byName[name] != nil) || e.byIDPrefix["f_"+name] != nil {
+				return nil, fmt.Errorf("conflicting WFS encoded ID collection %q", name)
+			}
+			e.byIDPrefix["f_"+name] = ft
+		}
 		if e.byIDPrefix[ft.geometryPrefix] != nil {
 			return nil, fmt.Errorf("conflicting WFS geometry and feature ID prefixes")
 		}
@@ -359,6 +377,7 @@ type featureType struct {
 	label                         string
 	otherCRS                      []string
 	featurePrefix, geometryPrefix string
+	encodedIDCollection           string
 	publicFields                  map[string]string
 	dimensions                    int
 	fields                        []Field
