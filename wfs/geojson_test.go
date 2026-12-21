@@ -131,6 +131,8 @@ func TestRawGeoJSONProjectionValidation(t *testing.T) {
 			}
 		})
 	}
+	last = rawFeature("2", "2", point, `{"tags":null}`)
+	request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 200)
 	cfg.Collections[0].RawGeoJSONFields = map[string]wfs.RawGeoJSONField{}
 	first = rawFeature("1", "1", point, "{}")
 	last = rawFeature("2", "2", point, `{"grade":1}`)

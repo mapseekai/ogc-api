@@ -142,5 +142,7 @@ func (ft *featureType) rawField(name string, array bool) (Field, bool) {
 	if array {
 		typ = rule.ArrayElementType
 	}
-	return Field{Name: name, Type: typ}, ok && typ != ""
+	// prepareProperty accepts null for every declared field. An array-only
+	// field has no scalar type, so other scalar values still fail.
+	return Field{Name: name, Type: typ}, ok && (!array || typ != "")
 }
