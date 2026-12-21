@@ -21,6 +21,10 @@ import (
 // error rejects the filter. Callbacks must honor context cancellation and be
 // safe to call concurrently.
 type XMLFilterMapping struct {
+	// ExactNumbers preserves Number comparisons as exact CQL2 decimals within
+	// the limits of cql2.ParseNumberLiteral. The default uses float64.
+	// Integer fields retain their signed 64-bit range.
+	ExactNumbers bool
 	// ValueReference returns the original name of a field in the collection.
 	ValueReference func(context.Context, XMLReference) (string, error)
 	// ResourceID returns a feature ID and the original ID of its collection.
@@ -61,26 +65,20 @@ var comparisonOperators = [...]struct {
 var doublePattern = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?$`)
 
 func (e *Engine) compileFilter(ctx context.Context, wire wireRequest, ft *featureType) ([]string, *cql2.Expression, error) {
-	root := wire.filter
-	if root.name != (xml.Name{Space: fesNS, Local: "Filter"}) || len(root.children) == 0 || !root.allows(true) {
-		return nil, nil, owscore.Invalid("FILTER")
-	}
-	idName := xml.Name{Space: fesNS, Local: "ResourceId"}
-	if root.children[0].name == idName {
-		ids, err := e.filterResourceIDs(ctx, ft, wire.namespaces, root.children, idName)
+	// Parsing already checked the Filter envelope and ResourceId list.
+	children := wire.filter.children
+	if children[0].name.Local == "ResourceId" {
+		ids, err := e.filterResourceIDs(ctx, ft, wire.namespaces, children)
 		return ids, nil, err
 	}
-	if len(root.children) != 1 {
-		return nil, nil, owscore.Invalid("FILTER")
-	}
-	filter, err := e.expression(ctx, root.children[0], wire.namespaces, ft)
+	filter, err := e.expression(ctx, children[0], wire.namespaces, ft)
 	if err != nil {
 		return nil, nil, err
 	}
 	return nil, &filter, nil
 }
 
-func (e *Engine) filterResourceIDs(ctx context.Context, ft *featureType, namespaces map[string]string, children []*xmlNode, idName xml.Name) ([]string, error) {
+func (e *Engine) filterResourceIDs(ctx context.Context, ft *featureType, namespaces map[string]string, children []*xmlNode) ([]string, error) {
 	ids := make([]string, 0, len(children))
 	mapID := e.xmlFilter.ResourceID
 	var seen map[string]bool
@@ -88,9 +86,6 @@ func (e *Engine) filterResourceIDs(ctx context.Context, ft *featureType, namespa
 		seen = make(map[string]bool, len(children))
 	}
 	for _, child := range children {
-		if child.name != idName || len(child.children) != 0 || !child.allows(false, "rid") {
-			return nil, owscore.Invalid("FILTER")
-		}
 		rid := child.attribute("rid")
 		if mapID == nil {
 			ids = append(ids, rid)
@@ -210,7 +205,7 @@ func (e *Engine) comparison(ctx context.Context, node *xmlNode, namespaces map[s
 	if field.Type == cql2.Boolean && operator != cql2.Equal && operator != cql2.NotEqual {
 		return cql2.Expression{}, owscore.Invalid("FILTER")
 	}
-	value, ok := scalarLiteral(field.Type, literal.text.String())
+	value, ok := e.xmlFilter.comparisonLiteral(field.Type, literal.text.String())
 	if !ok {
 		return cql2.Expression{}, owscore.Invalid("FILTER")
 	}
@@ -225,7 +220,7 @@ func (e *Engine) filterField(ctx context.Context, ft *featureType, namespaces ma
 	var name string
 	if mapField := e.xmlFilter.ValueReference; mapField != nil {
 		ref, ok := xmlReference(ft.id, value, namespaces)
-		if !ok || !namePattern.MatchString(ref.LocalName) {
+		if !ok || !ncName.MatchString(ref.LocalName) {
 			return Field{}, owscore.Invalid("FILTER")
 		}
 		if err := ctx.Err(); err != nil {
@@ -235,7 +230,7 @@ func (e *Engine) filterField(ctx context.Context, ft *featureType, namespaces ma
 		if err != nil || !validID(original) {
 			return Field{}, invalidMapping(err)
 		}
-		name = XMLName(original)
+		name = ft.publicFields[original]
 		if name != ref.LocalName && (ref.NamespaceURI == "" || ref.NamespaceURI == e.namespace) {
 			if _, exists := ft.byProperty[ref.LocalName]; exists {
 				return Field{}, owscore.Invalid("FILTER")
@@ -274,6 +269,14 @@ func invalidMapping(cause error) *owscore.Error {
 	err := owscore.Invalid("FILTER")
 	err.Cause = cause
 	return err
+}
+
+func (m XMLFilterMapping) comparisonLiteral(typ cql2.Type, text string) (cql2.Literal, bool) {
+	if typ == cql2.Number && m.ExactNumbers {
+		literal, err := cql2.ParseNumberLiteral(strings.TrimSpace(text))
+		return literal, err == nil
+	}
+	return scalarLiteral(typ, text)
 }
 
 func scalarLiteral(typ cql2.Type, text string) (cql2.Literal, bool) {

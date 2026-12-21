@@ -4,7 +4,6 @@ import (
 	"strconv"
 
 	"github.com/mapseekai/ogc-api/internal/xmlutil"
-	"github.com/mapseekai/ogc-api/kvp"
 	"github.com/mapseekai/ogc-api/owscore"
 )
 
@@ -14,23 +13,15 @@ const (
 	crs84     = "urn:ogc:def:crs:OGC:1.3:CRS84"
 )
 
-func (s *Service) capabilities(params kvp.Params) ([]byte, error) {
-	r := kvp.Reader{Params: params}
-	section := r.String("SECTION", false, true)
-	r.String("UPDATESEQUENCE", false, true)
-	if r.Err != nil {
-		return nil, r.Err
-	}
+func (s *Service) capabilities(section string) ([]byte, error) {
 	root := "WCS_Capabilities"
 	var sections []string
 	switch section {
 	case "", "/", "/WCS_Capabilities":
 		sections = []string{"Service", "Capability", "ContentMetadata"}
-	case "/WCS_Capabilities/Service", "/WCS_Capabilities/Capability", "/WCS_Capabilities/ContentMetadata":
+	default:
 		root = section[len("/WCS_Capabilities/"):]
 		sections = []string{root}
-	default:
-		return nil, owscore.Invalid("SECTION")
 	}
 	w := xmlutil.New(s.config.Limits.MaxCapabilitiesBytes)
 	startDocument(w, root, "wcsCapabilities.xsd")
@@ -58,27 +49,15 @@ func (s *Service) capabilities(params kvp.Params) ([]byte, error) {
 	return w.Bytes()
 }
 
-func (s *Service) describe(params kvp.Params) ([]byte, error) {
-	ids, present, err := params.ListLimit("COVERAGE", s.config.Limits.MaxLayers)
-	if err != nil {
-		return nil, err
-	}
+func (s *Service) describe(ids []string) ([]byte, error) {
 	coverages := s.config.Coverages
-	if present {
-		if len(ids) == 0 {
-			return nil, owscore.Invalid("COVERAGE")
-		}
+	if ids != nil {
 		coverages = make([]Coverage, 0, len(ids))
-		seen := make(map[string]bool, len(ids))
 		for _, id := range ids {
-			if id == "" || seen[id] {
-				return nil, owscore.Invalid("COVERAGE")
-			}
 			index, ok := s.byID[id]
 			if !ok {
 				return nil, coverageUnavailable()
 			}
-			seen[id] = true
 			coverages = append(coverages, s.config.Coverages[index])
 		}
 	}

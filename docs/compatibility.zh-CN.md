@@ -87,6 +87,10 @@ WMS 1.0.0 在 `EXCEPTIONS=WMS_XML` 时返回 `WMTException`，默认图像异常
 
 路由与行为细节见[资源式 API 接入](ogc-api.zh-CN.md)、[多坐标系规则](features-crs.zh-CN.md)、[CQL2 子集](features-filtering.zh-CN.md)、[分页扩展](pagination.zh-CN.md)以及[条件响应接入](conditional-responses.zh-CN.md)。
 
+## 独立发现文档
+
+使用 `api.EncodeLandingPage` 在可信的公开 BaseURL 下按声明顺序生成链接。关系列表不能为空或重复，可选 `self`、`service-desc`、`conformance`、`http://www.opengis.net/def/rel/ogc/1.0/conformance` 和 `data`。用 `SelfTrailingSlash` 控制根链接尾斜杠。向 `api.EncodeConformance` 传入要发布的全部符合性类 URI。两个入口分别使用 `MaxDocumentBytes` 限制单份文档大小，无需目录，也不会生成 OpenAPI。`api.EncodeDiscovery` 仍生成整组文档并自动补充符合性类。
+
 ## 只读 WFS 与 WCS
 
 为每个授权目录创建独立入口。两个包都返回响应计划。发送完成或中断时调用计划的 `Finish` 方法。
@@ -96,7 +100,23 @@ WMS 1.0.0 在 `EXCEPTIONS=WMS_XML` 时返回 `WMTException`，默认图像异常
 | [wfs.New](../wfs/engine.go) | 声明应用命名空间、集合和字段。Reader 按条件查询，返回当前页和匹配总数。 | GetFeature 每次查询一种要素类型。坐标采用 CRS84 或 CRS84h。hits 仅返回总数。 |
 | [wcs.New](../wcs/service.go) | 发布原生网格和格式。Reader 按窗口读取、重采样并编码。 | 二维北向上网格。EPSG:4326 经度在前。尺寸参数使用 `WIDTH` 和 `HEIGHT`，或 `RESX` 和 `RESY`。 |
 
-WFS 使用 `wfs.XMLName` 映射保留字段和非法 XML 名称，调用 `wfs.OriginalName` 可还原。Reader 使用原始字段名。跨页查询应保持要素 ID 稳定。WCS 接受与覆盖有正面积交集的窗口。覆盖之外的像元由宿主填入无数据值。
+使用 `wfs.Parse` 读取 GET 或 POST 请求，或用 `wfs.ParseDecoded` 读取按原顺序解码的 GET 参数。两者都无需目录。宿主在解码前限制请求大小，列表参数通过 `kvp.DecodedParameter.Items` 提供。检查 `Operation()`、`TypeNames()`、`ResourceIDs()`、`BBox()` 和 `FilterXML()` 后选择有权限的目录。这些选择器来自客户端。DescribeFeatureType 的类型名列表为空时，可能请求全部可见类型。
+
+将请求交给已授权引擎的 `Engine.HandleParsed`。它会检查引擎限制、解析名称并按字段类型绑定筛选条件，无需重读请求体。每份响应都需要单独调用 `Finish`。如果宿主已有授权引擎，仍可直接使用 `Engine.Handle`。
+
+在 WFS 中启用 `Config.XMLFilter.ExactNumbers` 后，Reader 可收到规范化的精确 CQL2 数值，包括 `9007199254740993` 和 `1e400`。在 WFS 外部可用 `cql2.ParseNumberLiteral` 完成相同转换。Integer 字段仍限定为有符号 64 位整数。默认情况下，Number 比较沿用 float64 转换。此选项不改变输出模式和要素属性的数值类型。
+
+设置 `cql2.Options.AlwaysQuotePropertyNames` 后，`EncodeText` 会给每个字段名加双引号。名称超出标识符语法时还需启用 `QuotedPropertyNames`，字面量在比较操作符左侧时需启用 `PropertyComparisons`。编码器会按目标选项校验生成的文本。
+
+在 `wfs.Collection.Publication` 中配置公开的类型名和字段名，能力文档、XSD、GML 和 FES 会使用相同的映射。例如，将 `FeatureIDPrefix` 设为 `roads`，Reader ID `42` 会发布为 `roads.42`。可通过 RESOURCEID 或 FES ResourceId 查询这个公开 ID。组合后的 ID 必须符合 XML NCName 规则。任意字符串 ID 可保留默认编码。自定义要素和几何前缀应互不重叠，不能含点或以 `f_`、`g_` 开头。CRS 标签须与声明的坐标系等价。启用 `PreserveEmptyTitle` 可保留空集合标题。
+
+通过 `wfs.Config.OutputFormats` 可限制 GetFeature 的输出格式。只开放 GeoJSON 时，请求须明确指定格式。通过 `PageEndpoint` 可配置可信的 HTTP(S) 绝对分页地址。宿主须先处理地址中的固定业务参数，再向解析器传入 WFS 查询。
+
+若 Reader 只返回 GeoJSON，将 `Config.OutputFormats` 设为 `[]string{common.GeoJSON}`，将 `GeoJSON.RawFeatures` 设为 `&wfs.RawFeaturePolicy{}`。只需提供 `Feature.ID` 和完整的 `Feature.GeoJSON`。可使用 `Config.GeoJSONID` 将内部 ID `42` 映射为预期的公开 ID `roads.42`。映射只影响输出，Reader 接收的仍是内部 ID。宿主负责保证跨页 ID 稳定且唯一。引擎在输出前检查查询范围和页内重复项。
+
+单份输入模式校验声明的字段类型与几何。空几何、同页不同维度的要素和标量数组需要分别启用。该模式与 `PreserveFeatures` 互斥，后者会将原始对象与另行提供的几何和属性比对。若开放 GML，Reader 仍需为 GML 提供类型化要素。
+
+默认情况下，WFS 使用 `wfs.XMLName` 映射保留字段和非法 XML 名称，调用 `wfs.OriginalName` 可还原。Reader 使用原始字段名。跨页查询应保持要素 ID 稳定。WCS 接受与覆盖有正面积交集的窗口。覆盖之外的像元由宿主填入无数据值。
 
 WFS 的 `Timestamp` 字段接受 RFC 3339 时间点，使用大写 `T`，时区用大写 `Z` 或数字偏移。小数秒第 9 位以后的数字必须全为零。比较条件中的时间无法精确表示时返回 400。Reader 提供的时间无法精确表示时，GML 和 GeoJSON 均返回 500。有效时间统一按 UTC 输出。
 
@@ -105,6 +125,8 @@ WFS 的 `Timestamp` 字段接受 RFC 3339 时间点，使用大写 `T`，时区�
 ## WMS 和 WMTS 发布选项
 
 两个协议包均提供 `EncodeCapabilitiesWithMetadata`。WMS 1.3.0 发布单图层时，启用 `NamedRootLayer` 可直接使用命名根图层。`OnlineResource` 指定服务地址，`OperationEndpoints` 指定各操作地址。WMTS 用 `WGS84Bounds` 设置图层范围。每个 `MatrixOrder` 必须恰好包含对应矩阵集的全部 ID，Limits 按同一顺序输出。
+
+对于 EPSG:3857，调用 `wmts.NewWebMercator`，指定包含两端的缩放范围及 256 或 512 像素的瓦片边长。用相同的键将返回的矩阵集放入目录，将层级顺序放入 `CapabilitiesMetadata.MatrixOrder`。可通过 `MatrixIDs` 逐级命名。仅当瓦片边长为 256 像素且缩放范围在 [OGC 17-083r4 表 C.4](https://docs.ogc.org/is/17-083r4/17-083r4.html) 的第 0 至 24 级内时，构造器才声明 GoogleMapsCompatible。
 
 已解码的多值参数用 `kvp.FromValues`，已拆分且包含字面逗号的列表用 `kvp.FromDecoded`。宿主应在解码前限制原始输入大小。把结果交给 `ParseParamsWithPolicy`。原始查询串可直接使用 `ParseWithPolicy`。零值策略沿用原解析规则。`exception.EncodeWithPolicy` 可定制报告版本、公开字段、媒体类型和 HTTP 状态。
 
@@ -117,6 +139,10 @@ WFS 的 `Timestamp` 字段接受 RFC 3339 时间点，使用大写 `T`，时区�
 发布 WMTS 瓦片和要素信息地址时，`Template.Pattern` 只填路径。将可信的公开查询参数写入 `Template.FixedQuery`，例如 `style=day&rev=42`。省略开头的问号。值中的百分号和与号按 URL 规则转义。路由绑定这些参数，拒绝冲突值，写入 XML 属性时只转义一次。查询键不能同时充当路径变量。不要发布凭据。
 
 ## WCS 输入和服务异常
+
+加载元数据前，对 GET 参数调用 `wcs.ParsePolicy.Parse` 或 `ParseDecoded`。检查操作、覆盖标识列表和 SECTION 后，在使用相同解析策略的服务上调用 `Service.HandleParsed`。服务仍会检查自身限制、覆盖可用性、坐标系、支持的格式及范围交集。提前返回的错误可交由 `wcs.EncodeException` 编码。
+
+使用 `errors.Is` 检查解析错误或 `plan.ProtocolError`。WCS 提供的原因有 `BBoxFormat`、`BBoxRange`、`BBoxIntersection`、`SizeConflict`、`SizeFormat`、`Resolution`、`InvalidGrid` 和 `PixelLimit`。使用 `errors.As` 获取 `*owscore.Error` 中的 locator。
 
 WCS GET 可通过 `Service.Handle` 传入原始查询串，也可通过 `Service.HandleDecoded` 按原顺序传入每次出现的 `kvp.DecodedParameter`。两条路径共用窗口计算和元数据逻辑。宿主在解码前限制原始查询大小。解码入口统计参数名、值和分隔符。对于 `COVERAGE=a%2Cb,c`，用 `Items: []string{"a,b", "c"}` 保留列表边界。仅凭解码后的字符串无法恢复这个区别。
 

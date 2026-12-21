@@ -10,7 +10,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/internal/xmlutil"
 	"github.com/mapseekai/ogc-api/owscore"
@@ -98,8 +97,9 @@ func (e *Engine) encodeCapabilities(service owscore.Service) ([]byte, error) {
 		if operation == getFeature {
 			w.Start("ows:Parameter", xmlutil.A("name", "outputFormat"))
 			w.Start("ows:AllowedValues")
-			w.Element("ows:Value", GML32)
-			w.Element("ows:Value", common.GeoJSON)
+			for _, format := range e.formats {
+				w.Element("ows:Value", format)
+			}
 			w.End()
 			w.End()
 		}
@@ -117,10 +117,14 @@ func (e *Engine) encodeCapabilities(service owscore.Service) ([]byte, error) {
 		w.Element("wfs:Name", e.prefix+":"+ft.name)
 		w.Element("wfs:Title", ft.title)
 		w.Optional("wfs:Abstract", ft.abstract)
-		w.Element("wfs:DefaultCRS", ft.crs)
+		w.Element("wfs:DefaultCRS", ft.label)
+		for _, other := range ft.otherCRS {
+			w.Element("wfs:OtherCRS", other)
+		}
 		w.Start("wfs:OutputFormats")
-		w.Element("wfs:Format", GML32)
-		w.Element("wfs:Format", common.GeoJSON)
+		for _, format := range e.formats {
+			w.Element("wfs:Format", format)
+		}
 		w.End()
 		if len(ft.bounds) != 0 {
 			w.Start("ows:WGS84BoundingBox")
@@ -166,9 +170,9 @@ func (e *Engine) encodeSchema(types []*featureType) ([]byte, error) {
 		w.Element("xsd:element", "", xmlutil.A("name", "geometry"), xmlutil.A("type", "gml:GeometryPropertyType"),
 			xmlutil.A("minOccurs", "0"), xmlutil.A("nillable", "true"))
 		for _, field := range ft.fields {
-			name := XMLName(field.Name)
+			name := ft.publicFields[field.Name]
 			w.Start("xsd:element", xmlutil.A("name", name), xmlutil.A("type", schemaType(field.Type)), xmlutil.A("minOccurs", "0"), xmlutil.A("nillable", "true"))
-			if name != field.Name && xmlutil.ValidText(field.Name) {
+			if name != field.Name && name == XMLName(field.Name) && xmlutil.ValidText(field.Name) {
 				w.Start("xsd:annotation")
 				w.Element("xsd:documentation", field.Name)
 				w.End()
@@ -215,6 +219,11 @@ func featureID(ft *featureType, id string) string {
 }
 
 func (e *Engine) parseFeatureID(wireID string) (*featureType, string) {
+	if prefix, id, ok := strings.Cut(wireID, "."); ok {
+		if ft := e.byIDPrefix[prefix]; ft != nil && validID(id) && ncName.MatchString(wireID) {
+			return ft, id
+		}
+	}
 	split := strings.LastIndexByte(wireID, '.')
 	if split <= 2 || !strings.HasPrefix(wireID, "f_") || len(wireID)-split > base64.RawURLEncoding.EncodedLen(1024)+1 {
 		return nil, ""

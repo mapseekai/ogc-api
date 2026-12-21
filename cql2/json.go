@@ -100,7 +100,7 @@ func jsonExpression(value any, limits Limits, depth int) (Expression, error) {
 	case string:
 		return literal(Literal{Type: String, Text: value}), nil
 	case json.Number:
-		n, err := numberLiteral(string(value))
+		n, err := ParseNumberLiteral(string(value))
 		return literal(n), err
 	case bool:
 		return literal(Literal{Type: Boolean, Boolean: value}), nil

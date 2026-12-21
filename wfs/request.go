@@ -3,7 +3,6 @@ package wfs
 import (
 	"context"
 	"mime"
-	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -22,11 +21,17 @@ type request struct {
 }
 
 type wireRequest struct {
-	values     map[string]string
-	typeNames  []qualifiedValue
-	namespaces map[string]string
-	filter     *xmlNode
-	filterXML  string
+	values       map[string]string
+	typeNames    []qualifiedValue
+	namespaces   map[string]string
+	filter       *xmlNode
+	filterXML    string
+	bodyBytes    int
+	aliases      []qualifiedValue
+	ids          []string
+	bbox         []float64
+	count, start uint64
+	media        string
 }
 
 type qualifiedValue struct {
@@ -34,50 +39,59 @@ type qualifiedValue struct {
 	node *xmlNode
 }
 
-func (e *Engine) parse(ctx context.Context, input Input) (request, error) {
-	var wire wireRequest
-	var err error
-	if input.Method == http.MethodGet {
-		wire, err = e.readKVP(input.RawQuery)
-	} else {
-		wire, err = e.readPOST(input)
-	}
-	if err != nil {
+func (e *Engine) bind(ctx context.Context, parsed ParsedRequest) (request, error) {
+	if err := ctx.Err(); err != nil {
 		return request{}, err
 	}
+	wire := parsed.wire
+	if wire.bodyBytes > e.limits.MaxQueryBytes {
+		return request{}, owscore.Fail(owscore.TooLarge, "XML", "XML body exceeds the configured limit")
+	}
+	if err := parsed.params.CheckLimits(e.limits); err != nil {
+		return request{}, err
+	}
+	return e.bindWire(ctx, wire, true)
+}
+
+// Handle has a catalog at hand and reports unknown types before invalid
+// selection parameters. A standalone parse has already checked the selectors.
+func (e *Engine) bindWire(ctx context.Context, wire wireRequest, parsed bool) (request, error) {
 	op := wire.values["REQUEST"]
+	if op == "" {
+		return request{}, owscore.Missing("REQUEST")
+	}
 	if op == getCapabilities {
-		return request{operation: op}, checkCapabilities(wire.values)
+		if !parsed {
+			return request{operation: op}, checkCapabilities(wire.values, false)
+		}
+		return request{operation: op}, nil
 	}
 	types, err := e.resolveTypes(wire.typeNames, wire)
 	if err != nil {
 		return request{}, err
 	}
-	if alias := wire.values["TYPENAME"]; alias != "" {
-		aliases, err := e.resolveTypes(kvpNames(alias), wire)
+	if len(wire.aliases) > 0 {
+		aliases, err := e.resolveTypes(wire.aliases, wire)
 		if err != nil || (len(types) != 0 && !slices.Equal(types, aliases)) {
 			return request{}, owscore.Invalid("TYPENAME")
 		}
 		types = aliases
 	}
-	if op == describeFeatureType {
-		format := wire.values["OUTPUTFORMAT"]
-		if format != "" && !xmlFormat(format) && featureFormat(format) != GML32 {
-			return request{}, owscore.Invalid("OUTPUTFORMAT")
+	if !parsed {
+		if err := wire.validate(e.limits, e.maxCount); err != nil {
+			return request{}, err
 		}
+	}
+	if op == describeFeatureType {
 		if len(types) == 0 {
 			types = e.types
 		}
 		return request{operation: op, types: types}, nil
 	}
-	return e.featureRequest(ctx, wire, types)
+	return e.featureRequest(ctx, wire, types, parsed)
 }
 
-func (e *Engine) readKVP(raw string) (wireRequest, error) {
-	params, err := kvp.ParseWithMultilineValue(raw, e.limits, "FILTER")
-	if err != nil {
-		return wireRequest{}, err
-	}
+func readKVP(params kvp.Params) (wireRequest, error) {
 	values := make(map[string]string)
 	for key, all := range params.All() {
 		if len(all) != 1 || all[0] == "" {
@@ -107,11 +121,12 @@ func (e *Engine) readKVP(raw string) (wireRequest, error) {
 	if err != nil {
 		return wireRequest{}, err
 	}
-	wire := wireRequest{values: values, typeNames: kvpNames(values["TYPENAMES"]), namespaces: namespaces}
+	wire := wireRequest{values: values, typeNames: kvpNames(values["TYPENAMES"]), aliases: kvpNames(values["TYPENAME"]), namespaces: namespaces}
 	if rawFilter := strings.TrimSpace(values["FILTER"]); values["FILTER"] != "" {
 		if strings.HasPrefix(rawFilter, "(") && strings.HasSuffix(rawFilter, ")") {
 			rawFilter = strings.TrimSpace(rawFilter[1 : len(rawFilter)-1])
 		}
+		wire.filterXML = rawFilter
 		wire.filter, err = parseXML([]byte(rawFilter))
 		if err != nil {
 			return wireRequest{}, owscore.Invalid("FILTER")
@@ -120,46 +135,28 @@ func (e *Engine) readKVP(raw string) (wireRequest, error) {
 	return wire, nil
 }
 
-func (e *Engine) featureRequest(ctx context.Context, wire wireRequest, types []*featureType) (request, error) {
-	if len(types) > 1 {
-		return request{}, owscore.Invalid("TYPENAMES")
+func (e *Engine) featureRequest(ctx context.Context, wire wireRequest, types []*featureType, parsed bool) (request, error) {
+	if !slices.Contains(e.formats, wire.media) {
+		return request{}, owscore.Invalid("OUTPUTFORMAT")
 	}
 	var ft *featureType
 	if len(types) == 1 {
 		ft = types[0]
 	}
-	query := Query{Count: e.defaultCount}
+	query := Query{Count: e.defaultCount, StartIndex: wire.start}
 	params := wire.values
-	var err error
-	if raw := params["COUNT"]; raw != "" {
-		query.Count, err = kvp.ParseUint(raw)
-		if err != nil || query.Count > e.maxCount {
+	if params["COUNT"] != "" {
+		if wire.count > e.maxCount {
 			return request{}, owscore.Invalid("COUNT")
 		}
+		query.Count = wire.count
 	}
-	if raw := params["STARTINDEX"]; raw != "" {
-		query.StartIndex, err = kvp.ParseUint(raw)
-		if err != nil {
-			return request{}, owscore.Invalid("STARTINDEX")
-		}
-	}
-	switch params["RESULTTYPE"] {
-	case "", "results":
-	case "hits":
+	if params["RESULTTYPE"] == "hits" {
 		query.Hits, query.Count, query.StartIndex = true, 0, 0
-	default:
-		return request{}, owscore.Invalid("RESULTTYPE")
 	}
-	media := featureFormat(params["OUTPUTFORMAT"])
-	if media == "" {
-		return request{}, owscore.Invalid("OUTPUTFORMAT")
-	}
-	if params["RESOURCEID"] != "" && wire.filter != nil ||
-		params["BBOX"] != "" && (params["RESOURCEID"] != "" || wire.filter != nil) {
-		return request{}, owscore.Fail(owscore.InvalidParameter, "FILTER", "Use a single selection parameter")
-	}
-	if raw := params["RESOURCEID"]; raw != "" {
-		ft, query.ResourceIDs, err = e.resourceIDs(ft, strings.Split(raw, ","), "RESOURCEID")
+	var err error
+	if len(wire.ids) > 0 {
+		ft, query.ResourceIDs, err = e.resourceIDs(ft, wire.ids, "RESOURCEID")
 		if err != nil {
 			return request{}, err
 		}
@@ -171,12 +168,12 @@ func (e *Engine) featureRequest(ctx context.Context, wire wireRequest, types []*
 	if srs := params["SRSNAME"]; srs != "" && !sameCRS(srs, ft.crs) {
 		return request{}, owscore.Invalid("SRSNAME")
 	}
-	if raw := params["BBOX"]; raw != "" {
-		query.BBox, err = parseBBox(raw)
-		if err != nil {
+	if !parsed {
+		if err := wire.parseSelection(); err != nil {
 			return request{}, err
 		}
 	}
+	query.BBox = slices.Clone(wire.bbox)
 	if wire.filter != nil {
 		query.ResourceIDs, query.Filter, err = e.compileFilter(ctx, wire, ft)
 		if err != nil {
@@ -190,10 +187,10 @@ func (e *Engine) featureRequest(ctx context.Context, wire wireRequest, types []*
 	if wire.typeNames != nil && !pageParams.Has("TYPENAMES") {
 		pageParams.Set("TYPENAMES", e.prefix+":"+ft.name)
 	}
-	if wire.filterXML != "" {
+	if wire.filterXML != "" && !pageParams.Has("FILTER") {
 		pageParams.Set("FILTER", wire.filterXML)
 	}
-	return request{operation: getFeature, media: media, query: query, types: []*featureType{ft}, pageParams: pageParams}, nil
+	return request{operation: getFeature, media: wire.media, query: query, types: []*featureType{ft}, pageParams: pageParams}, nil
 }
 
 func (e *Engine) resolveTypes(names []qualifiedValue, wire wireRequest) ([]*featureType, error) {
@@ -217,7 +214,7 @@ func (e *Engine) resolveQName(value qualifiedValue, namespaces map[string]string
 	if !qualified {
 		name, prefix = prefix, ""
 	}
-	if !namePattern.MatchString(name) || (qualified && prefix == "") {
+	if !ncName.MatchString(name) || (qualified && prefix == "") {
 		return ""
 	}
 	if !qualified && !defaultNamespace {
@@ -283,7 +280,7 @@ func checkBase(values map[string]string) error {
 	}
 }
 
-func checkCapabilities(values map[string]string) error {
+func checkCapabilities(values map[string]string, rejectEmptyFormats bool) error {
 	if raw := values["ACCEPTVERSIONS"]; raw != "" {
 		compatible := false
 		for item := range strings.SplitSeq(raw, ",") {
@@ -302,7 +299,11 @@ func checkCapabilities(values map[string]string) error {
 	if raw := values["ACCEPTFORMATS"]; raw != "" {
 		compatible := false
 		for value := range strings.SplitSeq(raw, ",") {
-			compatible = compatible || xmlFormat(strings.TrimSpace(value))
+			value = strings.TrimSpace(value)
+			if rejectEmptyFormats && value == "" {
+				return owscore.Invalid("ACCEPTFORMATS")
+			}
+			compatible = compatible || xmlFormat(value)
 		}
 		if !compatible {
 			return owscore.Invalid("ACCEPTFORMATS")

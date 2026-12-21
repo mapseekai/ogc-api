@@ -12,9 +12,11 @@ const (
 	maxNumericExponent = 1024
 )
 
-// Numbers remain exact decimal strings. Large scales use canonical scientific
-// notation to avoid expanding a short hostile exponent into kilobytes per value.
-func numberLiteral(raw string) (Literal, error) {
+// ParseNumberLiteral returns an owned, exact decimal literal for a signed or
+// unsigned number without surrounding whitespace. The input is limited to 1024
+// bytes and an explicit exponent between -1024 and 1024. Large scales use
+// scientific notation to keep the normalized value bounded.
+func ParseNumberLiteral(raw string) (Literal, error) {
 	if len(raw) > maxNumericBytes {
 		return Literal{}, classified(ErrByteLimit, "numeric literal length")
 	}
@@ -183,7 +185,7 @@ func coerceStringLiteral(e Expression, from, to Type) Type {
 	var err error
 	switch to {
 	case Number, Integer:
-		value, err = numberLiteral(e.Literal.Text)
+		value, err = ParseNumberLiteral(e.Literal.Text)
 		if err == nil && to == Integer && !integralNumber(value.Number) {
 			return from
 		}

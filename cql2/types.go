@@ -230,7 +230,11 @@ type Options struct {
 	// QuotedPropertyNames allows double-quoted declared names in CQL2 Text.
 	// Names must be nonempty UTF-8 without NUL.
 	QuotedPropertyNames bool
-	CRS                 string
+	// AlwaysQuotePropertyNames makes EncodeText double-quote every property.
+	// It does not change the input dialect. QuotedPropertyNames is still
+	// required for names outside the identifier grammar.
+	AlwaysQuotePropertyNames bool
+	CRS                      string
 	// CRSDefinition is required for a non-default CRS and must match CRS exactly.
 	// Zero retains standard CRS84/CRS84h handling. It never enables an authority
 	// alias or causes coordinate conversion; returned geometry owns the metadata.

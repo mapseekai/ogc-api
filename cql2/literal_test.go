@@ -18,6 +18,10 @@ func TestExactNumericNormalization(t *testing.T) {
 		{"9007199254740993", "9007199254740993"}, {"18446744073709551616000", "18446744073709551616000"}, {"1e30", "1000000000000000000000000000000"}, {"1.25e-3", "0.00125"}, {"-0.000", "0"}, {"+000.12500", "0.125"}, {".5", "0.5"}, {"1.", "1"}, {"1e-20", "0.00000000000000000001"}, {"1e-1024", "1e-1024"}, {"1e1024", "1e1024"},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
+			literal, err := cql2.ParseNumberLiteral(tc.input)
+			if err != nil || literal.Type != cql2.Number || string(literal.Number) != tc.want {
+				t.Fatalf("literal = %+v, %v", literal, err)
+			}
 			e, err := cql2.Parse("height="+tc.input, cql2.Text, profile())
 			if err != nil {
 				t.Fatal(err)
@@ -28,6 +32,9 @@ func TestExactNumericNormalization(t *testing.T) {
 		})
 	}
 	for _, value := range []string{"1e1025", "1e-1025", "1e", "+", ".", "--1", "1.2.3"} {
+		if _, err := cql2.ParseNumberLiteral(value); !errors.Is(err, cql2.ErrInvalid) {
+			t.Fatal(value, err)
+		}
 		if _, err := cql2.Parse("height="+value, cql2.Text, profile()); !errors.Is(err, cql2.ErrInvalid) {
 			t.Fatal(value, err)
 		}

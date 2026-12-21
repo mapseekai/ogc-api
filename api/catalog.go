@@ -108,9 +108,8 @@ func NewSnapshot(catalog Catalog) (*Snapshot, error) {
 		return nil, err
 	}
 	for _, class := range catalog.ConformsTo {
-		u, err := url.Parse(class)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || strings.ContainsAny(class, " \r\n\t\x00") {
-			return nil, fmt.Errorf("invalid conformance class URI")
+		if _, err := parseConformanceClass(class); err != nil {
+			return nil, err
 		}
 	}
 	snapshot := &Snapshot{preserveEmptyText: catalog.PreserveEmptyText, baseURL: strings.TrimSuffix(endpoint.String(), "/"), basePath: strings.TrimSuffix(endpoint.EscapedPath(), "/"),
@@ -523,9 +522,9 @@ func (s *Snapshot) encodeDiscovery(title, description string, descriptions []com
 	slices.Sort(conformance)
 	conformance = slices.Compact(conformance)
 	root := common.LandingPage{Title: title, Description: description, Links: []common.Link{
-		s.link("/", "self", common.JSON), s.link("/api", "service-desc", "application/vnd.oai.openapi+json;version=3.0"),
+		s.link("/", "self", common.JSON), s.link("/api", "service-desc", openAPIMediaType),
 		s.link("/conformance", "conformance", common.JSON),
-		s.link("/conformance", "http://www.opengis.net/def/rel/ogc/1.0/conformance", common.JSON), s.link("/collections", "data", common.JSON)}}
+		s.link("/conformance", conformanceRel, common.JSON), s.link("/collections", "data", common.JSON)}}
 	if len(s.grids) > 0 {
 		root.Links = append(root.Links, s.link("/tileMatrixSets", "http://www.opengis.net/def/rel/ogc/1.0/tiling-schemes", common.JSON))
 	}
@@ -580,7 +579,7 @@ func (s *Snapshot) encodeDiscovery(title, description string, descriptions []com
 		return err
 	}
 	doc := s.documents["/api"]
-	doc.media = "application/vnd.oai.openapi+json;version=3.0"
+	doc.media = openAPIMediaType
 	s.documents["/api"] = doc
 	return nil
 }

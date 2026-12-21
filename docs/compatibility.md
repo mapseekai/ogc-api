@@ -87,6 +87,10 @@ Resource APIs use JSON problems and negotiate `application/json` or `application
 
 See the [route reference](ogc-api.md), [CRS rules](features-crs.md), [CQL2 subset](features-filtering.md), [pagination extensions](pagination.md), and [conditional responses](conditional-responses.md).
 
+## Standalone discovery documents
+
+Use `api.EncodeLandingPage` for ordered discovery links under a trusted public BaseURL. Supply a nonempty list of distinct relations. The supported values are `self`, `service-desc`, `conformance`, `http://www.opengis.net/def/rel/ogc/1.0/conformance` and `data`. Use `SelfTrailingSlash` for a slash on the root link. Pass the exact class URIs to `api.EncodeConformance`. Both functions apply `MaxDocumentBytes` to a single document. Neither builds OpenAPI or needs a catalog. `api.EncodeDiscovery` retains its full set of documents and automatic classes.
+
 ## Read-only WFS and WCS
 
 Build a separate endpoint for each authorized catalog. Both packages return a response plan. Finish the plan after sending the body or abandoning the transfer.
@@ -96,7 +100,23 @@ Build a separate endpoint for each authorized catalog. Both packages return a re
 | [wfs.New](../wfs/engine.go) | Declare the application namespace, collections, and fields. The Reader evaluates the selection and returns a page with a total. | One feature type per GetFeature query. Use CRS84 or CRS84h coordinates. Send zero features for hits. |
 | [wcs.New](../wcs/service.go) | Publish a native grid and formats. The Reader reads, resamples, and encodes the requested window. | Two-dimensional north-up grids. Use longitude first for EPSG:4326. Choose `WIDTH` and `HEIGHT` or `RESX` and `RESY`. |
 
-WFS maps reserved and invalid field names with `wfs.XMLName`. Reverse the mapping with `wfs.OriginalName`. Reader callbacks use original names. Keep feature IDs stable across pages. WCS accepts a window with positive overlap. Fill cells outside the coverage with no-data.
+Use `wfs.Parse` for GET or POST and `wfs.ParseDecoded` for ordered GET parameters. Neither requires a catalog. Limit the wire size before decoding and pass `kvp.DecodedParameter.Items` for lists. Check `Operation()`, `TypeNames()`, `ResourceIDs()`, `BBox()` and `FilterXML()` to select a permitted catalog. Treat these selectors as untrusted input. An empty list of type names can mean all visible types for DescribeFeatureType.
+
+Pass the request to `Engine.HandleParsed` on the authorized engine. It checks the engine limits, resolves names and binds typed filters without reading the body again. Each response plan needs its own `Finish` call. Use `Engine.Handle` when the authorized engine is already available.
+
+For exact decimal comparisons, enable `Config.XMLFilter.ExactNumbers` in WFS. The Reader receives a normalized CQL2 number, even for `9007199254740993` or `1e400`. Use `cql2.ParseNumberLiteral` for the same conversion outside WFS. Integer fields still require signed 64-bit values. With the option off, Number comparisons retain the previous float64 conversion. This option does not change the output schema or the numeric types of feature properties.
+
+Set `cql2.Options.AlwaysQuotePropertyNames` to quote every field in `EncodeText`. Use `QuotedPropertyNames` for names outside the identifier grammar and `PropertyComparisons` for comparisons with a literal on the left. The encoder validates the resulting text against the target options.
+
+Set `wfs.Collection.Publication` to publish type and field aliases consistently in capabilities, XSD, GML and FES. For example, with `FeatureIDPrefix` set to `roads`, the Reader ID `42` becomes `roads.42`. Use that public ID in RESOURCEID or FES ResourceId. The resulting ID must be an XML NCName. Use the generated IDs for arbitrary strings. Custom feature and geometry prefixes cannot contain dots or start with `f_` or `g_`. Keep them distinct. CRS labels must be equivalent to the declared coordinate system. Set `PreserveEmptyTitle` to keep an empty collection title.
+
+`wfs.Config.OutputFormats` can restrict GetFeature formats. If only GeoJSON is enabled, request it explicitly. Set `PageEndpoint` to a trusted absolute HTTP(S) URL to publish a separate pagination route. Consume its fixed application parameters in the host before parsing the WFS query.
+
+For a GeoJSON-only Reader, set `Config.OutputFormats` to `[]string{common.GeoJSON}` and set `GeoJSON.RawFeatures` to `&wfs.RawFeaturePolicy{}`. Supply only `Feature.ID` and the complete `Feature.GeoJSON`. Set `Config.GeoJSONID` to map an internal ID such as `42` to the expected public ID `roads.42`. The mapper affects output only. The Reader still receives internal IDs. The host must publish stable, unique IDs across pages. The engine checks selection and page-local duplicates before emitting a response.
+
+Raw mode validates declared field types and geometry. Allow null geometry, different dimensions across features or arrays of scalar values explicitly. It cannot be combined with `PreserveFeatures`, which checks the original object against the separate geometry and properties. Keep supplying typed features if GML is enabled.
+
+By default, WFS maps reserved and invalid field names with `wfs.XMLName`. Reverse the mapping with `wfs.OriginalName`. Reader callbacks use original names. Keep feature IDs stable across pages. WCS accepts a window with positive overlap. Fill cells outside the coverage with no-data.
 
 WFS `Timestamp` fields accept RFC 3339 instants with uppercase `T` and `Z` or a numeric UTC offset. Fractional digits beyond nanoseconds must be zero. An unrepresentable comparison literal returns 400. An unrepresentable Reader value returns 500 for both GML and GeoJSON. The engine writes valid instants in UTC.
 
@@ -105,6 +125,8 @@ Run `OGC_TEST_GDAL=1 go test -count=1 ./wfs ./wcs` with `ogrinfo`, `gdal_create`
 ## WMS and WMTS publication options
 
 Call `EncodeCapabilitiesWithMetadata` in each protocol package. In WMS, select `NamedRootLayer` for a single 1.3.0 layer. Use `OnlineResource` for the service URL and `OperationEndpoints` for request URLs. In WMTS, set `WGS84Bounds` per layer. Each supplied `MatrixOrder` lists all IDs in one matrix set exactly once. Limits follow the same order.
+
+For EPSG:3857, call `wmts.NewWebMercator` with inclusive zoom bounds and a tile size of 256 or 512. Store the returned matrix set in the catalog and the returned sequence in `CapabilitiesMetadata.MatrixOrder` under the same key. Supply `MatrixIDs` to name levels explicitly. The constructor advertises GoogleMapsCompatible only for 256-pixel tiles within levels 0 through 24 of [OGC 17-083r4, Table C.4](https://docs.ogc.org/is/17-083r4/17-083r4.html).
 
 Use `kvp.FromValues` for decoded multivalues or `kvp.FromDecoded` for pre-split lists with literal commas. Bound raw input before decoding. Pass the result to `ParseParamsWithPolicy`. For raw input, use `ParseWithPolicy`. The zero policy retains the original parsing rules. Use `exception.EncodeWithPolicy` to customize the report version, public fields, response media type, and HTTP status.
 
@@ -117,6 +139,10 @@ Use `errors.Is(err, wms.BBoxCount)`, `wms.BBoxNumber`, `wms.BBoxNonFinite` or `w
 For WMTS tile and feature information URLs, keep `Template.Pattern` path-only. Set `Template.FixedQuery` to a trusted public query such as `style=day&rev=42`. Omit the question mark. Use URL escaping for literal percent signs and ampersands in values. The router binds these fields, rejects conflicting query values and writes the attributes with one layer of XML escaping. A query key cannot also be a path slot. Never publish credentials.
 
 ## WCS inputs and service exceptions
+
+Before loading metadata, call `wcs.ParsePolicy.Parse` or `ParseDecoded` on GET input. Check the returned operation, coverage IDs and section, then call `Service.HandleParsed` with the same parse policy. A service still checks its own limits, coverage availability, CRS, supported formats and intersection. Pass early errors to `wcs.EncodeException`.
+
+Use `errors.Is` on a parse error or `plan.ProtocolError`. The WCS reasons are `BBoxFormat`, `BBoxRange`, `BBoxIntersection`, `SizeConflict`, `SizeFormat`, `Resolution`, `InvalidGrid` and `PixelLimit`. Use `errors.As` with `*owscore.Error` to read the locator.
 
 For WCS GET, pass the raw query to `Service.Handle` or pass one `kvp.DecodedParameter` per occurrence to `Service.HandleDecoded` in wire order. Both paths use the same window and metadata logic. Limit the raw query before decoding. Decoded input counts names, values and separators. For `COVERAGE=a%2Cb,c`, supply `Items: []string{"a,b", "c"}` to preserve the list boundaries. A decoded string alone loses that distinction.
 
