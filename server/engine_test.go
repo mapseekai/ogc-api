@@ -17,6 +17,7 @@ import (
 	"github.com/mapseekai/ogc-api/adaptertest"
 	"github.com/mapseekai/ogc-api/examples/demo"
 	"github.com/mapseekai/ogc-api/exception"
+	"github.com/mapseekai/ogc-api/internal/testutil"
 	"github.com/mapseekai/ogc-api/kvp"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/response"
@@ -154,7 +155,7 @@ func TestConditionalResultsRejectUnsafeSuccess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer plan.Finish(0, nil)
+			defer testutil.Finish(t, plan)
 			if plan.Status == 204 || plan.Status == 304 || plan.ProtocolError == nil {
 				t.Fatal(plan.Status, plan.ProtocolError)
 			}
@@ -190,7 +191,7 @@ func TestConditionalHeaderBudgetAndEmptyInfoPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer plan.Finish(0, nil)
+	defer testutil.Finish(t, plan)
 	if plan.Status == 204 || plan.ProtocolError == nil {
 		t.Fatal("empty policy escaped tile/map profile", plan.Status)
 	}
@@ -351,7 +352,7 @@ func TestCiteProtocolExceptionsAndNegotiation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer plan.Finish(0, nil)
+			defer testutil.Finish(t, plan)
 			if plan.Status != tc.status {
 				t.Fatalf("status %d: %s", plan.Status, readPlan(t, plan))
 			}
@@ -678,7 +679,7 @@ func TestErrorDocumentHasBoundedIndependentContext(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer plan.Finish(0, nil)
+			defer testutil.Finish(t, plan)
 			if plan.ProtocolError == nil {
 				t.Fatal("expected an error response")
 			}

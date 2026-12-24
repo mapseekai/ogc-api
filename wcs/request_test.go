@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mapseekai/ogc-api/internal/testutil"
 	"github.com/mapseekai/ogc-api/response"
 	"github.com/mapseekai/ogc-api/wcs"
 )
@@ -112,7 +113,7 @@ func FuzzGetCoverageKVP(f *testing.F) {
 	f.Add(coverageQuery + "&BBOX=%2C-42,151,-41&RESX=1e999&RESY=1")
 	f.Fuzz(func(t *testing.T, rawQuery string) {
 		plan := service.Handle(t.Context(), http.MethodGet, rawQuery)
-		defer plan.Finish(0, nil)
+		defer testutil.Finish(t, plan)
 		if _, err := io.Copy(io.Discard, plan.Body); err != nil {
 			t.Fatal(err)
 		}

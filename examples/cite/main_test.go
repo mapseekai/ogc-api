@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/mapseekai/ogc-api/internal/testutil"
 )
 
 func TestCiteBindingsAndPixelInfo(t *testing.T) {
@@ -78,7 +80,7 @@ func TestCiteBindingsAndPixelInfo(t *testing.T) {
 			t.Fatal(err)
 		}
 		body, err := io.ReadAll(reply.Body)
-		reply.Body.Close()
+		testutil.Close(t, reply.Body)
 		if err != nil || reply.StatusCode != tc.status || !strings.Contains(string(body), tc.contains) {
 			t.Fatalf("%s: %d %s %v", tc.path, reply.StatusCode, body, err)
 		}
@@ -90,7 +92,7 @@ func TestCiteBindingsAndPixelInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reply.Body.Close()
+	defer testutil.Close(t, reply.Body)
 	body, err := io.ReadAll(reply.Body)
 	if err != nil || reply.StatusCode != http.StatusOK || !strings.Contains(string(body), `"message":"reference sample"`) {
 		t.Fatalf("reference execution: %d %s %v", reply.StatusCode, body, err)

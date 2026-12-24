@@ -166,7 +166,11 @@ func disconnect(t *testing.T, base string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer connection.Close()
+	defer func() {
+		if err := connection.Close(); err != nil {
+			t.Logf("disconnect client: %v", err)
+		}
+	}()
 	if err := connection.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}

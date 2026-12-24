@@ -15,7 +15,7 @@
 
 核心模块只使用 Go 标准库。Gin 和 Fiber 示例模块各自管理框架依赖，标准 HTTP 示例复用共享的 `net/http` 辅助实现。
 
-CI 在 Ubuntu 上运行 Go 1.25.x、1.26.x 和 1.27.x 完整检查矩阵。仅 Go 1.27.x 任务运行 `apidiff`。[工作流](../.github/workflows/check.yml)同时使用 Go 1.24.0、`GOWORK=off` 和 `CGO_ENABLED=0` 测试根模块。
+CI 在 Ubuntu 上运行 Go 1.25.x、1.26.x 和 1.27.x 完整检查矩阵。仅 Go 1.27.x 任务运行 `make lint` 和 `apidiff`。[工作流](../.github/workflows/check.yml)同时使用 Go 1.24.0、`GOWORK=off` 和 `CGO_ENABLED=0` 测试根模块。
 
 ## 固定依赖与开发工具
 
@@ -25,6 +25,7 @@ CI 在 Ubuntu 上运行 Go 1.25.x、1.26.x 和 1.27.x 完整检查矩阵。仅 G
 | fasthttp | `github.com/valyala/fasthttp v1.73.0` | Fiber 底层 HTTP 与流生命周期 |
 | Gin | `github.com/gin-gonic/gin v1.12.0` | Gin 示例模块 |
 | goimports | `golang.org/x/tools v0.51.0` | 导入分组与 Go 源码格式 |
+| golangci-lint | 2.16.0 | 三个模块的标准检查器，包括测试文件 |
 | Staticcheck | `honnef.co/go/tools v0.8.2` | 兼容 Go 1.27 导出数据的静态分析 |
 | apidiff | `golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9` | 比较 Go 公开导出声明 |
 | Ruff | 0.9.10 | Python 脚本格式 |
@@ -47,6 +48,10 @@ make tools
 
 [Makefile](../Makefile) 使用 `GOTOOLCHAIN=go1.27.2` 和 `GOWORK=off` 将 `goimports`、`staticcheck` 和 `apidiff` 安装到 `.artifacts/tools`。首次运行需要允许 Go 下载该工具链。[Staticcheck 2026.2.2（v0.8.2）](https://github.com/dominikh/go-tools/releases/tag/2026.2.2) 支持 Go 1.27.2 导出数据，`goimports` 使用配套的 `x/tools v0.51.0` 标签。Staticcheck、`go vet`、测试、race、fuzz、构建与消费者验证仍使用调用环境选择的 Go 版本。可用 `GOIMPORTS` 和 `STATICCHECK` 覆盖工具路径。
 
+`make lint-tool` 按系统和处理器架构下载官方 Linux 或 macOS 压缩包，校验 SHA-256 后将二进制文件安装到 `.artifacts/tools`。需要 curl、tar 和 shasum。`make tools` 包含此步骤和 `make go-tools`。如果已安装相同版本，可只运行 `make go-tools`。`make lint` 优先使用项目内工具，其次从 PATH 查找，也可以通过 `GOLANGCI_LINT` 指定路径。
+
+[检查配置](../.golangci.yml)只排除四项风格提示，保留测试中的错误检查。现有独立 Staticcheck 和 `go vet` 仍逐模块运行。
+
 ## 选择检查命令
 
 | 命令 | 执行内容 |
@@ -54,8 +59,9 @@ make tools
 | `make fmt` | 同步双语兼容表，格式化 Go、Python 和 Markdown 中的 Go 代码块 |
 | `make test` | 运行工作区全部三个模块的测试 |
 | `make schema` | 按[固定定义](schemas.lock.json)校验 XML 夹具 |
-| `make check` | 运行不含外部消费者的项目检查 |
-| `./scripts/check.sh --consumers` | 增加独立构建、模块校验和外部调用验证 |
+| `make lint` | 按 `go.work` 逐模块运行 golangci-lint |
+| `make check` | 运行 lint 和不含外部消费者的项目检查 |
+| `./scripts/check.sh --consumers` | 运行原有检查及独立构建、模块校验和外部调用验证，lint 需另运行 `make lint` |
 | `make apidiff` | 与[已发布基线](public-api.zh-CN.md)比较公开 API |
 | `make tidy` | 关闭工作区后逐个更新模块清单 |
 

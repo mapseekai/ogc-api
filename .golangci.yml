@@ -1,0 +1,11 @@
+version: "2"
+linters:
+  default: standard
+  exclusions:
+    rules:
+      - linters: [staticcheck]
+        text: '^(QF1001|QF1003|QF1011|ST1023):'
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false

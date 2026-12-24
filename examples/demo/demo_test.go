@@ -9,6 +9,8 @@ import (
 	"image/png"
 	"os"
 	"testing"
+
+	"github.com/mapseekai/ogc-api/internal/testutil"
 )
 
 func TestPNGFixture(t *testing.T) {
@@ -50,7 +52,7 @@ func TestPNGFixture(t *testing.T) {
 		}
 	}
 	payload := PNG()
-	defer payload.Close()
+	defer testutil.Close(t, payload)
 	if payload.ContentType != "image/png" || payload.Length != int64(len(pngData)) {
 		t.Fatal("PNG payload contract changed")
 	}

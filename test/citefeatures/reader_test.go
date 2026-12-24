@@ -9,6 +9,7 @@ import (
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/features"
+	"github.com/mapseekai/ogc-api/internal/testutil"
 )
 
 func TestFixtureReaderCancellationAndOwnership(t *testing.T) {
@@ -33,7 +34,7 @@ func TestFixtureReaderCancellationAndOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer page.Close()
+	defer testutil.Close(t, page)
 	if page.CRS.URI != epsg4326 || page.NextCursor != "1" || page.NumberMatched == nil || *page.NumberMatched != 4 {
 		t.Fatal(page)
 	}

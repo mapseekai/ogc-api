@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/mapseekai/ogc-api/features"
+	"github.com/mapseekai/ogc-api/internal/testutil"
 )
 
 func TestGeographicBoundarySamples(t *testing.T) {
@@ -29,7 +30,7 @@ func TestGeographicBoundarySamples(t *testing.T) {
 			}
 			count++
 		}
-		page.Items.Close()
+		testutil.Close(t, page.Items)
 		if count != tc.count || *page.NumberMatched != uint64(count) {
 			t.Fatalf("bbox %v returned %d", tc.bbox, count)
 		}
@@ -38,12 +39,12 @@ func TestGeographicBoundarySamples(t *testing.T) {
 	if err != nil || page.NextCursor != "1" {
 		t.Fatal(page, err)
 	}
-	page.Items.Close()
+	testutil.Close(t, page.Items)
 	page, err = r.Items(context.Background(), features.Request{Query: features.Query{Limit: 1, Cursor: "1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer page.Items.Close()
+	defer testutil.Close(t, page.Items)
 	item, err := page.Items.Next(context.Background())
 	if err != nil || item.ID != "1" {
 		t.Fatal(item, err)
