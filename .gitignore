@@ -11,3 +11,4 @@ coverage.out
 __pycache__/
 .ruff_cache/
 .codegraph/
+.audit/
