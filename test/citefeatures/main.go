@@ -58,14 +58,14 @@ func runFixture(address, nonce, readyPath string) error {
 	if err != nil {
 		return err
 	}
-	defer listener.Close()
 	if readyPath != "" {
 		if err := writeFixtureIdentity(readyPath, identity); err != nil {
+			closeFixtureListener(listener)
 			return err
 		}
 	}
 	log.Printf("local CITE fixture: %s and %s/three-dimensional; verified test backend asserts Part2 only", identity.BaseURL, identity.BaseURL)
-	return server.Serve(listener)
+	return server.Serve(listener) // Serve takes ownership of the listener.
 }
 
 func newFixtureServer(address string, identity fixtureIdentity) (*http.Server, net.Listener, fixtureIdentity, error) {
@@ -84,7 +84,7 @@ func newFixtureServer(address string, identity fixtureIdentity) (*http.Server, n
 	identity.BaseURL = "http://" + listener.Addr().String()
 	handler, err := newHandler(identity.BaseURL)
 	if err != nil {
-		listener.Close()
+		closeFixtureListener(listener)
 		return nil, nil, identity, err
 	}
 	service := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,21 +105,30 @@ func newFixtureServer(address string, identity fixtureIdentity) (*http.Server, n
 	return server, listener, identity, nil
 }
 
+func closeFixtureListener(listener net.Listener) {
+	if err := listener.Close(); err != nil {
+		log.Printf("close fixture listener: %v", err)
+	}
+}
+
 func writeFixtureIdentity(path string, identity fixtureIdentity) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".cite-ready-")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
-	encodeErr := json.NewEncoder(file).Encode(identity)
-	closeErr := file.Close()
-	if encodeErr != nil {
-		return encodeErr
+	err = json.NewEncoder(file).Encode(identity)
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
 	}
-	if closeErr != nil {
-		return closeErr
+	if err == nil {
+		err = os.Rename(file.Name(), path)
 	}
-	return os.Rename(file.Name(), path)
+	if err != nil {
+		if removeErr := os.Remove(file.Name()); removeErr != nil {
+			log.Printf("remove temporary fixture identity: %v", removeErr)
+		}
+	}
+	return err
 }
 
 func newHandler(base string) (http.Handler, error) {

@@ -15,6 +15,7 @@ import (
 	"github.com/mapseekai/ogc-api/api"
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/features"
+	"github.com/mapseekai/ogc-api/internal/testutil"
 	"github.com/mapseekai/ogc-api/response"
 )
 
@@ -379,7 +380,7 @@ func TestDirectoryProviderContractErrorsAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer plan.Finish(0, nil)
+	defer testutil.Finish(t, plan)
 	if plan.Status != 408 || !errors.Is(plan.ProtocolError, context.Canceled) {
 		t.Fatal("cancellation lost", plan.Status, plan.ProtocolError)
 	}

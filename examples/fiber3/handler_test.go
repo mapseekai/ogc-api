@@ -114,7 +114,11 @@ func TestReaderPanicRetainsFailureAndReleasesQuota(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reply.Body.Close()
+	defer func() {
+		if err := reply.Body.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	if reply.StatusCode != 200 {
 		t.Fatal("panic leaked quota", reply.StatusCode)
 	}

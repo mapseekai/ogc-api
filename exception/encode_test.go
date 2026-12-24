@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/mapseekai/ogc-api/exception"
+	"github.com/mapseekai/ogc-api/internal/testutil"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/response"
 )
@@ -31,7 +32,7 @@ func TestWMTSExceptionLocators(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer plan.Finish(0, nil)
+			defer testutil.Finish(t, plan)
 			data, err := io.ReadAll(plan.Body)
 			if err != nil || plan.Status != tc.status || strings.Contains(string(data), "locator=") == tc.omit {
 				t.Fatalf("%d: %s %v", plan.Status, data, err)
@@ -81,6 +82,7 @@ func TestExceptionPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer testutil.Finish(t, defaultPlan)
 			policy := exception.Policy{
 				Version: tc.compatible.version,
 				Customize: func(meta owscore.Meta, kind owscore.Kind, details exception.Details) exception.Details {
@@ -103,14 +105,13 @@ func TestExceptionPolicy(t *testing.T) {
 			}
 			compatiblePlan, err := exception.EncodeWithPolicy(meta, tc.err, policy)
 			if err != nil {
-				defaultPlan.Finish(0, nil)
 				t.Fatal(err)
 			}
+			defer testutil.Finish(t, compatiblePlan)
 			for _, item := range []struct {
 				plan *response.Plan
 				want wire
 			}{{defaultPlan, tc.original}, {compatiblePlan, tc.compatible}} {
-				defer item.plan.Finish(0, nil)
 				data, err := io.ReadAll(item.plan.Body)
 				if err != nil || strings.Contains(string(data), "private backend cause") {
 					t.Fatalf("unreadable or private error response: %s %v", data, err)

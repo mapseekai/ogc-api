@@ -15,7 +15,7 @@ Use Go 1.25.0 or later for the workspace. The core module supports Go 1.24.0 wit
 
 The core module uses only the Go standard library. The Gin and Fiber example modules manage their own framework dependencies, while the standard HTTP example reuses the shared `net/http` helper.
 
-CI runs full checks on Ubuntu with Go 1.25.x, 1.26.x, and 1.27.x. Only the Go 1.27.x job runs `apidiff`. The [workflow](../.github/workflows/check.yml) also tests the root module with Go 1.24.0, `GOWORK=off`, and `CGO_ENABLED=0`.
+CI runs full checks on Ubuntu with Go 1.25.x, 1.26.x, and 1.27.x. Only the Go 1.27.x job runs `make lint` and `apidiff`. The [workflow](../.github/workflows/check.yml) also tests the root module with Go 1.24.0, `GOWORK=off`, and `CGO_ENABLED=0`.
 
 ## Pinned dependencies and tools
 
@@ -25,6 +25,7 @@ CI runs full checks on Ubuntu with Go 1.25.x, 1.26.x, and 1.27.x. Only the Go 1.
 | fasthttp | `github.com/valyala/fasthttp v1.73.0` | Underlying HTTP and stream lifetime for Fiber |
 | Gin | `github.com/gin-gonic/gin v1.12.0` | Gin example module |
 | goimports | `golang.org/x/tools v0.51.0` | Import grouping and Go formatting |
+| golangci-lint | 2.16.0 | Standard linters across all three modules, including tests |
 | Staticcheck | `honnef.co/go/tools v0.8.2` | Static analysis compatible with Go 1.27 export data |
 | apidiff | `golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9` | Public Go declaration comparison |
 | Ruff | 0.9.10 | Python formatting |
@@ -47,6 +48,10 @@ make tools
 
 The [Makefile](../Makefile) builds `goimports`, `staticcheck`, and `apidiff` into `.artifacts/tools` using `GOTOOLCHAIN=go1.27.2` and `GOWORK=off`. Allow the Go command to download that toolchain on the first run. [Staticcheck 2026.2.2 (v0.8.2)](https://github.com/dominikh/go-tools/releases/tag/2026.2.2) supports Go 1.27.2 export data, and `goimports` pins the matching `x/tools v0.51.0` tag. Staticcheck, `go vet`, tests, race checks, fuzzing, builds, and consumer checks still run under the Go version selected by your environment. Override tool paths with `GOIMPORTS` and `STATICCHECK`.
 
+`make lint-tool` downloads the upstream Linux or macOS archive for the host architecture, checks its SHA-256 digest and installs the binary in `.artifacts/tools`. It requires curl, tar and shasum. `make tools` includes this step and `make go-tools`. If you already have the pinned linter, run only `make go-tools`. `make lint` prefers the local binary and falls back to PATH. Set `GOLANGCI_LINT` to override the path.
+
+[The lint configuration](../.golangci.yml) excludes four style suggestions and checks errors in tests. Standalone Staticcheck and `go vet` still run in each module.
+
 ## Choose a check
 
 | Command | Result |
@@ -54,8 +59,9 @@ The [Makefile](../Makefile) builds `goimports`, `staticcheck`, and `apidiff` int
 | `make fmt` | Updates both languages' compatibility tables and formats Go, Python, and Go snippets in Markdown |
 | `make test` | Tests all three workspace modules |
 | `make schema` | Validates XML fixtures against [pinned definitions](schemas.lock.json) |
+| `make lint` | Runs golangci-lint for every module in `go.work` |
 | `make check` | Runs project checks without the external consumer |
-| `./scripts/check.sh --consumers` | Adds isolated builds, module verification, and an external request |
+| `./scripts/check.sh --consumers` | Runs the original checks with isolated consumers. Run `make lint` separately |
 | `make apidiff` | Compares against [the published baseline](public-api.md) |
 | `make tidy` | Updates each module's manifests with the workspace off |
 

@@ -18,6 +18,7 @@ import (
 
 	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/exception"
+	"github.com/mapseekai/ogc-api/internal/testutil"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/wfs"
 )
@@ -527,7 +528,7 @@ func requestHTTP(t *testing.T, server *httptest.Server, input wfs.Input, status 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
+	defer testutil.Close(t, res.Body)
 	data, err := io.ReadAll(res.Body)
 	if err != nil || res.StatusCode != status {
 		t.Fatalf("status = %d, want %d: %s (%v)", res.StatusCode, status, data, err)

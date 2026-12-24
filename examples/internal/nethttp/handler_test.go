@@ -17,6 +17,7 @@ import (
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/examples/demo"
 	"github.com/mapseekai/ogc-api/examples/internal/nethttp"
+	"github.com/mapseekai/ogc-api/internal/testutil"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/response"
 	"github.com/mapseekai/ogc-api/server"
@@ -78,7 +79,7 @@ func TestBusinessTimeoutReturnsXMLOverTCP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("business timeout aborts connection before a complete XML response: %v", err)
 	}
-	defer result.Body.Close()
+	defer testutil.Close(t, result.Body)
 	data, err := io.ReadAll(result.Body)
 	if err != nil || !strings.Contains(string(data), "ExceptionReport") {
 		t.Fatalf("status=%d bytes=%d read-error=%v, expected complete XML error", result.StatusCode, len(data), err)
@@ -122,7 +123,7 @@ func TestAPIProblemNegotiation(t *testing.T) {
 			t.Fatal(err)
 		}
 		body, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		testutil.Close(t, resp.Body)
 		var problem common.Problem
 		if err != nil || json.Unmarshal(body, &problem) != nil || strings.Contains(string(body), "private upstream") || problem.Type != "https://public.example/errors" || problem.Title != "Request failed" || problem.Detail != "Public detail" || problem.Status != tc.status || resp.StatusCode != tc.status || resp.Header.Get("Content-Type") != common.ProblemJSON || resp.Header.Get("Vary") != "Accept" || calls.Load() != tc.reads {
 			t.Fatalf("%+v: %d %v %s reads=%d", tc, resp.StatusCode, resp.Header, body, calls.Load())

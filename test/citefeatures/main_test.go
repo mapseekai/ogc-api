@@ -16,7 +16,24 @@ import (
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/features"
+	"github.com/mapseekai/ogc-api/internal/testutil"
 )
+
+func TestFixtureIdentityRenameFailureRemovesTemporaryFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "ready")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	err := writeFixtureIdentity(target, fixtureIdentity{})
+	if renameErr, ok := err.(*os.LinkError); !ok || renameErr.New != target {
+		t.Fatalf("expected the original rename error for %s, got %T: %v", target, err, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "ready" || !entries[0].IsDir() {
+		t.Fatal("failed publication changed directory contents", entries, err)
+	}
+}
 
 func TestFixtureDynamicListenerIdentityAndLinks(t *testing.T) {
 	identity := fixtureIdentity{Nonce: strings.Repeat("n", 32), PID: os.Getpid(), Revision: "test-source"}
@@ -27,7 +44,7 @@ func TestFixtureDynamicListenerIdentityAndLinks(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	t.Cleanup(func() {
-		server.Close()
+		testutil.Close(t, server)
 		if err := <-done; err != http.ErrServerClosed {
 			t.Error(err)
 		}
@@ -71,7 +88,7 @@ func TestFixtureDynamicListenerIdentityAndLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer testutil.Close(t, response.Body)
 	body, err := io.ReadAll(response.Body)
 	if err != nil || strings.Contains(string(body), ":0/") || !strings.Contains(string(body), expected.BaseURL) {
 		t.Fatal("discovery URLs did not use the owned port", string(body), err)
@@ -81,7 +98,7 @@ func TestFixtureDynamicListenerIdentityAndLinks(t *testing.T) {
 func TestFixtureListenerRemainsLoopbackOnly(t *testing.T) {
 	for _, address := range []string{":0", "0.0.0.0:0", "example.org:0", "localhost:0", "127.0.0.1:http", "127.0.0.1:65536"} {
 		if _, listener, _, err := newFixtureServer(address, fixtureIdentity{}); err == nil {
-			listener.Close()
+			testutil.Close(t, listener)
 			t.Fatal("fixture accepted an external or ambiguous listener", address)
 		}
 	}
@@ -424,7 +441,7 @@ func fixtureGet(t *testing.T, server *httptest.Server, path string, values url.V
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer testutil.Close(t, response.Body)
 	var document fixtureDocument
 	if err := json.NewDecoder(response.Body).Decode(&document); err != nil {
 		t.Fatal(err)

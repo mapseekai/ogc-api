@@ -22,6 +22,7 @@ import (
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/features"
+	"github.com/mapseekai/ogc-api/internal/testutil"
 )
 
 const (
@@ -68,7 +69,7 @@ func TestFeatureErrorRetainsCleanupDiagnostic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer plan.Finish(0, nil)
+	defer testutil.Finish(t, plan)
 	if closes != 1 || plan.Status != 404 || !errors.Is(plan.ProtocolError, closeErr) {
 		t.Fatalf("lost ownership diagnostic: closes=%d status=%d error=%v", closes, plan.Status, plan.ProtocolError)
 	}
@@ -111,7 +112,7 @@ func TestFeaturePart3TypedRequestAndRetainedIterator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer plan.Finish(0, nil)
+	defer testutil.Finish(t, plan)
 	if plan.Status != 200 || !strings.Contains(plan.Headers["Link"], "/collections/roads/queryables") {
 		t.Fatal(plan.Status, plan.Headers)
 	}
@@ -179,7 +180,7 @@ func TestFeaturePart3InvalidRequestsNeverReachReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer plan.Finish(0, nil)
+	defer testutil.Finish(t, plan)
 	if plan.Status != 408 || len(reader.retained()) != 0 {
 		t.Fatal("canceled request invoked reader", plan.Status)
 	}
@@ -544,7 +545,7 @@ func TestFeaturePart2RetainedRequestsAreIndependent(t *testing.T) {
 	if err != nil || plan.Status != 200 {
 		t.Fatal(plan, err)
 	}
-	defer plan.Finish(0, nil)
+	defer testutil.Finish(t, plan)
 	before, _ := json.Marshal(reader.retained()[0])
 	c.Collections[0].Features.Options.CRS.Supported[0].URI = "mutated"
 	c.Collections[0].Features.Options.Filter.AdditionalCRS[0].URI = "mutated"

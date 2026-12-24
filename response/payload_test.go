@@ -3,6 +3,7 @@ package response_test
 import (
 	"testing"
 
+	"github.com/mapseekai/ogc-api/internal/testutil"
 	"github.com/mapseekai/ogc-api/response"
 )
 
@@ -56,7 +57,7 @@ func TestResultValidation(t *testing.T) {
 	}
 	p := response.Bytes("image/png", nil)
 	p.State = response.NoContent
-	defer p.Close()
+	defer testutil.Close(t, p)
 	if p.ValidateResult("") == nil {
 		t.Fatal("body on bodyless result accepted")
 	}
