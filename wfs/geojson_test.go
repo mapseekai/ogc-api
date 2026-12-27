@@ -363,6 +363,31 @@ func TestRawGeoJSONFieldDeclarations(t *testing.T) {
 	}
 }
 
+func TestPreservedFeaturePublicID(t *testing.T) {
+	for _, tc := range []struct {
+		token, mapped string
+		status        int
+	}{
+		{"42", "", 200}, {"42.0", "", 500}, {`"roads.42"`, "roads.42", 200},
+		{"42", "roads.42", 500}, {"42.0", "42.0", 200}, {"42", "42.0", 500},
+	} {
+		t.Run(tc.token+"/"+tc.mapped, func(t *testing.T) {
+			cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+				return wfs.Page{NumberMatched: 1, Features: []wfs.Feature{preservedFeature("42", tc.token)}}, nil
+			})
+			cfg.GeoJSON.PreserveFeatures = true
+			if tc.mapped != "" {
+				cfg.GeoJSONID = func(context.Context, string, string) (string, error) { return tc.mapped, nil }
+			}
+			e, err := wfs.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, tc.status)
+		})
+	}
+}
+
 func TestGeoJSONID(t *testing.T) {
 	item := preservedFeature("42", `"roads.42"`)
 	cfg := fixtureConfig(func(_ context.Context, q wfs.Query) (wfs.Page, error) {

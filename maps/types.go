@@ -96,6 +96,9 @@ func (s Service) Prepare() (Service, error) {
 	if err := common.ValidateBBox(s.DefaultBBox, true); err != nil {
 		return Service{}, err
 	}
+	if s.DefaultBBox[0] == s.DefaultBBox[2] || s.DefaultBBox[1] == s.DefaultBBox[3] {
+		return Service{}, fmt.Errorf("map default bbox must have nonzero width and height")
+	}
 	if s.DefaultWidth == 0 {
 		s.DefaultWidth = 1024
 	}

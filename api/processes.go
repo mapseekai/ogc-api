@@ -21,7 +21,7 @@ const defaultProcessLimit = 10
 func (e *Engine) processList(input Input, snapshot *Snapshot, values common.Query) (*response.Plan, string, error) {
 	const operation = "processes.list"
 	if input.Method != "GET" && input.Method != "HEAD" {
-		return e.methodPlan("GET, HEAD"), operation, nil
+		return e.methodPlan(input.Accept, "GET, HEAD", operation)
 	}
 	if err := values.Only("f", "limit", "cursor"); err != nil {
 		return nil, operation, err
@@ -77,7 +77,7 @@ func (e *Engine) executeProcess(ctx context.Context, input Input, snapshot *Snap
 		return nil, operation, processError(404, "no-such-process", "Process is not available")
 	}
 	if input.Method != "POST" {
-		return e.methodPlan("POST"), operation, nil
+		return e.methodPlan(input.Accept, "POST", operation)
 	}
 	if err := values.Only(); err != nil {
 		return nil, operation, err
@@ -155,7 +155,7 @@ func (e *Engine) jobResponse(ctx context.Context, input Input, snapshot *Snapsho
 		allowed += ", DELETE"
 	}
 	if input.Method != "GET" && input.Method != "HEAD" && !(input.Method == "DELETE" && len(parts) == 2 && snapshot.jobs.Dismisser != nil) {
-		return e.methodPlan(allowed), operation, nil
+		return e.methodPlan(input.Accept, allowed, operation)
 	}
 	if err := values.Only(); err != nil {
 		return nil, operation, err
@@ -237,7 +237,7 @@ func (e *Engine) jobList(ctx context.Context, input Input, snapshot *Snapshot, v
 		return nil, operation, common.ErrNotFound
 	}
 	if input.Method != "GET" && input.Method != "HEAD" {
-		return e.methodPlan("GET, HEAD"), operation, nil
+		return e.methodPlan(input.Accept, "GET, HEAD", operation)
 	}
 	if err := values.Only("limit", "cursor"); err != nil {
 		return nil, operation, err

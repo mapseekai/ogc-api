@@ -364,11 +364,10 @@ func overlap(a, b route) bool {
 
 // A shared template must not advertise fixed values absent from this layer.
 func resourceApplies(r route, layer Layer, catalog Catalog) bool {
-	formats, field := layer.Formats, "FORMAT"
-	if r.template.Operation == owscore.GetFeatureInfo {
-		formats, field = layer.InfoFormats, "INFOFORMAT"
+	if format := r.fixed["FORMAT"]; format != "" && !slices.Contains(layer.Formats, format) {
+		return false
 	}
-	if !slices.Contains(formats, r.fixed[field]) {
+	if r.template.Operation == owscore.GetFeatureInfo && !slices.Contains(layer.InfoFormats, r.fixed["INFOFORMAT"]) {
 		return false
 	}
 	if style, ok := r.fixed["STYLE"]; ok {

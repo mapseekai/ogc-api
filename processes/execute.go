@@ -115,7 +115,9 @@ func Decode(ctx context.Context, body io.Reader, maxBytes int64) (Execute, error
 
 // Normalize enforces standard option semantics and declared input/output names.
 // An empty OutputTransmission defaults to value, even before Prepare.
-// It returns a request-owned value; the provided Execute must not be used concurrently.
+// A nil Outputs selects all outputs. An empty map selects none. On success,
+// defaults are filled in the supplied map in place. Errors leave it unchanged.
+// The caller must not use the request concurrently.
 // Schema validation is deliberately performed separately by Service.Validate before dispatch.
 func (s Service) Normalize(request Execute) (Execute, error) {
 	if request.Response == "" {
@@ -146,10 +148,7 @@ func (s Service) Normalize(request Execute) (Execute, error) {
 		if _, ok := s.Description.Outputs[name]; !ok {
 			return Execute{}, common.Invalid("outputs")
 		}
-		if output.TransmissionMode == "" {
-			output.TransmissionMode = modes[0]
-		}
-		if !slices.Contains(modes, output.TransmissionMode) {
+		if output.TransmissionMode != "" && !slices.Contains(modes, output.TransmissionMode) {
 			return Execute{}, common.Invalid("transmissionMode")
 		}
 		if output.Format != nil && output.Format.MediaType != "" {
@@ -157,7 +156,12 @@ func (s Service) Normalize(request Execute) (Execute, error) {
 				return Execute{}, common.Invalid("format")
 			}
 		}
-		request.Outputs[name] = output
+	}
+	for name, output := range request.Outputs {
+		if output.TransmissionMode == "" {
+			output.TransmissionMode = modes[0]
+			request.Outputs[name] = output
+		}
 	}
 	return request, nil
 }

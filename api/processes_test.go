@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"net/url"
@@ -257,6 +258,70 @@ func TestProcessDirectoryAliases(t *testing.T) {
 	}
 }
 
+func TestProcessDirectoryFormatReplay(t *testing.T) {
+	for _, count := range []int{1, 10, 11} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			c.MetadataCacheControl = "public, max-age=60"
+			for i := range count {
+				service := echoProcess()
+				service.Description.ID = fmt.Sprintf("proc-%02d", i)
+				c.Processes = append(c.Processes, service)
+			}
+			e := engine(t, c, 1)
+			in := api.Input{Method: "GET", EscapedPath: "/ogc/%70rocesses"}
+			_, _, plain := read(t, e, in)
+			in.RawQuery, in.Accept = "f=json", "text/html"
+			status, data, h := read(t, e, in)
+			cache := c.MetadataCacheControl
+			if count > 10 {
+				cache = "private, no-cache"
+			}
+			var directory struct{ Links []common.Link }
+			if status != 200 || json.Unmarshal(data, &directory) != nil || h["Cache-Control"] != cache || h["ETag"] == "" || h["ETag"] == plain["ETag"] {
+				t.Errorf("status %d: %v, plain %v", status, h, plain)
+			}
+			for _, link := range directory.Links {
+				if link.Rel != "self" {
+					continue
+				}
+				u, err := url.Parse(link.Href)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if u.EscapedPath() != "/ogc/processes" || u.Query().Get("f") != "json" || count <= 10 && u.RawQuery != "f=json" {
+					t.Errorf("invalid self: %s", link.Href)
+				}
+				in.EscapedPath, in.RawQuery = u.EscapedPath(), u.RawQuery
+				if status, replay, _ := read(t, e, in); status != 200 || string(replay) != string(data) {
+					t.Fatal(link.Href, status, string(replay))
+				}
+				in.EscapedPath, in.RawQuery, in.IfNoneMatch = "/ogc/processes", "f=json", h["ETag"]
+				if status, _, _ := read(t, e, in); status != 304 {
+					t.Fatal(status)
+				}
+				return
+			}
+			t.Fatal("missing self")
+		})
+	}
+}
+
+func TestProcessDirectoryFormatBudget(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Processes = []processes.Service{echoProcess()}
+	snapshot := mustDirectorySnapshot(t, c)
+	for _, tc := range []struct{ budget, status int }{{len("f=application/json"), 500}, {len("f=application%2Fjson"), 200}} {
+		e, err := api.New(api.Config{Catalog: api.Static(snapshot), Limits: api.Limits{MaxQueryBytes: tc.budget}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, _, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/processes", RawQuery: "f=application/json"}); code != tc.status {
+			t.Errorf("budget %d: %d", tc.budget, code)
+		}
+	}
+}
+
 func TestProcessPageFormatLinks(t *testing.T) {
 	c := catalog(&memoryFeatures{}, tileReader("tile"))
 	for _, id := range []string{"first", "second"} {
@@ -497,6 +562,26 @@ func TestProcessValidationNegotiatesJSON(t *testing.T) {
 		}
 		if status != 400 || headers["Content-Type"] != want || headers["Vary"] != "Accept" || !json.Valid(data) || !strings.Contains(string(data), "InvalidParameterValue") {
 			t.Fatal(status, headers, string(data))
+		}
+	}
+}
+
+func TestExecutionBodyLimits(t *testing.T) {
+	const doc = `{"inputs":{"message":"hello"}}`
+	const size = int64(len(doc))
+	for _, limit := range []int64{size - 1, size, math.MaxInt64 - 1, math.MaxInt64} {
+		service := echoProcess()
+		validated := false
+		service.Validate = func(context.Context, processes.Execute) error { validated = true; return nil }
+		c := catalog(&memoryFeatures{}, tileReader("tile"))
+		c.Processes = []processes.Service{service}
+		e, err := api.New(api.Config{Catalog: api.Static(mustDirectorySnapshot(t, c)), Limits: api.Limits{MaxBodyBytes: limit}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, data, _ := read(t, e, api.Input{Method: "POST", EscapedPath: "/ogc/processes/echo/execution", ContentType: common.JSON, Body: strings.NewReader(doc)})
+		if limit < size && (status != 413 || validated) || limit >= size && (status != 200 || !validated) {
+			t.Errorf("limit %d: %d %s validated=%v", limit, status, data, validated)
 		}
 	}
 }

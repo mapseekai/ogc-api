@@ -16,7 +16,7 @@
 
 开启 [`Config.GeoJSON.PreserveFeatures`](../wfs/feature.go)，并为每项结果设置完整的 `Feature.GeoJSON`。同时填写原有的 ID、几何和属性字段。Reader 将原始字节的所有权随页转交给引擎。扩展字段应只包含可公开的值。
 
-原始 Feature 的 `id` 必须是字符串或数字，并与 Reader 的 ID 一致。数字 ID 的写法须与 Reader 字符串 ID 一致。几何和属性也必须与 Reader 返回的值相同。对象键的顺序可以不同。引擎按原始拼写比较数字，按解码后的内容比较字符串。Reader 未提供属性时，`properties` 可以为 null。`bbox` 的坐标维度必须与集合一致。
+原始 Feature 的 `id` 必须是字符串或数字，与公开的 GeoJSON ID 匹配。默认使用 Reader 的 `Feature.ID`。配置 `Config.GeoJSONID` 后使用回调返回值。例如将 `42` 映射为 `roads.42` 后，原始 `id` 应为 `"roads.42"`。数字的原始写法须与公开 ID 完全一致，`42` 和 `42.0` 不能互换。GML 标识和 `RESOURCEID` 筛选仍基于 Reader 的内部 ID。几何和属性也必须与 Reader 返回的值相同。对象键的顺序可以不同。引擎按原始拼写比较数字，按解码后的内容比较字符串。Reader 未提供属性时，`properties` 可以为 null。`bbox` 的坐标维度必须与集合一致。
 
 编码器保留原始 ID 的类型、数字的写法和公开的扩展字段，并压缩空白、转义 JSON 字符串。引擎校验整页后再返回响应，发现无效要素时返回异常。`GeoJSON.MaxFeatureBytes` 限制每个保留要素的字节数，计入输入空白和输出转义。零值采用 `MaxResponseBytes`，后者也限制整个集合。
 

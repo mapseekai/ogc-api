@@ -509,8 +509,31 @@ func TestFeaturePart2RejectsUnacknowledgedOutputAndCloses(t *testing.T) {
 	}
 }
 
-func TestFeaturePart2RejectsNestedEmptyPositionsAndCloses(t *testing.T) {
+func TestFeatureItemInvalidOutputBounds(t *testing.T) {
+	reader := &crsFeatureReader{bbox: []float64{0, 100, 1, 101}}
+	e := engine(t, part2Catalog(reader), 1)
+	plan, err := e.Handle(t.Context(), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items/known"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(plan.Body)
+	if err := plan.Finish(int64(len(body)), err); err != nil {
+		t.Fatal(err)
+	}
+	var cause *common.Error
+	if plan.Status != 500 || !errors.As(common.PublicError(plan.ProtocolError).Cause, &cause) || cause.Status != 400 || strings.Contains(string(body), "bbox") {
+		t.Fatal(plan.Status, plan.ProtocolError, string(body))
+	}
+}
+
+func TestFeaturePart2RejectsInvalidGeometryAndCloses(t *testing.T) {
 	for _, geometry := range []string{
+		`{"type":"Point","coordinates":[1,2],"bbox":null}`,
+		`{"type":"Point","coordinates":[1,2],"bbox":null,"BBOX":[0,0,3,4]}`,
+		`{"type":"Point","coordinates":[1,2],"bbox":null,"bbox":[0,0,3,4]}`,
+		`{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2],"bbox":null}],"geometries":[]}`,
+		`{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2],"bbox":[null,0,3,4]}]}`,
+		`{"type":"Point","coordinates":[1,2],"bbox":[0,100,1,101]}`,
 		`{"type":"MultiPoint","coordinates":[[]]}`,
 		`{"type":"LineString","coordinates":[[1,2],[]]}`,
 		`{"type":"Polygon","coordinates":[[]]}`,
@@ -521,7 +544,7 @@ func TestFeaturePart2RejectsNestedEmptyPositionsAndCloses(t *testing.T) {
 			e := engine(t, part2Catalog(reader), 16)
 			status, _, headers := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items/known"})
 			if status != 500 || headers["Content-Crs"] != "" {
-				t.Fatal("invalid item geometry was served successfully", status, headers)
+				t.Error("invalid item geometry was served successfully", status, headers)
 			}
 			plan, err := e.Handle(context.Background(), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items"})
 			if err != nil {
@@ -529,7 +552,7 @@ func TestFeaturePart2RejectsNestedEmptyPositionsAndCloses(t *testing.T) {
 			}
 			body, readErr := io.ReadAll(plan.Body)
 			finishErr := plan.Finish(int64(len(body)), readErr)
-			if readErr == nil || finishErr == nil || strings.Contains(string(body), `"coordinates"`) || reader.closed.Load() != 1 {
+			if plan.Status != 200 || readErr == nil || finishErr == nil || strings.Contains(string(body), `"coordinates"`) || reader.closed.Load() != 1 {
 				t.Fatal("invalid streamed geometry escaped validation or leaked iterator", string(body), readErr, finishErr, reader.closed.Load())
 			}
 		})
@@ -595,6 +618,66 @@ func TestFeatureFilter4096ByteBudgetControlsReaderAdmission(t *testing.T) {
 	}
 	if reader.closes.Load() != 1 {
 		t.Fatal("accepted boundary request leaked iterator", reader.closes.Load())
+	}
+}
+
+func TestSingleFeatureMissingBeforeLinkBudget(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Collections[0].Features.Reader = &rejectingFilterReader{}
+	e, err := api.New(api.Config{Catalog: api.Static(mustDirectorySnapshot(t, c)), Limits: api.Limits{MaxQueryBytes: 24}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items/missing", RawQuery: "f=application/geo%2Bjson"})
+	if status != 404 {
+		t.Fatal(status, string(data))
+	}
+}
+
+func TestSingleFeatureSelfLinkBudget(t *testing.T) {
+	snapshot := mustDirectorySnapshot(t, part2Catalog(&crsFeatureReader{}))
+	for _, tc := range []struct {
+		budget int
+		crs    string
+	}{{24, ""}, {26, ""}, {256, apiEPSG4326}} {
+		e, err := api.New(api.Config{Catalog: api.Static(snapshot), Limits: api.Limits{MaxQueryBytes: tc.budget}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := url.Values{"f": {common.GeoJSON}}
+		raw := "f=application/geo%2Bjson"
+		if tc.crs != "" {
+			q.Set("crs", tc.crs)
+			raw = q.Encode()
+		}
+		for _, decoded := range []bool{false, true} {
+			in := api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items/known", RawQuery: raw}
+			if decoded {
+				in.RawQuery, in.DecodedQuery = "", &q
+			}
+			p, err := e.Handle(t.Context(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(p.Body)
+			if finish := p.Finish(int64(len(body)), err); err != nil || finish != nil {
+				t.Fatal(err, finish)
+			}
+			if tc.budget < len(q.Encode()) {
+				if p.Status != 500 || p.ProtocolError == nil {
+					t.Errorf("budget %d decoded=%v: %d %s", tc.budget, decoded, p.Status, body)
+				}
+				continue
+			}
+			var item struct{ Links []common.Link }
+			if p.Status != 200 || json.Unmarshal(body, &item) != nil || len(item.Links) == 0 || item.Links[0].Rel != "self" || item.Links[0].Href != "https://example.test"+in.EscapedPath+"?"+q.Encode() {
+				t.Fatal(p.Status, string(body))
+			}
+			in.RawQuery, in.DecodedQuery = q.Encode(), nil
+			if status, _, _ := read(t, e, in); status != 200 {
+				t.Fatal(status)
+			}
+		}
 	}
 }
 
@@ -790,6 +873,174 @@ func TestFeatureFilterReaderRejectionIsSafeOverHTTP(t *testing.T) {
 	}
 }
 
+func TestFeatureItemQueryables(t *testing.T) {
+	allocs := func(size int) float64 {
+		t.Helper()
+		e := itemEngine(t, size)
+		in := api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items/one"}
+		return testing.AllocsPerRun(20, func() {
+			if status, _, _ := read(t, e, in); status != 200 {
+				t.Fatal(status)
+			}
+		})
+	}
+	small, large := allocs(1), allocs(4096)
+	if large > small+2 {
+		t.Fatalf("item allocations depend on queryables: 1 field %.0f, 4096 fields %.0f", small, large)
+	}
+	invalid := features.Options{Filter: &features.FilterOptions{}}
+	if _, err := features.ParseItemQuery(nil, invalid); err == nil {
+		t.Fatal("standalone parser accepted invalid queryables")
+	}
+}
+
+func TestFeatureNegotiation(t *testing.T) {
+	for _, dynamic := range []bool{false, true} {
+		for _, strict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("dynamic=%t/requireAccept=%t", dynamic, strict), func(t *testing.T) {
+				c := featureNegotiationCatalog(dynamic)
+				lookups := 0
+				if resolve := c.ResolveCollection; resolve != nil {
+					c.ResolveCollection = func(ctx context.Context, scope, id string) (api.Collection, error) {
+						lookups++
+						return resolve(ctx, scope, id)
+					}
+				}
+				e, err := api.New(api.Config{Catalog: api.Static(mustDirectorySnapshot(t, c)), RequireAccept: strict})
+				if err != nil {
+					t.Fatal(err)
+				}
+				override := 200
+				if strict {
+					override = 406
+				}
+				missing := 404
+				if dynamic {
+					missing = 406
+				}
+				for _, tc := range []struct {
+					method, path, query, accept string
+					want                        int
+				}{
+					{"GET", "roads/items", "", common.GeoJSON, 200},
+					{"GET", "roads/items/one", "", "text/plain", 406},
+					{"HEAD", "roads/items/one", "f=geojson", common.GeoJSON, 200},
+					{"GET", "roads/items", "f=json", "text/plain", override},
+					{"GET", "roads/items/one", "f=xml", common.GeoJSON, 400},
+					{"GET", "metadata/items", "", common.GeoJSON, 404},
+					{"GET", "metadata/items", "", "text/plain", missing},
+				} {
+					lookups = 0
+					in := api.Input{Method: tc.method, EscapedPath: "/ogc/collections/" + tc.path, RawQuery: tc.query, Accept: tc.accept}
+					status, _, headers := read(t, e, in)
+					wantLookups := 0
+					if dynamic && (tc.want == 200 || tc.want == 404) {
+						wantLookups = 1
+					}
+					if status != tc.want || lookups != wantLookups {
+						t.Fatalf("%+v: got %d and %d lookups, want %d and %d", tc, status, lookups, tc.want, wantLookups)
+					}
+					if status == 200 && (headers["Content-Type"] != common.GeoJSON || headers["Vary"] != "Accept") {
+						t.Fatalf("%+v: headers %v", tc, headers)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestFeatureNegotiationAllocations(t *testing.T) {
+	// Subtract each route's empty-Accept cost to isolate negotiation from
+	// resolving the collection and encoding its features.
+	extra := func(dynamic bool, path string) float64 {
+		e := engine(t, featureNegotiationCatalog(dynamic), 1)
+		in := api.Input{Method: "GET", EscapedPath: path}
+		allocs := func(accept string) float64 {
+			in.Accept = accept
+			return testing.AllocsPerRun(50, func() {
+				if status, _, _ := read(t, e, in); status != 200 {
+					t.Fatal(status)
+				}
+			})
+		}
+		return allocs("text/plain, application/json, application/geo+json") - allocs("")
+	}
+	for _, path := range []string{"/ogc/collections/roads/items", "/ogc/collections/roads/items/one"} {
+		static, dynamic := extra(false, path), extra(true, path)
+		// Allow some allocator noise while catching a second full parse.
+		if dynamic > static*1.5+1 {
+			t.Errorf("%s: Accept added %.1f allocations for resolved features and %.1f for static features", path, dynamic, static)
+		}
+	}
+}
+
+func BenchmarkFeatureNegotiation(b *testing.B) {
+	for _, dynamic := range []bool{false, true} {
+		e := engine(b, featureNegotiationCatalog(dynamic), 1)
+		for _, path := range []string{"items", "items/one"} {
+			for _, tc := range []struct{ name, accept string }{
+				{"empty", ""},
+				{"simple", common.GeoJSON},
+				{"multiple", "text/plain, application/json, application/geo+json"},
+			} {
+				b.Run(fmt.Sprintf("dynamic=%t/%s/%s", dynamic, path, tc.name), func(b *testing.B) {
+					in := api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/" + path, Accept: tc.accept}
+					b.ReportAllocs()
+					for b.Loop() {
+						if status, _, _ := read(b, e, in); status != 200 {
+							b.Fatal(status)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func BenchmarkFeatureItemQueryables(b *testing.B) {
+	for _, size := range []int{1, 4096} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			e := itemEngine(b, size)
+			in := api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items/one"}
+			b.ReportAllocs()
+			for b.Loop() {
+				if status, _, _ := read(b, e, in); status != 200 {
+					b.Fatal(status)
+				}
+			}
+		})
+	}
+}
+
+func featureNegotiationCatalog(dynamic bool) api.Catalog {
+	c := directoryCatalog(directoryProvider{}, "roads", "metadata")
+	c.Collections[1].Features = nil
+	if dynamic {
+		collections := c.Collections
+		c.Collections = nil
+		c.ResolveCollection = func(_ context.Context, _, id string) (api.Collection, error) {
+			for _, collection := range collections {
+				if collection.Metadata.ID == id {
+					return collection, nil
+				}
+			}
+			return api.Collection{}, common.ErrNotFound
+		}
+	}
+	return c
+}
+
+func itemEngine(t testing.TB, fields int) *api.Engine {
+	t.Helper()
+	c := filterCatalog(&memoryFeatures{})
+	q := map[string]features.Queryable{"name": {Type: cql2.String}}
+	for i := 1; i < fields; i++ {
+		q[fmt.Sprintf("field%d", i)] = features.Queryable{Type: cql2.String}
+	}
+	c.Collections[0].Features.Options.Filter = &features.FilterOptions{Queryables: q}
+	return engine(t, c, 1)
+}
+
 type rejectingFilterReader struct {
 	failure  error
 	requests chan features.Request
@@ -926,6 +1177,7 @@ type crsFeatureReader struct {
 	badCRS      bool
 	reportedCRS common.CRS
 	geometry    json.RawMessage
+	bbox        []float64
 }
 
 type crsFeatureCursor struct {
@@ -951,6 +1203,7 @@ func (r *crsFeatureReader) Item(_ context.Context, request features.Request) (fe
 	r.requests = append(r.requests, request)
 	r.mu.Unlock()
 	feature := knownCRSFeature(request.Query.OutputCRS)
+	feature.BBox = r.bbox
 	if r.badCRS {
 		feature.CRS = r.reportedCRS
 	}

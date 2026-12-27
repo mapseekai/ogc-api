@@ -23,6 +23,15 @@ func TestOutputGeometryUsesDeclaredCRS(t *testing.T) {
 		{common.CRS84h, `{"type":"Point","coordinates":[120,45,123]}`, nil, true},
 		{common.CRS84, `{"type":"Point","coordinates":[120,45,123]}`, nil, false},
 		{common.CRS84, `{"type":"Point","coordinates":[120,45]}`, []float64{40, 1, 30, 2}, true},
+		{common.CRS84, `{"type":"Point","coordinates":[1,2],"bbox":[0,0,3,4]}`, nil, true},
+		{common.CRS84, `{"type":"Point","coordinates":[1,2],"bbox":null}`, nil, false},
+		{common.CRS84, `{"type":"Point","coordinates":[1,2],"bbox":[null,0,3,4]}`, nil, false},
+		{common.CRS84, `{"type":"Point","coordinates":[1,2],"bbox":null,"BBOX":[0,0,3,4]}`, nil, false},
+		{common.CRS84, `{"type":"Point","coordinates":[1,2],"bbox":[0,0,3,4],"BBOX":null}`, nil, true},
+		{common.CRS84, `{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2],"bbox":null}],"GEOMETRIES":[]}`, nil, false},
+		{common.CRS84, `{"type":"Point","coordinates":[1,2],"bbox":null,"bbox":[0,0,3,4]}`, nil, false},
+		{common.CRS84, `{"type":"Point","coordinates":[1,2],"geometries":42}`, nil, false},
+		{common.CRS84, `{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2],"bbox":null}],"geometries":[]}`, nil, false},
 		{testEPSG3857, `{"type":"Point","coordinates":[1,2]}`, []float64{2, 0, 1, 1}, false},
 		{testEPSG3857, `{"type":"Point","coordinates":[1,2],"bbox":[2,0,1,1]}`, nil, false},
 		{testEPSG3857, `{"type":"LineString","coordinates":[[1000000,2000000],[3000000,4000000]]}`, nil, true},
@@ -56,6 +65,13 @@ func TestOutputGeometryUsesDeclaredCRS(t *testing.T) {
 				t.Fatal("invented deprecated GeoJSON crs member", string(data))
 			}
 		})
+	}
+}
+
+func TestGeometryWithoutDeclaredCRSRemainsOpaque(t *testing.T) {
+	feature := features.Feature{Geometry: json.RawMessage(`{"type":"Point","coordinates":[1,2],"bbox":null}`)}
+	if _, err := features.EncodeFeature(feature, 4096); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -49,6 +49,57 @@ func TestResourceMetadataDoesNotAdvertiseUnavailableFixedStyle(t *testing.T) {
 	}
 }
 
+func TestFeatureInfoResourceTileFormat(t *testing.T) {
+	_, catalog := demo.Catalogs()
+	jpeg := catalog.Layers["world"]
+	jpeg.Formats = []string{"image/jpeg"}
+	catalog.Layers["photo"] = jpeg
+	for _, tc := range []struct {
+		name, format, query string
+	}{
+		{"omitted", "", ""},
+		{"fixed", "image/jpeg", ""},
+		{"query", "", "FORMAT=image%2Fjpeg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixed := map[string]string{"INFOFORMAT": "application/json"}
+			if tc.format != "" {
+				fixed["FORMAT"] = tc.format
+			}
+			template := wmts.Template{
+				Pattern:   "/info/{Layer}/{Style}/{TileMatrixSet}/{TileMatrix}/{TileRow}/{TileCol}/{J}/{I}.json",
+				Operation: owscore.GetFeatureInfo, Fixed: fixed, FixedQuery: tc.query,
+			}
+			router, err := wmts.NewRouter([]wmts.Template{template}, owscore.Limits{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"world", "photo"} {
+				want := id == "photo" || tc.format == "" && tc.query == ""
+				resources := router.Resources(id, catalog, "https://example.test", true)
+				if want && len(resources) != 1 || !want && len(resources) != 0 {
+					t.Errorf("%s advertised %+v, want available=%t", id, resources, want)
+				}
+				path := "/info/" + id + "/default/local/L00/0/0/0/0.json"
+				if len(resources) == 1 {
+					expand := strings.NewReplacer("{Style}", "default", "{TileMatrixSet}", "local", "{TileMatrix}", "L00", "{TileRow}", "0", "{TileCol}", "0", "{J}", "0", "{I}", "0")
+					location, query, _ := strings.Cut(expand.Replace(resources[0].Template), "?")
+					if location != "https://example.test"+path || query != tc.query || resources[0].Format != "application/json" {
+						t.Fatal(resources[0])
+					}
+				}
+				req, err := router.Match(path, tc.query)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := catalog.ValidateInfo(t.Context(), req.FeatureInfo); (err == nil) != want {
+					t.Errorf("%s validation %v, want available=%t", id, err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestFixedResourcesUseCatalogMatrixLimits(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

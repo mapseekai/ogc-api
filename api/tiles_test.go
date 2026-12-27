@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,26 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 	"github.com/mapseekai/ogc-api/tiles"
 )
+
+func TestTileRequiredEmptyMediaParameter(t *testing.T) {
+	const selected = `image/png;profile=""`
+	for _, tc := range []struct {
+		media  string
+		status int
+	}{{"image/png", 500}, {selected, 200}, {selected + ";extra=yes", 200}} {
+		t.Run(tc.media, func(t *testing.T) {
+			closed := 0
+			c := catalog(&memoryFeatures{}, tiles.ReaderFunc(func(context.Context, tiles.Request) (response.Payload, error) {
+				return response.Stream(tc.media, &closeCountingBody{Reader: strings.NewReader("x"), closed: &closed}, 1), nil
+			}))
+			c.Collections[0].Tiles[0].Formats = []string{selected}
+			status, body, _ := read(t, engine(t, c, 1), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/tiles/local/L00/0/0", Accept: selected})
+			if status != tc.status || closed != 1 {
+				t.Fatal(status, string(body), closed)
+			}
+		})
+	}
+}
 
 func TestTileConditionalResults(t *testing.T) {
 	for _, tc := range []struct {
@@ -68,7 +89,9 @@ func TestTileConditionalResults(t *testing.T) {
 			}
 			if status < 400 {
 				for _, vary := range []string{"Authorization", "X-API-Key", "Accept", "Accept-Encoding"} {
-					if !strings.Contains(headers["Vary"], vary) {
+					if !slices.ContainsFunc(strings.Split(headers["Vary"], ","), func(token string) bool {
+						return strings.EqualFold(strings.TrimSpace(token), vary)
+					}) {
 						t.Fatal("lost Vary", headers)
 					}
 				}
@@ -112,6 +135,10 @@ func BenchmarkTileParallel(b *testing.B) {
 			n, err := io.Copy(io.Discard, plan.Body)
 			if finish := plan.Finish(n, err); finish != nil {
 				b.Error(finish)
+				return
+			}
+			if plan.Status != 200 || plan.ProtocolError != nil {
+				b.Errorf("status %d, protocol error %v", plan.Status, plan.ProtocolError)
 				return
 			}
 		}

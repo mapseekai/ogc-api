@@ -30,7 +30,13 @@ func EncodeException(err error, policy exception.Policy) *response.Plan {
 
 func exceptionPlan(status int, err error, policy exception.Policy) *response.Plan {
 	e := owscore.PublicError(err)
-	code, defaultStatus := classifyException(e)
+	// A joined cleanup timeout belongs in diagnostics. Only the primary
+	// protocol error and its own cause determine the response status.
+	var primary *owscore.Error
+	if !errors.As(err, &primary) || primary == nil {
+		primary = e
+	}
+	code, defaultStatus := classifyException(primary)
 	if status == 0 {
 		status = defaultStatus
 	}

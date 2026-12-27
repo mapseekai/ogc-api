@@ -106,7 +106,7 @@ func (p Payload) ValidateResult(expected string) error {
 				return fmt.Errorf("provider content type does not match requested format")
 			}
 			for k, v := range requestedParams {
-				if params[k] != v {
+				if got, ok := params[k]; !ok || got != v {
 					return fmt.Errorf("provider content-type parameter %s does not match", k)
 				}
 			}

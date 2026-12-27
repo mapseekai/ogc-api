@@ -16,10 +16,89 @@ import (
 
 	"github.com/mapseekai/ogc-api/api"
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/maps"
 	"github.com/mapseekai/ogc-api/processes"
 	"github.com/mapseekai/ogc-api/response"
 	"github.com/mapseekai/ogc-api/tiles"
 )
+
+func TestMethodErrorNegotiation(t *testing.T) {
+	jobs := &jobService{}
+	service := echoProcess()
+	service.Submitter = jobs
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Processes = []processes.Service{service}
+	c.Jobs = &processes.Jobs{Reader: jobs, Lister: jobs, Dismisser: jobs}
+	c.Map = &maps.Service{Formats: []string{"image/png"}, Renderer: maps.RendererFunc(func(context.Context, maps.Request) (maps.Result, error) {
+		t.Fatal("unexpected renderer call")
+		return maps.Result{}, nil
+	})}
+	c.Collections[0].Map = c.Map
+	static := mustDirectorySnapshot(t, c)
+	paged := mustDirectorySnapshot(t, directoryCatalog(directoryProvider{}, "roads"))
+	dynamic := directoryCatalog(directoryProvider{})
+	dynamic.ResolveCollection = func(context.Context, string, string) (api.Collection, error) {
+		t.Fatal("unexpected resolver call")
+		return api.Collection{}, nil
+	}
+	resolved := mustDirectorySnapshot(t, dynamic)
+	for _, tc := range []struct {
+		accept, media string
+		custom        bool
+	}{
+		{common.JSON, common.JSON, false},
+		{common.ProblemJSON, common.ProblemJSON, false},
+		{"text/html", common.ProblemJSON, false},
+		{common.JSON, common.ProblemJSON, true},
+	} {
+		for _, route := range []struct {
+			snapshot    *api.Snapshot
+			path, allow string
+		}{
+			{static, "/collections", "GET, HEAD"},
+			{static, "/collections/roads/items", "GET, HEAD"},
+			{static, "/map", "GET, HEAD"},
+			{static, "/processes?limit=1", "GET, HEAD"},
+			{static, "/processes/echo/execution", "POST"},
+			{static, "/jobs", "GET, HEAD"},
+			{static, "/jobs/one", "GET, HEAD, DELETE"},
+			{static, "/jobs/one/results", "GET, HEAD"},
+			{paged, "/collections", "GET, HEAD"},
+			{paged, "/collections/roads", "GET, HEAD"},
+			{resolved, "/collections/roads/items", "GET, HEAD"},
+		} {
+			t.Run(fmt.Sprintf("%s/%s/custom=%t", route.path, tc.accept, tc.custom), func(t *testing.T) {
+				cfg := api.Config{Catalog: api.Static(route.snapshot)}
+				if tc.custom {
+					cfg.CustomizeProblem = func(p common.Problem) common.Problem {
+						p.Title = "custom title"
+						return p
+					}
+				}
+				e, err := api.New(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resource, query, _ := strings.Cut(route.path, "?")
+				p, err := e.Handle(t.Context(), api.Input{Method: "PUT", EscapedPath: "/ogc" + resource, RawQuery: query, Accept: tc.accept})
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(p.Body)
+				if finish := p.Finish(int64(len(body)), err); err != nil || finish != nil {
+					t.Fatal(err, finish)
+				}
+				var problem common.Problem
+				var diagnostic *common.Error
+				if p.Status != 405 || p.Headers["Allow"] != route.allow || p.Headers["Vary"] != "Accept" || p.Headers["Content-Type"] != tc.media ||
+					!errors.As(p.ProtocolError, &diagnostic) || diagnostic.Code != "MethodNotAllowed" ||
+					json.Unmarshal(body, &problem) != nil || problem.Status != 405 || (problem.Title == "custom title") != tc.custom {
+					t.Fatal(p.Status, p.Headers, p.ProtocolError, string(body))
+				}
+			})
+		}
+	}
+}
 
 func TestDecodedQueryMatchesRawItems(t *testing.T) {
 	reader := &crsFeatureReader{}
@@ -652,6 +731,10 @@ func BenchmarkMetadataParallel(b *testing.B) {
 			n, err := io.Copy(io.Discard, plan.Body)
 			if finish := plan.Finish(n, err); finish != nil {
 				b.Error(finish)
+				return
+			}
+			if plan.Status != 200 || plan.ProtocolError != nil {
+				b.Errorf("status %d, protocol error %v", plan.Status, plan.ProtocolError)
 				return
 			}
 		}

@@ -14,6 +14,34 @@ import (
 	"github.com/mapseekai/ogc-api/wcs"
 )
 
+func TestExceptionDeadlineCause(t *testing.T) {
+	public := owscore.Fail(owscore.Internal, "", "internal")
+	original := wcs.EncodeException(public, exception.Policy{})
+	want := string(readPlan(t, original))
+	if original.Status != 500 {
+		t.Fatal(original.Status)
+	}
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"cleanup", errors.Join(public, context.DeadlineExceeded), 500},
+		{"timeout", context.DeadlineExceeded, 504},
+		{"domain timeout", &owscore.Error{Kind: owscore.Internal, Message: "internal", Cause: context.DeadlineExceeded}, 504},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := wcs.EncodeException(tc.err, exception.Policy{})
+			body := string(readPlan(t, p))
+			timeout := errors.Is(p.ProtocolError, context.DeadlineExceeded)
+			t.Logf("status=%d timeout=%t xml=%s", p.Status, timeout, body)
+			if p.Status != tc.status || !timeout || tc.status == 500 && (body != want || !errors.Is(p.ProtocolError, public)) {
+				t.Fatal(p.Status, timeout, body)
+			}
+		})
+	}
+}
+
 func TestCustomCoverageException(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("private cloud trace")

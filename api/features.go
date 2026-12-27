@@ -15,18 +15,13 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 )
 
-func (e *Engine) featureResponse(ctx context.Context, input Input, snapshot *Snapshot, collection collectionBinding, parts []string, values common.Query) (plan *response.Plan, operation string, resultErr error) {
+func (e *Engine) featureResponse(ctx context.Context, snapshot *Snapshot, collection collectionBinding, parts []string, values common.Query) (plan *response.Plan, operation string, resultErr error) {
 	operation = "features.items"
-	if collection.features == nil {
-		return nil, operation, common.ErrNotFound
-	}
-	if _, err := e.negotiate(input.Accept, values["f"], []string{common.GeoJSON}); err != nil {
-		return nil, operation, err
-	}
 	request := features.Request{CollectionID: strings.Clone(parts[1])}
 	if len(parts) == 4 {
 		operation = "features.item"
-		query, err := features.ParseItemQuery(values, collection.features.Options)
+		// Publication validated the full policy. An item has no collection filters.
+		query, err := features.ParseItemQuery(values, features.Options{CRS: collection.features.Options.CRS})
 		if err != nil {
 			return nil, operation, err
 		}
@@ -42,10 +37,14 @@ func (e *Engine) featureResponse(ctx context.Context, input Input, snapshot *Sna
 		if len(feature.Links) > e.config.Limits.MaxFeatureBytes/len(`{"href":"","rel":""}`) {
 			return nil, operation, features.ErrFeatureTooLarge
 		}
-		feature.Links = append(feature.Links, common.Link{Href: featureSelfURL(snapshot, parts, values), Rel: "self", Type: common.GeoJSON}, snapshot.link(canonicalPath(parts[:2]), "collection", common.JSON))
-		data, err := features.EncodeFeature(feature, e.config.Limits.MaxFeatureBytes)
+		self, err := e.config.Limits.featureSelfLink(snapshot, parts, values)
 		if err != nil {
 			return nil, operation, err
+		}
+		feature.Links = append(feature.Links, self, snapshot.link(canonicalPath(parts[:2]), "collection", common.JSON))
+		data, err := features.EncodeFeature(feature, e.config.Limits.MaxFeatureBytes)
+		if err != nil {
+			return nil, operation, invalidProviderResult(err)
 		}
 		plan = response.New(200, response.Bytes(common.GeoJSON, data))
 		if collection.features.Options.CRS != nil {
@@ -131,16 +130,12 @@ func (e *Engine) featureResponse(ctx context.Context, input Input, snapshot *Sna
 	return plan, operation, err
 }
 
-func featureSelfURL(snapshot *Snapshot, parts []string, values common.Query) string {
-	self := snapshot.baseURL + canonicalPath(parts)
+func (l Limits) featureSelfLink(snapshot *Snapshot, parts []string, values common.Query) (common.Link, error) {
 	encoded := make(url.Values, len(values))
 	for name, value := range values {
 		encoded.Set(name, value)
 	}
-	if query := encoded.Encode(); query != "" {
-		self += "?" + query
-	}
-	return self
+	return l.pageLink(snapshot.baseURL+canonicalPath(parts), "self", common.GeoJSON, encoded)
 }
 
 func prepareFeatureCRS(metadata *common.Collection, options features.Options) error {

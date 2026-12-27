@@ -157,10 +157,13 @@ func PNGStream(body io.ReadCloser, size int64) response.Payload {
 
 | 事件 | 含义 |
 | --- | --- |
-| `start` | 请求进入引擎 |
+| `reject` | 并发配额已满，请求被拒绝 |
+| `start` | 请求已取得并发配额 |
 | `business` | 内容回调完成 |
 | `handoff` | 响应计划交付接入层 |
 | `finish` | 服务端传输和资源清理结束 |
+
+正常执行一次内容回调并发送响应时，事件依次为 `start`、`business`、`handoff`、`finish`。如果唯一的并发配额仍由第一份计划占用，第二个请求只触发 `reject`。宿主仍须对每份收到的计划调用 `Finish`，包括被拒请求的计划。
 
 Observer 实现必须并发安全且及时返回。`ProtocolError` 保存协议结果，`Error` 记录处理和传输错误，`BytesRead` 记录从响应体读取的字节数。外部钩子发生 panic 时，引擎会先释放自身仍持有的 Payload，再将异常传播给宿主。已交付的 Plan 由接入层负责清理。
 

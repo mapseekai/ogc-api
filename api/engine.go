@@ -161,7 +161,7 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 		}
 		if snapshot.resolve != nil && (isCollectionResource(parts) || isCollectionDocument(parts)) {
 			if input.Method != "GET" && input.Method != "HEAD" {
-				return e.methodPlan("GET, HEAD"), "collection", nil
+				return e.methodPlan(input.Accept, "GET, HEAD", "collection")
 			}
 			if isCollectionDocument(parts) {
 				if err := values.Only("f"); err != nil {
@@ -189,16 +189,19 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 		}
 	}
 	if doc, ok := snapshot.documents[path]; ok {
+		if input.Method != "GET" && input.Method != "HEAD" {
+			return e.methodPlan(input.Accept, "GET, HEAD", "metadata")
+		}
 		if resolved {
 			doc.etag = scopedETag(input, values, doc.data)
 		}
-		plan, err := e.metadataResponse(input, values, snapshot, doc)
+		plan, err := e.metadataResponse(input, values, snapshot, path, doc)
 		return plan, "metadata", err
 	}
 	switch {
 	case path == "/map" && snapshot.portrayal != nil:
 		if input.Method != "GET" && input.Method != "HEAD" {
-			return e.methodPlan("GET, HEAD"), "maps.map", nil
+			return e.methodPlan(input.Accept, "GET, HEAD", "maps.map")
 		}
 		return e.mapResponse(ctx, input, snapshot, "", values)
 	case len(parts) == 3 && parts[0] == "processes" && parts[2] == "execution":
@@ -213,13 +216,22 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 			return nil, "collection", common.ErrNotFound
 		}
 		if input.Method != "GET" && input.Method != "HEAD" {
-			return e.methodPlan("GET, HEAD"), "collection", nil
+			return e.methodPlan(input.Accept, "GET, HEAD", "collection")
 		}
 		switch parts[2] {
 		case "map":
 			return e.mapResponse(ctx, input, snapshot, parts[1], values)
 		case "items":
-			return e.featureResponse(ctx, input, snapshot, collection, parts, values)
+			if collection.features == nil {
+				return nil, "features.items", common.ErrNotFound
+			}
+			// Dynamic item routes already negotiated GeoJSON before resolving the collection.
+			if !resolved {
+				if _, err := e.negotiate(input.Accept, values["f"], []string{common.GeoJSON}); err != nil {
+					return nil, "features.items", err
+				}
+			}
+			return e.featureResponse(ctx, snapshot, collection, parts, values)
 		case "tiles":
 			return e.tileResponse(ctx, input, collection, parts, values)
 		case "coverage":
@@ -260,10 +272,7 @@ func isCollectionResource(parts []string) bool {
 	return false
 }
 
-func (e *Engine) metadataResponse(input Input, values common.Query, snapshot *Snapshot, doc document) (*response.Plan, error) {
-	if input.Method != "GET" && input.Method != "HEAD" {
-		return e.methodPlan("GET, HEAD"), nil
-	}
+func (e *Engine) metadataResponse(input Input, values common.Query, snapshot *Snapshot, path string, doc document) (*response.Plan, error) {
 	if err := values.Only("f"); err != nil {
 		return nil, err
 	}
@@ -274,6 +283,20 @@ func (e *Engine) metadataResponse(input Input, values common.Query, snapshot *Sn
 	media, err := e.negotiate(input.Accept, values["f"], offered)
 	if err != nil {
 		return nil, err
+	}
+	if path == "/processes" && values["f"] != "" {
+		link, err := e.config.Limits.pageLink(snapshot.baseURL+path, "self", common.JSON, url.Values{"f": {values["f"]}})
+		if err != nil {
+			return nil, err
+		}
+		data, err := jsonutil.Marshal(processDirectory{
+			Processes: snapshot.processSummaries(snapshot.processIDs),
+			Links:     []common.Link{link},
+		}, e.config.Limits.MaxDocumentBytes)
+		if err != nil {
+			return nil, err
+		}
+		doc = jsonDocument(data)
 	}
 	payload := response.Bytes(media, doc.data)
 	payload.Cache.ETag = doc.etag
@@ -359,18 +382,13 @@ func (e *Engine) errorPlan(err error, accept string) (*response.Plan, error) {
 	return plan, nil
 }
 
-func (e *Engine) methodPlan(allow string) *response.Plan {
-	if e.config.CustomizeProblem != nil {
-		plan, err := e.errorPlan(&common.Error{Status: 405, Code: "MethodNotAllowed", Description: "Method is not available"}, "")
-		if err == nil {
-			plan.Headers["Allow"] = allow
-			return plan
-		}
+func (e *Engine) methodPlan(accept, allow, operation string) (*response.Plan, string, error) {
+	plan, err := e.errorPlan(&common.Error{Status: 405, Code: "MethodNotAllowed", Description: "Method is not available"}, accept)
+	if err != nil {
+		return nil, operation, err
 	}
-
-	plan := response.New(405, response.Bytes(common.ProblemJSON, []byte(`{"type":"about:blank","title":"Method Not Allowed","status":405,"code":"MethodNotAllowed","description":"Method is not available"}`)))
 	plan.Headers["Allow"] = allow
-	return plan
+	return plan, operation, nil
 }
 
 func payloadPlan(payload response.Payload, expected string) (*response.Plan, error) {
