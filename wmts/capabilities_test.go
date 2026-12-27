@@ -14,6 +14,27 @@ import (
 	"github.com/mapseekai/ogc-api/wmts"
 )
 
+func TestRESTPublicationBase(t *testing.T) {
+	cfg, err := demo.Config("https://example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := wmts.NewRouter(cfg.RESTTemplates, owscore.Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, catalog := demo.Catalogs()
+	for _, suffix := range []string{"?", "#", "?fixed=one", "#fragment", "%3F%23", ""} {
+		base := "https://example.test/root" + suffix
+		valid := !strings.ContainsAny(suffix, "?#")
+		data, err := wmts.EncodeCapabilities(catalog, wmts.CapabilitiesOptions{Endpoint: cfg.WMTSURL, PublicBaseURL: base, Router: router})
+		resources := router.Resources("world", catalog, base, false)
+		if (err == nil) != valid || (len(resources) > 0) != valid || valid && !bytes.Contains(data, []byte(base+"/tiles/")) {
+			t.Errorf("base=%q err=%v resources=%v", base, err, resources)
+		}
+	}
+}
+
 func TestFixedResourceQuery(t *testing.T) {
 	_, tiles := demo.Catalogs()
 	tpl := wmts.Template{Pattern: "/tiles/{Layer}/{TileMatrixSet}/{TileMatrix}/{TileRow}/{TileCol}.png", Operation: owscore.GetTile, Fixed: map[string]string{"FORMAT": "image/png", "STYLE": "default"}, FixedQuery: "style=default&rev=42&label=雪%25%26"}

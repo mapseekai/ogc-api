@@ -23,6 +23,7 @@ import (
 )
 
 func TestMethodErrorNegotiation(t *testing.T) {
+	var unexpected string
 	jobs := &jobService{}
 	service := echoProcess()
 	service.Submitter = jobs
@@ -30,7 +31,7 @@ func TestMethodErrorNegotiation(t *testing.T) {
 	c.Processes = []processes.Service{service}
 	c.Jobs = &processes.Jobs{Reader: jobs, Lister: jobs, Dismisser: jobs}
 	c.Map = &maps.Service{Formats: []string{"image/png"}, Renderer: maps.RendererFunc(func(context.Context, maps.Request) (maps.Result, error) {
-		t.Fatal("unexpected renderer call")
+		unexpected = "renderer"
 		return maps.Result{}, nil
 	})}
 	c.Collections[0].Map = c.Map
@@ -38,7 +39,7 @@ func TestMethodErrorNegotiation(t *testing.T) {
 	paged := mustDirectorySnapshot(t, directoryCatalog(directoryProvider{}, "roads"))
 	dynamic := directoryCatalog(directoryProvider{})
 	dynamic.ResolveCollection = func(context.Context, string, string) (api.Collection, error) {
-		t.Fatal("unexpected resolver call")
+		unexpected = "resolver"
 		return api.Collection{}, nil
 	}
 	resolved := mustDirectorySnapshot(t, dynamic)
@@ -69,6 +70,12 @@ func TestMethodErrorNegotiation(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("%s/%s/custom=%t", route.path, tc.accept, tc.custom), func(t *testing.T) {
 				cfg := api.Config{Catalog: api.Static(route.snapshot)}
+				defer func() {
+					if unexpected != "" {
+						t.Errorf("unexpected %s call", unexpected)
+						unexpected = ""
+					}
+				}()
 				if tc.custom {
 					cfg.CustomizeProblem = func(p common.Problem) common.Problem {
 						p.Title = "custom title"
@@ -284,6 +291,44 @@ func TestReadRevalidationDoesNotRunAfterProcessExecution(t *testing.T) {
 	status, _, _ = read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/processes/echo"})
 	if status != 403 || checks != 1 {
 		t.Fatal(status, checks)
+	}
+}
+
+func TestStaticDocumentPathAliases(t *testing.T) {
+	for _, tc := range []struct {
+		id      string
+		aliases []string
+	}{
+		{"a,b", []string{"a%2Cb", "a%2cb", "a,b"}},
+		{"a;b", []string{"a%3Bb", "a;b"}},
+		{"a/b", []string{"a%2Fb", "a%2fb"}},
+		{"a%2Fb", []string{"a%252Fb"}},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			c.Collections[0].Metadata.ID = tc.id
+			e := engine(t, c, 1)
+			var etag, document string
+			for _, id := range tc.aliases {
+				for _, method := range []string{"GET", "HEAD"} {
+					in := api.Input{Method: method, EscapedPath: "/ogc/collections/" + id}
+					status, body, headers := read(t, e, in)
+					if etag == "" {
+						etag, document = headers["ETag"], string(body)
+					}
+					if status != 200 || etag == "" || headers["ETag"] != etag || document == "" ||
+						headers["Content-Length"] != fmt.Sprint(len(document)) || method == "GET" && string(body) != document {
+						t.Errorf("%s %s: status=%d headers=%v body=%s", method, id, status, headers, body)
+					}
+				}
+			}
+			for _, id := range []string{"a/b", "a%ZZb", "%2e%2e"} {
+				status, _, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/" + id})
+				if status != 400 && status != 404 {
+					t.Errorf("unexpected match for %q: %d", id, status)
+				}
+			}
+		})
 	}
 }
 

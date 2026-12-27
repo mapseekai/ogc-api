@@ -16,6 +16,38 @@ import (
 
 const geoRoads = getRoads + "&OUTPUTFORMAT=application%2Fgeo%2Bjson"
 
+func TestRawGeoJSONRingClosure(t *testing.T) {
+	for _, tc := range []struct {
+		last   string
+		z      bool
+		status int
+	}{
+		{"1", false, 200}, {"1.0", false, 200}, {"10e-1", false, 200}, {"1.0000000000000001", false, 500}, {"1.01", false, 500},
+		{"10e-1", true, 200}, {"1.0000000000000001", true, 500},
+	} {
+		t.Run(tc.last, func(t *testing.T) {
+			raw := `{"type":"MultiPolygon","coordinates":[[[[0,0],[5,0],[5,5],[0,0]],[[1,1],[2,1],[2,2],[` + tc.last + `,1]]]]}`
+			if tc.z {
+				raw = `{"type":"Polygon","coordinates":[[[1,1,1],[2,1,0],[2,2,0],[1,1,` + tc.last + `]]]}`
+			}
+			cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+				return wfs.Page{NumberMatched: 1, Features: []wfs.Feature{rawFeature("42", "42", raw, "{}")}}, nil
+			})
+			cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{AllowMixedDimensions: tc.z}
+			engine, err := wfs.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, _ := request(t, engine, wfs.Input{Method: "GET", RawQuery: geoRoads}, tc.status)
+			if tc.status == 200 {
+				assertContains(t, data, raw)
+			} else {
+				assertContains(t, data, "NoApplicableCode")
+			}
+		})
+	}
+}
+
 func TestRawGeoJSON(t *testing.T) {
 	items := []wfs.Feature{
 		rawFeature("42", "roads.42", `{"type":"Point","coordinates":[1,2]}`, `{"grade":9007199254740993}`),
@@ -432,6 +464,52 @@ func TestRawGeoJSONNumericID(t *testing.T) {
 	}
 	data, _ := request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, 200)
 	assertContains(t, data, raw)
+}
+
+func TestGeoJSONGeometryBounds(t *testing.T) {
+	const point = `{"type":"Point","coordinates":[1,2],"bbox":[0,0,2,3]}`
+	const wrong = `{"type":"Point","coordinates":[1,2],"bbox":[0,0,0,2,3,4]}`
+	for _, tc := range []struct {
+		name, geometry  string
+		preserve, mixed bool
+		status          int
+	}{
+		{"point", point, false, false, 200},
+		{"point dimensions", wrong, false, false, 500},
+		{"preserved", point, true, false, 200},
+		{"preserved dimensions", wrong, true, false, 500},
+		{"mixed mismatch", wrong, false, true, 500},
+		{"mixed 3D", `{"type":"Point","coordinates":[1,2,3],"bbox":[0,0,0,2,3,4]}`, false, true, 200},
+		{"mixed 3D wrong bbox", `{"type":"Point","coordinates":[1,2,3],"bbox":[0,0,2,3]}`, false, true, 500},
+		{"child", `{"type":"GeometryCollection","geometries":[` + wrong + `]}`, false, false, 500},
+		{"mixed 3D child", `{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2,3],"bbox":[0,0,0,2,3,4]}],"bbox":[0,0,0,2,3,4]}`, false, true, 200},
+		{"mixed 3D child mismatch", `{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2,3],"bbox":[0,0,2,3]}]}`, false, true, 500},
+		{"collection", `{"type":"GeometryCollection","geometries":[` + point + `],"bbox":[0,0,2,91]}`, false, false, 500},
+		{"date line", `{"type":"Point","coordinates":[175,2],"bbox":[170,0,-170,3]}`, false, false, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := rawFeature("42", "42", tc.geometry, "{}")
+			cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
+				return wfs.Page{NumberMatched: 1, Features: []wfs.Feature{item}}, nil
+			})
+			if tc.preserve {
+				cfg.GeoJSON.PreserveFeatures = true
+				item.Geometry = json.RawMessage(tc.geometry)
+			} else {
+				cfg.GeoJSON.RawFeatures = &wfs.RawFeaturePolicy{AllowMixedDimensions: tc.mixed}
+			}
+			e, err := wfs.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, _ := request(t, e, wfs.Input{Method: "GET", RawQuery: geoRoads}, tc.status)
+			if tc.status == 200 {
+				assertContains(t, data, tc.geometry)
+			} else {
+				assertContains(t, data, "NoApplicableCode")
+			}
+		})
+	}
 }
 
 func TestRawGeoJSONValidation(t *testing.T) {

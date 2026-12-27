@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -144,7 +145,11 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 	if err != nil {
 		return nil, "routing", err
 	}
-	if strings.Contains(path, "%") {
+	// Reuse an already canonical path. Literal delimiters such as commas
+	// are valid on the wire but escaped in the document index.
+	if strings.Contains(path, "%") || slices.ContainsFunc(parts, func(part string) bool {
+		return url.PathEscape(part) != part
+	}) {
 		path = canonicalPath(parts)
 	}
 	if path == "/processes" && len(snapshot.processIDs) > 0 {

@@ -63,7 +63,7 @@ func TestFeatureErrorRetainsCleanupDiagnostic(t *testing.T) {
 	closes := 0
 	closeErr := errors.New("cursor cleanup failed")
 	c := catalog(&memoryFeatures{}, tileReader("tile"))
-	c.Collections[0].Features.Reader = failedFeaturePage{closed: &closes, failure: closeErr}
+	c.Collections[0].Features.Reader = failedFeaturePage{closed: &closes, readErr: common.ErrNotFound, failure: closeErr}
 	e := engine(t, c, 1)
 	plan, err := e.Handle(context.Background(), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items"})
 	if err != nil {
@@ -72,6 +72,37 @@ func TestFeatureErrorRetainsCleanupDiagnostic(t *testing.T) {
 	defer testutil.Finish(t, plan)
 	if closes != 1 || plan.Status != 404 || !errors.Is(plan.ProtocolError, closeErr) {
 		t.Fatalf("lost ownership diagnostic: closes=%d status=%d error=%v", closes, plan.Status, plan.ProtocolError)
+	}
+}
+
+func TestFeaturePagePrimaryFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cleanup error
+	}{
+		{"clean", nil},
+		{"sentinel", common.ErrNotFound},
+		{"protocol", common.Invalid("cleanup")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closes := 0
+			primary := fmt.Errorf("private storage: %w", common.ErrUnavailable)
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			c.Collections[0].Features.Reader = failedFeaturePage{closed: &closes, readErr: primary, failure: tc.cleanup}
+			plan, err := engine(t, c, 1).Handle(t.Context(), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer testutil.Finish(t, plan)
+			data, err := io.ReadAll(plan.Body)
+			if err != nil || plan.Status != 503 || plan.Headers["Retry-After"] != "1" ||
+				!strings.Contains(string(data), `"code":"ServerBusy"`) || strings.Contains(string(data), "private") {
+				t.Errorf("status=%d headers=%v body=%s err=%v", plan.Status, plan.Headers, data, err)
+			}
+			if closes != 1 || !errors.Is(plan.ProtocolError, primary) || tc.cleanup != nil && !errors.Is(plan.ProtocolError, tc.cleanup) {
+				t.Errorf("closes=%d diagnostic=%v", closes, plan.ProtocolError)
+			}
+		})
 	}
 }
 
@@ -163,6 +194,7 @@ func TestFeaturePart3InvalidRequestsNeverReachReader(t *testing.T) {
 		"filter=name%20LIKE%20%27a%25%27", "filter=count%3D1&filter-crs=EPSG%3A3857", "filter=%7B&filter-lang=cql2-json",
 		"filter=" + url.QueryEscape(`{"op":"=","args":[{"property":"count"},1],"op":"<>"}`) + "&filter-lang=cql2-json",
 		"filter=" + url.QueryEscape(strings.Repeat("(", 100)+"true"+strings.Repeat(")", 100)),
+		"filter=" + url.QueryEscape("S_INTERSECTS(geom,MULTIPOINT((1 2),(3 4),))"),
 	} {
 		t.Run(raw, func(t *testing.T) {
 			status, body, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items", RawQuery: raw})
@@ -878,7 +910,8 @@ func TestFeatureItemQueryables(t *testing.T) {
 		t.Helper()
 		e := itemEngine(t, size)
 		in := api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items/one"}
-		return testing.AllocsPerRun(20, func() {
+		// Average over enough requests to smooth out random sync.Pool drops under -race.
+		return testing.AllocsPerRun(1000, func() {
 			if status, _, _ := read(t, e, in); status != 200 {
 				t.Fatal(status)
 			}
@@ -1057,11 +1090,12 @@ func (r *rejectingFilterReader) Item(context.Context, features.Request) (feature
 
 type failedFeaturePage struct {
 	closed  *int
+	readErr error
 	failure error
 }
 
 func (p failedFeaturePage) Items(context.Context, features.Request) (features.Page, error) {
-	return features.Page{Items: p}, common.ErrNotFound
+	return features.Page{Items: p}, p.readErr
 }
 
 func (p failedFeaturePage) Item(context.Context, features.Request) (features.Feature, error) {

@@ -162,7 +162,9 @@ func (e *Engine) jobResponse(ctx context.Context, input Input, snapshot *Snapsho
 	}
 	status, err := snapshot.jobs.Reader.Status(ctx, parts[1])
 	if errors.Is(err, common.ErrNotFound) {
-		return nil, operation, processError(404, "no-such-job", "Job is not available")
+		failure := processError(404, "no-such-job", "Job is not available")
+		failure.Cause = err
+		return nil, operation, failure
 	}
 	if err != nil {
 		return nil, operation, err

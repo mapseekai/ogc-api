@@ -563,6 +563,56 @@ func TestDirectoryRequestRetainsPublishedViewAcrossReplacement(t *testing.T) {
 	}
 }
 
+func TestResolvedCollectionValidators(t *testing.T) {
+	c := directoryCatalog(directoryProvider{list: func(context.Context, string, api.CollectionQuery) (api.CollectionPage, error) {
+		return api.CollectionPage{Collections: []common.Collection{{ID: "z"}, {ID: "a"}}}, nil
+	}})
+	var revoked bool
+	c.ResolveCollection = func(_ context.Context, _, id string) (api.Collection, error) {
+		if revoked {
+			return api.Collection{}, common.ErrNotFound
+		}
+		return api.Collection{Metadata: common.Collection{ID: id, Title: strings.Repeat("x", 300)}}, nil
+	}
+	snapshot := mustDirectorySnapshot(t, c)
+	e, err := api.New(api.Config{Catalog: api.Static(snapshot)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := api.Input{Method: "GET", EscapedPath: "/ogc/collections", Scope: "one"}
+	status, data, headers := read(t, e, in)
+	var page directoryDocument
+	if status != 200 || json.Unmarshal(data, &page) != nil || len(page.Collections) != 2 || page.Collections[0].ID != "z" || page.Collections[1].ID != "a" || headers["ETag"] == "" {
+		t.Fatal(status, string(data), headers)
+	}
+	small, err := api.New(api.Config{Catalog: api.Static(snapshot), Limits: api.Limits{MaxDocumentBytes: len(data) - 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := read(t, small, in); status != 500 {
+		t.Fatal("list ignored byte budget", status)
+	}
+	in.EscapedPath += "/z"
+	status, data, headers = read(t, e, in)
+	if status != 200 || headers["ETag"] == "" {
+		t.Fatal(status, headers)
+	}
+	in.IfNoneMatch = headers["ETag"]
+	if status, _, _ := read(t, e, in); status != 304 {
+		t.Fatal(status)
+	}
+	in.Scope = "two"
+	status, other, h := read(t, e, in)
+	if status != 200 || string(other) != string(data) || h["ETag"] == "" || h["ETag"] == in.IfNoneMatch {
+		t.Fatal(status, h)
+	}
+	revoked = true
+	in.Scope = "one"
+	if status, _, _ := read(t, e, in); status != 404 {
+		t.Fatal(status)
+	}
+}
+
 func TestResolvedGroupDiscovery(t *testing.T) {
 	const base = "https://public.example/gis/groups/parent/child"
 	var revoked bool

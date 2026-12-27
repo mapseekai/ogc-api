@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -37,6 +38,115 @@ func TestExceptionDeadlineCause(t *testing.T) {
 			t.Logf("status=%d timeout=%t xml=%s", p.Status, timeout, body)
 			if p.Status != tc.status || !timeout || tc.status == 500 && (body != want || !errors.Is(p.ProtocolError, public)) {
 				t.Fatal(p.Status, timeout, body)
+			}
+		})
+	}
+}
+
+func TestExceptionExplicitStatusSkipsPrivateCause(t *testing.T) {
+	var inner *owscore.Error
+	domain := owscore.Fail(owscore.NotFound, "COVERAGE", "Missing coverage")
+	domain.Cause = inner
+	service := newService(t, func(context.Context, wcs.Window) (response.Payload, error) {
+		return response.Payload{}, domain
+	})
+	policy := exception.Policy{}
+	plan := service.Handle(t.Context(), http.MethodGet, validQuery)
+	for _, p := range []*response.Plan{plan, wcs.EncodeException(domain, policy), wcs.EncodeException(plan.ProtocolError, policy)} {
+		checkException(t, p, 404, "CoverageNotDefined", "COVERAGE")
+	}
+}
+
+func TestExceptionExplicitDomainWithJoinedCause(t *testing.T) {
+	primary := errors.New("private reader")
+	domain := owscore.Fail(owscore.NotFound, "COVERAGE", "Missing coverage")
+	for _, cleanup := range []error{owscore.Invalid("cleanup"), owscore.Fail(domain.Kind, domain.Locator, domain.Message)} {
+		domain.Cause = errors.Join(primary, cleanup)
+		joined := errors.Join(domain, context.DeadlineExceeded)
+		for _, err := range []error{domain, joined, owscore.PublicError(joined)} {
+			plan := wcs.EncodeException(err, exception.Policy{})
+			report := checkException(t, plan, 404, "CoverageNotDefined", "COVERAGE")
+			if !strings.Contains(report, domain.Message) || !errors.Is(plan.ProtocolError, primary) || !errors.Is(plan.ProtocolError, cleanup) {
+				t.Fatalf("report=%s diagnostic=%v", report, plan.ProtocolError)
+			}
+		}
+	}
+}
+
+func TestExceptionReusedDiagnostics(t *testing.T) {
+	invalid := owscore.Invalid("INPUT")
+	for _, joined := range []error{errors.Join(invalid, context.DeadlineExceeded), errors.Join(context.DeadlineExceeded, invalid)} {
+		public := owscore.PublicError(joined)
+		outer := owscore.Fail(owscore.NotFound, "COVERAGE", "Missing coverage")
+		outer.Cause = public.Cause
+		public.Message = "replacement"
+		for _, tc := range []struct {
+			err    *owscore.Error
+			status int
+			code   string
+		}{
+			{outer, 404, "CoverageNotDefined"},
+			{public, 400, "InvalidParameterValue"},
+		} {
+			service := newService(t, func(context.Context, wcs.Window) (response.Payload, error) {
+				return response.Payload{}, tc.err
+			})
+			policy := exception.Policy{}
+			plan := service.Handle(t.Context(), http.MethodGet, validQuery)
+			for _, p := range []*response.Plan{plan, wcs.EncodeException(tc.err, policy), wcs.EncodeException(plan.ProtocolError, policy)} {
+				report := checkException(t, p, tc.status, tc.code, tc.err.Locator)
+				if !strings.Contains(report, tc.err.Message) || !errors.Is(p.ProtocolError, invalid) || !errors.Is(p.ProtocolError, context.DeadlineExceeded) {
+					t.Fatalf("report=%s diagnostic=%v", report, p.ProtocolError)
+				}
+			}
+		}
+	}
+}
+
+func TestExceptionCleanupDeadlineRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		primary, cleanup error
+		status           int
+	}{
+		{"domain", owscore.Fail(owscore.Internal, "", "internal"), context.DeadlineExceeded, 500},
+		{"reader", errors.New("private reader"), context.DeadlineExceeded, 500},
+		{"reader with invalid cleanup", errors.New("private reader"), owscore.Invalid("cleanup"), 500},
+		{"timeout with invalid cleanup", context.DeadlineExceeded, owscore.Invalid("cleanup"), 504},
+		{"reader with cleanup cause", errors.New("private reader"), &owscore.Error{Kind: owscore.Unavailable, Message: "cleanup", Cause: context.DeadlineExceeded}, 500},
+		{"timeout with cleanup cause", context.DeadlineExceeded, &owscore.Error{Kind: owscore.Unavailable, Message: "cleanup", Cause: context.DeadlineExceeded}, 504},
+		{"timeout", context.DeadlineExceeded, errors.New("private cleanup"), 504},
+		{"reader timeout with multiple causes", readerTimeout{errors.Join(errors.New("first"), errors.New("second"))}, owscore.Invalid("cleanup"), 504},
+		{"domain timeout", &owscore.Error{Kind: owscore.Internal, Message: "internal", Cause: context.DeadlineExceeded}, errors.New("private cleanup"), 504},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := &watchedBody{Reader: strings.NewReader("tiff"), closeErr: tc.cleanup}
+			s := newService(t, func(context.Context, wcs.Window) (response.Payload, error) {
+				return response.Stream("image/tiff", body, 4), tc.primary
+			})
+			policy := exception.Policy{}
+			want := checkException(t, wcs.EncodeException(tc.primary, policy), tc.status, "NoApplicableCode", "")
+			plan := s.Handle(t.Context(), http.MethodGet, validQuery)
+			joined := errors.Join(tc.primary, tc.cleanup)
+			for _, path := range []struct {
+				name string
+				plan *response.Plan
+			}{
+				{"service", plan},
+				{"direct", wcs.EncodeException(joined, policy)},
+				{"public", wcs.EncodeException(owscore.PublicError(joined), policy)},
+				{"wrapped public", wcs.EncodeException(fmt.Errorf("wrapped: %w", owscore.PublicError(joined)), policy)},
+				{"repeat", wcs.EncodeException(plan.ProtocolError, policy)},
+			} {
+				t.Run(path.name, func(t *testing.T) {
+					got := checkException(t, path.plan, tc.status, "NoApplicableCode", "")
+					if got != want || !errors.Is(path.plan.ProtocolError, tc.primary) || !errors.Is(path.plan.ProtocolError, tc.cleanup) {
+						t.Errorf("report=%s diagnostic=%v", got, path.plan.ProtocolError)
+					}
+				})
+			}
+			if body.closes != 1 {
+				t.Errorf("closes=%d", body.closes)
 			}
 		})
 	}
@@ -111,6 +221,11 @@ func TestOversizedExceptionIsBounded(t *testing.T) {
 		t.Fatalf("wanted bounded fallback, got %d bytes", len(body))
 	}
 }
+
+type readerTimeout struct{ error }
+
+func (e readerTimeout) Is(target error) bool { return target == context.DeadlineExceeded }
+func (e readerTimeout) Unwrap() error        { return e.error }
 
 func checkException(t testing.TB, plan *response.Plan, status int, code, locator string) string {
 	t.Helper()

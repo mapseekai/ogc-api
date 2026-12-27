@@ -192,8 +192,8 @@ func NewWithOptions(config Config, options Options) (*Engine, error) {
 			return nil, fmt.Errorf("REST base URL: %w", err)
 		}
 		base, _ := url.Parse(config.RESTBaseURL)
-		if base.RawQuery != "" {
-			return nil, fmt.Errorf("REST base URL must not contain a query")
+		if strings.ContainsAny(config.RESTBaseURL, "?#") {
+			return nil, fmt.Errorf("REST base URL must not contain a query or fragment")
 		}
 		e.restPrefix = strings.TrimSuffix(base.EscapedPath(), "/")
 		router, err := wmts.NewRouter(config.RESTTemplates, config.Limits)

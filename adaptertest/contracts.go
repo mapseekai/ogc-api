@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -157,6 +158,7 @@ func testStreams(t *testing.T, start Factory) {
 				t.Fatal(err)
 			}
 			var closes atomic.Int32
+			body := &streamBody{reader: strings.NewReader("streamed tile"), closed: &closes}
 			done := make(chan server.Event, 1)
 			config.Observer = func(event server.Event) {
 				if event.Stage == "finish" {
@@ -164,7 +166,7 @@ func testStreams(t *testing.T, start Factory) {
 				}
 			}
 			config.Handlers.GetTile = func(ctx context.Context, _ *wmts.TileRequest) (response.Payload, error) {
-				body := &streamBody{reader: strings.NewReader("streamed tile"), ctx: ctx, closed: &closes}
+				body.ctx = ctx
 				media := "image/png"
 				if tc.wrongType {
 					media = "text/plain"
@@ -182,9 +184,7 @@ func testStreams(t *testing.T, start Factory) {
 			base := start(t, engine)
 			client := &http.Client{Timeout: 5 * time.Second}
 			result, data := request(t, client, tc.method, base+"/wmts?"+TileQuery)
-			if tc.method == "HEAD" && tc.length < 0 && result.Header.Get("Content-Length") != "" {
-				t.Error("unknown length was falsely advertised as known for HEAD")
-			}
+
 			if tc.providerError || tc.wrongType {
 				if result.StatusCode != 500 || bytes.Contains(data, []byte("private database")) {
 					t.Fatal("unsafe provider error response")
@@ -197,11 +197,27 @@ func testStreams(t *testing.T, start Factory) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("transport completion was not reported")
 			}
+			if tc.method == http.MethodHead {
+				if err := checkStreamHead(result, tc.length, body.reads.Load()); err != nil {
+					t.Error(err)
+				}
+			}
 			if closes.Load() != 1 {
 				t.Fatalf("body closed %d times", closes.Load())
 			}
 		})
 	}
+}
+
+func checkStreamHead(result *http.Response, length int64, reads int32) error {
+	want := ""
+	if length >= 0 {
+		want = strconv.FormatInt(length, 10)
+	}
+	if result.StatusCode != http.StatusOK || result.Header.Get("Content-Length") != want || reads != 0 {
+		return fmt.Errorf("stream HEAD status=%d length=%q reads=%d, want 200, %q and zero reads", result.StatusCode, result.Header.Get("Content-Length"), reads, want)
+	}
+	return nil
 }
 
 func hasVary(header http.Header, field string) bool {
@@ -259,6 +275,7 @@ func testConditionalResults(t *testing.T, start Factory) {
 					config.AllowNoContent = test.allowEmpty
 					config.MaxConcurrent = 1
 					var calls, closes atomic.Int32
+					var probing atomic.Bool
 					finished := make(chan server.Event, 2)
 					config.Observer = func(event server.Event) {
 						if event.Stage == "finish" {
@@ -266,6 +283,9 @@ func testConditionalResults(t *testing.T, start Factory) {
 						}
 					}
 					config.BeforeResponse = func(_ context.Context, input server.Input) error {
+						if probing.Load() {
+							return nil
+						}
 						if input.IfNoneMatch != test.match || input.AcceptEncoding != "gzip" {
 							return errors.New("adapter dropped conditional headers")
 						}
@@ -365,11 +385,9 @@ func testConditionalResults(t *testing.T, start Factory) {
 					if closes.Load() != wantCloses {
 						t.Fatalf("closed=%d want=%d", closes.Load(), wantCloses)
 					}
-					// The one-slot engine must admit another request after every result.
-					next, _ := request(t, client, "GET", base+"/wmts?SERVICE=WMTS&REQUEST=GetCapabilities")
-					if next.StatusCode == 503 {
-						t.Fatal("result leaked concurrency slot")
-					}
+					// HandleParams may have no raw query to identify the probe.
+					probing.Store(true)
+					waitForAdmission(t, base)
 				})
 			}
 		})
@@ -416,9 +434,11 @@ type streamBody struct {
 	reader io.Reader
 	ctx    context.Context
 	closed *atomic.Int32
+	reads  atomic.Int32
 }
 
 func (b *streamBody) Read(p []byte) (int, error) {
+	b.reads.Add(1)
 	if b.closed.Load() != 0 {
 		return 0, errors.New("stream was closed before consumption")
 	}

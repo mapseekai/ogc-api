@@ -22,6 +22,8 @@ import (
 	"github.com/mapseekai/ogc-api/wmts"
 )
 
+const admissionQuery = "SERVICE=WMTS&REQUEST=GetCapabilities"
+
 // RunStreamFailures verifies real socket failures instead of buffered app.Test calls.
 func RunStreamFailures(t *testing.T, start Factory) {
 	t.Helper()
@@ -108,14 +110,14 @@ func waitForAdmission(t *testing.T, base string) {
 	for {
 		client.Timeout = time.Until(deadline)
 		if client.Timeout <= 0 {
-			t.Fatal("failed stream leaked admission slot")
+			t.Fatal("response leaked admission slot")
 		}
-		result, _ := request(t, client, http.MethodGet, base+"/wmts?SERVICE=WMTS&REQUEST=GetCapabilities")
+		result, _ := request(t, client, http.MethodGet, base+"/wmts?"+admissionQuery)
 		if result.StatusCode == http.StatusOK {
 			return
 		}
 		if result.StatusCode != http.StatusServiceUnavailable || result.Header.Get("Retry-After") == "" {
-			t.Fatalf("unexpected capabilities response after stream failure: %d", result.StatusCode)
+			t.Fatalf("unexpected capabilities response during admission probe: %d", result.StatusCode)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}

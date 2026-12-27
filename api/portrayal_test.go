@@ -122,13 +122,14 @@ func TestMapErrorOrigin(t *testing.T) {
 		status, closes int
 	}{
 		{"output", "", nil, 500, 1},
+		{"https output", "crs=" + url.QueryEscape("https://www.opengis.net/def/crs/OGC/1.3/CRS84"), nil, 500, 1},
 		{"input", "bbox=0,100,1,101", nil, 400, 0},
 		{"explicit", "", common.ErrForbidden, 403, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := catalog(&memoryFeatures{}, tileReader("tile"))
 			closes := 0
-			c.Collections[0].Map = &maps.Service{Formats: []string{"image/png"}, Renderer: maps.RendererFunc(func(_ context.Context, r maps.Request) (maps.Result, error) {
+			c.Collections[0].Map = &maps.Service{Formats: []string{"image/png"}, CRS: []string{common.CRS84, "https://www.opengis.net/def/crs/OGC/1.3/CRS84"}, Renderer: maps.RendererFunc(func(_ context.Context, r maps.Request) (maps.Result, error) {
 				body := &conditionalCloseBody{Reader: strings.NewReader("map"), close: func() error { closes++; return nil }}
 				return maps.Result{
 					Content: response.Stream("image/png", body, 3), Width: r.Width, Height: r.Height,
@@ -188,6 +189,27 @@ func TestAPIMapsBodylessPolicyAndRevalidation(t *testing.T) {
 				t.Fatal(status, checks)
 			}
 		})
+	}
+}
+
+func TestCoverageSubsetOrderBeforeReader(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	var calls int
+	c.Collections[0].Coverage = &coverages.Service{Formats: []string{"image/tiff"}, Axes: []string{"x"}, Reader: coverages.ReaderFunc(func(_ context.Context, r coverages.Request) (response.Payload, error) {
+		calls++
+		if len(r.Subsets) != 1 || r.Subsets[0].Lower != "9007199254740992" || r.Subsets[0].Upper != "9007199254740993" {
+			t.Errorf("unexpected subsets %v", r.Subsets)
+		}
+		return response.Bytes("image/tiff", []byte("coverage")), nil
+	})}
+	e := engine(t, c, 1)
+	in := api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/coverage", RawQuery: "subset=x(9007199254740993:9007199254740992)"}
+	if status, _, _ := read(t, e, in); status != 400 || calls != 0 {
+		t.Fatalf("reversed interval status=%d calls=%d", status, calls)
+	}
+	in.RawQuery = "subset=x(9007199254740992:9007199254740993)"
+	if status, _, _ := read(t, e, in); status != 200 || calls != 1 {
+		t.Fatalf("valid interval status=%d calls=%d", status, calls)
 	}
 }
 
@@ -335,6 +357,51 @@ func TestCoverageMetadataResources(t *testing.T) {
 		if !found {
 			t.Fatal("missing usable coverage metadata link", name, metadata.Links)
 		}
+	}
+}
+
+func TestMapCRS84Bounds(t *testing.T) {
+	const secure = "https://www.opengis.net/def/crs/OGC/1.3/CRS84"
+	const projected = "http://www.opengis.net/def/crs/EPSG/0/3857"
+	for _, tc := range []struct {
+		name, crs, bbox string
+		status          int
+	}{
+		{"http crossing", common.CRS84, "170,-10,-170,10", 200},
+		{"https crossing", secure, "170,-10,-170,10", 200},
+		{"http latitude", common.CRS84, "170,-10,175,100", 400},
+		{"https latitude", secure, "170,-10,175,100", 400},
+		{"projected", projected, "170,-10,175,100", 200},
+		{"projected reversed", projected, "170,-10,-170,10", 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			calls := 0
+			c.Collections[0].Map = &maps.Service{
+				Formats: []string{"image/png"}, CRS: []string{common.CRS84, tc.crs}, DefaultCRS: tc.crs,
+				Renderer: maps.RendererFunc(func(_ context.Context, r maps.Request) (maps.Result, error) {
+					calls++
+					return maps.Result{Content: response.Bytes(r.Format, []byte("map")), Width: r.Width, Height: r.Height, BBox: r.BBox, CRS: r.CRS}, nil
+				}),
+			}
+			e := engine(t, c, 1)
+			query := "bbox=" + tc.bbox + "&bbox-crs=" + url.QueryEscape(tc.crs)
+			in := api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/map", RawQuery: query}
+			status, _, headers := read(t, e, in)
+			if status != tc.status || tc.status == 400 && calls != 0 || tc.status == 200 && calls != 1 {
+				t.Fatalf("status=%d calls=%d", status, calls)
+			}
+			if status == 200 && (headers["Content-Bbox"] != tc.bbox || tc.crs != projected && headers["Content-Crs"] != "") {
+				t.Fatal(headers)
+			}
+			if status == 200 && tc.crs != projected {
+				in.RawQuery = "bbox=" + tc.bbox
+				status, _, headers = read(t, e, in)
+				if status != 200 || headers["Content-Bbox"] != tc.bbox || headers["Content-Crs"] != "" {
+					t.Fatal("implicit bbox-crs", status, headers)
+				}
+			}
+		})
 	}
 }
 

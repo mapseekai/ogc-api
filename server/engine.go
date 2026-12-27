@@ -242,9 +242,15 @@ func (e *Engine) handle(parent context.Context, input Input, decoded *kvp.Params
 	if err == nil {
 		err = ctx.Err()
 	}
+	var result *response.Plan
 	if err == nil {
+		if conditions.IfNoneMatch != "" && payload.Body != nil {
+			// A conditional discard can itself fail or panic. Share the close
+			// guard with local cleanup even for a directly constructed Payload.
+			payload.Body = response.Stream(payload.ContentType, payload.Body, payload.Length).Body
+		}
 		allowEmpty := e.config.AllowNoContent && (meta.Operation == owscore.GetMap || meta.Operation == owscore.GetTile)
-		plan, err = response.NewResult(payload, conditions, allowEmpty)
+		result, err = response.NewResult(payload, conditions, allowEmpty)
 	}
 	if err == nil {
 		err = ctx.Err()
@@ -258,7 +264,7 @@ func (e *Engine) handle(parent context.Context, input Input, decoded *kvp.Params
 		}
 		return e.encodeException(meta, err)
 	}
-	return plan, nil
+	return result, nil
 }
 
 func (e *Engine) handleWMS(ctx context.Context, catalog *wms.Catalog, request *wms.Request) (response.Payload, string, error) {
@@ -295,8 +301,9 @@ func (e *Engine) handleWMS(ctx context.Context, catalog *wms.Catalog, request *w
 		if e.config.Handlers.GetMap == nil {
 			return empty, "", owscore.Fail(owscore.UnsupportedOperation, "REQUEST", "Map operation is unavailable")
 		}
+		expected := r.Format
 		payload, err := e.config.Handlers.GetMap(ctx, r)
-		return payload, r.Format, err
+		return payload, expected, err
 	case owscore.GetFeatureInfo:
 		r := request.FeatureInfo
 		if err := validateWMSExceptions(&r.MapRequest); err != nil {
@@ -308,8 +315,9 @@ func (e *Engine) handleWMS(ctx context.Context, catalog *wms.Catalog, request *w
 		if e.config.Handlers.GetWMSFeatureInfo == nil {
 			return empty, "", owscore.Fail(owscore.UnsupportedOperation, "REQUEST", "Feature information is unavailable")
 		}
+		expected := r.InfoFormat
 		payload, err := e.config.Handlers.GetWMSFeatureInfo(ctx, r)
-		return payload, r.InfoFormat, err
+		return payload, expected, err
 	}
 	return empty, "", owscore.Fail(owscore.UnsupportedOperation, "REQUEST", "Operation is unavailable")
 }
@@ -348,8 +356,9 @@ func (e *Engine) handleWMTS(ctx context.Context, catalog *wmts.Catalog, metadata
 		if e.config.Handlers.GetTile == nil {
 			return empty, "", owscore.Fail(owscore.UnsupportedOperation, "REQUEST", "Tile operation is unavailable")
 		}
+		expected := r.Format
 		payload, err := e.config.Handlers.GetTile(ctx, r)
-		return payload, r.Format, err
+		return payload, expected, err
 	case owscore.GetFeatureInfo:
 		r := request.FeatureInfo
 		if err := catalog.ValidateInfo(ctx, r); err != nil {
@@ -358,8 +367,9 @@ func (e *Engine) handleWMTS(ctx context.Context, catalog *wmts.Catalog, metadata
 		if e.config.Handlers.GetWMTSFeatureInfo == nil {
 			return empty, "", owscore.Fail(owscore.UnsupportedOperation, "REQUEST", "Feature information is unavailable")
 		}
+		expected := r.InfoFormat
 		payload, err := e.config.Handlers.GetWMTSFeatureInfo(ctx, r)
-		return payload, r.InfoFormat, err
+		return payload, expected, err
 	}
 	return empty, "", owscore.Fail(owscore.UnsupportedOperation, "REQUEST", "Operation is unavailable")
 }

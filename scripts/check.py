@@ -155,14 +155,39 @@ def run_gate(report, name, command, directory=ROOT, env=None, *, target=None):
         raise SystemExit(code)
 
 
+def workspace_modules() -> list[Path]:
+    active = subprocess.check_output(
+        ["go", "env", "GOWORK"], cwd=ROOT, text=True
+    ).strip()
+    if Path(active).resolve() != ROOT / "go.work":
+        raise SystemExit("Expected repository workspace go.work; check GOWORK.")
+    listed = subprocess.check_output(
+        ["go", "list", "-m", "-f", "{{.Dir}}"], cwd=ROOT, text=True
+    ).splitlines()
+    modules = [Path(item).resolve() for item in listed if item]
+    required = {ROOT, ROOT / "examples/fiber3", ROOT / "examples/gin"}
+    if set(modules) != required:
+        raise SystemExit("Expected workspace modules for core, Fiber and Gin.")
+    return modules
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--test-only", action="store_true", help="Test all workspace modules."
+    )
+    mode.add_argument(
         "--consumers",
         action="store_true",
         help="Also test a clean independent consumer.",
     )
     args = parser.parse_args()
+    modules = workspace_modules()
+    if args.test_only:
+        for directory in modules:
+            subprocess.run(["go", "test", "./..."], cwd=directory, check=True)
+        return
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     report = {
         "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -192,11 +217,7 @@ def main() -> None:
             "*_test.py",
         ],
     )
-    modules = subprocess.check_output(
-        ["go", "list", "-m", "-f", "{{.Dir}}"], cwd=ROOT, text=True
-    ).splitlines()
-    for item in modules:
-        directory = Path(item).resolve()
+    for directory in modules:
         relative = directory.relative_to(ROOT)
         name = "core" if directory == ROOT else str(relative).replace("/", "-")
         staticcheck = os.environ.get(

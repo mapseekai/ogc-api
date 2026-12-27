@@ -86,6 +86,22 @@ func TestDeclaredGeometryCRSNativeAxesAndPrecision(t *testing.T) {
 	}
 }
 
+func TestCoordinateGroupTrailingComma(t *testing.T) {
+	for _, geometry := range []string{
+		"MULTIPOINT((1 2),(3 4),)",
+		"MULTILINESTRING((1 2,3 4),)",
+		"POLYGON((0 0,1 0,1 1,0 0),)",
+		"MULTIPOLYGON(((0 0,1 0,1 1,0 0),))",
+		"MULTIPOLYGON(((0 0,1 0,1 1,0 0)),)",
+	} {
+		t.Run(geometry, func(t *testing.T) {
+			if _, err := cql2.Parse("S_INTERSECTS(geom,"+geometry+")", cql2.Text, profile()); !errors.Is(err, cql2.ErrInvalid) {
+				t.Fatalf("expected invalid geometry, got %v", err)
+			}
+		})
+	}
+}
+
 func TestGeometryValidation(t *testing.T) {
 	for _, geometry := range []string{`POINT(181 0)`, `POINT(0 -91)`, `POINT(1)`, `POINT(1 2 3 4)`, `POINT Z(1 2)`, `POINT(1-2)`, `LINESTRING(1 2)`, `LINESTRING(1 2,3 4 5)`, `POLYGON((0 0,1 0,1 1))`, `POLYGON((0 0,1 0,1 1,2 2))`, `BBOX(0,10,1,-10)`, `BBOX(0,0,10,1,1,-10)`, `GEOMETRYCOLLECTION(POINT(1 2),POINT(1 2 3))`, `POINT EMPTY`, `MULTIPOINT(1 2,3 4)`, `GEOMETRYCOLLECTION(POINT(1 2))`, `GEOMETRYCOLLECTION(POINT(1 2),BBOX(0,0,1,1))`, `GEOMETRYCOLLECTION(POINT(1 2),GEOMETRYCOLLECTION(POINT(1 2),POINT(3 4)))`, `BBOX(1,2,3)`, `POLYGON(())`} {
 		t.Run(geometry, func(t *testing.T) {

@@ -9,7 +9,10 @@ import (
 
 func TestAdmissionAfterFinishNotification(t *testing.T) {
 	var calls atomic.Int32
-	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.RawQuery != "SERVICE=WMTS&REQUEST=GetCapabilities" || r.Header.Get("If-None-Match") != "" {
+			t.Errorf("unexpected admission probe %s %s", r.Method, r.URL)
+		}
 		if calls.Add(1) == 1 {
 			w.Header().Set("Retry-After", "1")
 			w.WriteHeader(http.StatusServiceUnavailable)

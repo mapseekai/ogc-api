@@ -136,7 +136,7 @@ func NewSnapshot(catalog Catalog) (*Snapshot, error) {
 			return nil, fmt.Errorf("invalid metadata cache control")
 		}
 	}
-	add := snapshot.documentWriter(&budget)
+	add := snapshot.documentWriter(&budget, jsonDocument)
 	if err := snapshot.prepareGrids(catalog.MatrixSets, &budget, add); err != nil {
 		return nil, err
 	}
@@ -253,7 +253,7 @@ type matrixSetItem struct {
 	Links []common.Link `json:"links"`
 }
 
-func (s *Snapshot) documentWriter(budget *int) func(string, any) error {
+func (s *Snapshot) documentWriter(budget *int, build func([]byte) document) func(string, any) error {
 	return func(path string, value any) error {
 		data, err := jsonutil.Marshal(value, *budget)
 		if err != nil {
@@ -268,7 +268,7 @@ func (s *Snapshot) documentWriter(budget *int) func(string, any) error {
 				return nil
 			}
 		}
-		s.documents[path] = jsonDocument(data)
+		s.documents[path] = build(data)
 		return nil
 	}
 }
@@ -418,7 +418,6 @@ func (s *Snapshot) prepareCollection(resource Collection, budget int, add func(s
 		if err != nil {
 			return collectionBinding{}, err
 		}
-		binding.coverage = &service
 		for _, name := range []string{"domainset", "rangetype"} {
 			value := service.DomainSet
 			if name == "rangetype" {
@@ -445,6 +444,12 @@ func (s *Snapshot) prepareCollection(resource Collection, budget int, add func(s
 			s.documents[path+"/schema"] = doc
 			metadata.Links = append(metadata.Links, s.link(path+"/schema", "http://www.opengis.net/def/rel/ogc/1.0/schema", doc.media))
 		}
+		// Only the snapshot owns these encoded documents. The public Prepare
+		// result keeps its independent copies of the caller's original JSON.
+		service.DomainSet = s.documents[path+"/coverage/domainset"].data
+		service.RangeType = s.documents[path+"/coverage/rangetype"].data
+		service.Schema = s.documents[path+"/schema"].data
+		binding.coverage = &service
 	}
 	binding.tiles, err = s.prepareTiles(resource.Tiles, path, &metadata, add)
 	if err != nil {
@@ -475,12 +480,10 @@ func (s *Snapshot) prepareTiles(services []tiles.Service, path string, metadata 
 			return nil, err
 		}
 		service.Formats = slices.Clone(service.Formats)
-		service.Limits = slices.Clone(service.Limits)
 		limits, err := grid.CheckLimits(service.Limits)
 		if err != nil {
 			return nil, err
 		}
-		bindings[service.MatrixSetID] = tileBinding{service: service, grid: grid, limits: limits}
 		tilePath := path + "/tiles/" + url.PathEscape(service.MatrixSetID)
 		definition := grid.Definition()
 		descriptor := tiles.TileSet{DataType: service.DataType, CRS: definition.CRS, MatrixSetURI: s.baseURL + "/tileMatrixSets/" + url.PathEscape(service.MatrixSetID), Limits: service.Limits,
@@ -493,6 +496,9 @@ func (s *Snapshot) prepareTiles(services []tiles.Service, path string, metadata 
 		if err := add(tilePath, descriptor); err != nil {
 			return nil, err
 		}
+		// Descriptions preserve input order. Tile requests use the validated index.
+		service.Limits = nil
+		bindings[service.MatrixSetID] = tileBinding{service: service, grid: grid, limits: limits}
 		tileDescriptions = append(tileDescriptions, descriptor)
 	}
 	if len(services) > 0 {

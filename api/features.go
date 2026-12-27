@@ -61,7 +61,12 @@ func (e *Engine) featureResponse(ctx context.Context, snapshot *Snapshot, collec
 	transferred := false
 	defer func() {
 		if !transferred {
-			resultErr = errors.Join(resultErr, page.Close())
+			if closeErr := page.Close(); closeErr != nil {
+				// Cleanup contributes diagnostics but must not change the public failure.
+				public := *common.PublicError(resultErr)
+				public.Cause = errors.Join(resultErr, closeErr)
+				resultErr = &public
+			}
 		}
 	}()
 	if err != nil {

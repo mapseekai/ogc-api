@@ -58,7 +58,7 @@ For more requests, see [tiles, coverages, and jobs](docs/ogc-api.md). Press Ctrl
 | --- | --- |
 | Port 8080 is busy | Start the server with `OGC_ADDR=127.0.0.1:18080 go run ./examples/ogcapi`. Use port 18080 in the requests. |
 | A resource returns 404 | Start at `/ogc/` and follow the links. The demo publishes `world`. The provider guides use a separate `roads` example. |
-| A filter returns 400 | Check the collection's queryables link. The demo accepts the `name` parameter. The CQL2 examples require a Reader with filtering enabled. |
+| A filter returns 400 | Try `curl --fail 'http://127.0.0.1:8080/ogc/collections/world/items?name=Origin'`. The demo supports `name` and has no `queryables` link. See the [filtering guide](docs/features-filtering.md) for a Reader with CQL2 enabled. |
 | Go reports a workspace version mismatch | Use Go 1.25 or later for this checkout. A separate consumer module can use Go 1.24. |
 
 ## Add the library to a Go module

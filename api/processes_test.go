@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -627,6 +628,39 @@ func TestSyncProcessEndToEnd(t *testing.T) {
 	}
 }
 
+func TestJobNotFoundDiagnostic(t *testing.T) {
+	cause := fmt.Errorf("private status detail: %w", common.ErrNotFound)
+	jobs := &missingJob{jobService: &jobService{}, err: cause}
+	service := echoProcess()
+	service.Submitter = jobs
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Processes = []processes.Service{service}
+	c.Jobs = &processes.Jobs{Reader: jobs}
+	observed := map[string]error{}
+	e, err := api.New(api.Config{Catalog: api.Static(mustDirectorySnapshot(t, c)), Observer: func(ev api.Event) { observed[ev.Stage] = ev.Error }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := e.Handle(t.Context(), api.Input{Method: "GET", EscapedPath: "/ogc/jobs/missing/results"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(plan.Body)
+	if finishErr := plan.Finish(int64(len(body)), err); err != nil || finishErr != nil {
+		t.Fatal(err, finishErr)
+	}
+	var p common.Problem
+	if plan.Status != 404 || json.Unmarshal(body, &p) != nil || p.Status != 404 || !strings.HasSuffix(p.Type, "/no-such-job") || strings.Contains(string(body), "private status detail") {
+		t.Fatal(plan.Status, string(body))
+	}
+	observed["protocol"] = plan.ProtocolError
+	for _, stage := range []string{"protocol", "business", "handoff", "finish"} {
+		if !errors.Is(observed[stage], cause) || !errors.Is(observed[stage], common.ErrNotFound) {
+			t.Errorf("%s lost cause: %v", stage, observed[stage])
+		}
+	}
+}
+
 func TestExternalAsyncJobs(t *testing.T) {
 	jobs := &jobService{}
 	service := echoProcess()
@@ -664,6 +698,15 @@ func TestExternalAsyncJobs(t *testing.T) {
 	if status != 404 || !strings.Contains(string(data), "/no-such-job") {
 		t.Fatal(status, string(data))
 	}
+}
+
+type missingJob struct {
+	*jobService
+	err error
+}
+
+func (j *missingJob) Status(context.Context, string) (processes.Status, error) {
+	return processes.Status{}, j.err
 }
 
 type dismissProbe struct {

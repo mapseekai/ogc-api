@@ -3,12 +3,45 @@ package coverages_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/coverages"
 	"github.com/mapseekai/ogc-api/response"
 )
+
+func TestSubsetLongDecimalOrder(t *testing.T) {
+	n := "10000000000000001111" + strings.Repeat("0", 781) + "e-800"
+	if _, err := coverages.ParseSubsets("x("+n+":1)", []string{"x"}); err == nil {
+		t.Error("accepted descending interval")
+	}
+	s, err := coverages.ParseSubsets("x(1:"+n+")", []string{"x"})
+	if err != nil || len(s) != 1 || s[0].Upper != n {
+		t.Error("lost ordered decimal", err)
+	}
+}
+
+func TestSubsetExactOrder(t *testing.T) {
+	for _, tc := range []struct {
+		lower, upper string
+		valid        bool
+	}{
+		{"9007199254740993", "9007199254740992", false}, {"9007199254740992", "9007199254740993", true},
+		{"1.0000000000000001", "1", false}, {"-1", "-1.0000000000000001", false},
+		{"10000000000000001e-16", "1e0", false}, {"010.0", "1e1", true}, {"1e-400", "0", false},
+		{"0x1p2", "0x1p1", false}, {"1_000.00", "1000", true}, {"1_000.01", "1000", false},
+		{"*", "-5", true}, {`"2026-10-14T00:00:00Z"`, `"2026-10-15T00:00:00Z"`, true},
+	} {
+		raw := "x(" + tc.lower + ":" + tc.upper + ")"
+		t.Run(raw, func(t *testing.T) {
+			subsets, err := coverages.ParseSubsets(raw, []string{"x"})
+			if (err == nil) != tc.valid || tc.valid && (len(subsets) != 1 || subsets[0].Lower != tc.lower || subsets[0].Upper != tc.upper) {
+				t.Fatal(subsets, err)
+			}
+		})
+	}
+}
 
 func TestCoverageSubsetGrammar(t *testing.T) {
 	axes := []string{"x", "y", "time"}

@@ -126,9 +126,10 @@ func (router *Router) MatchParams(escapedPath string, p kvp.Params) (*Request, e
 // Resources derives templates usable by a named layer in a previously checked catalog.
 // Fixed matrix identifiers, tile limits, pixels and enumerated dimensions must admit
 // at least one valid selection. Custom dimension validators run only on real requests.
-// Missing layers return no resources. The method does not mutate the catalog.
+// Missing layers and base URLs containing query or fragment delimiters return
+// no resources. The method does not mutate the catalog.
 func (router *Router) Resources(layerID string, catalog Catalog, baseURL string, featureInfo bool) []ResourceURL {
-	if router.hasQuery && !validResourceBase(baseURL) {
+	if !router.validBase(baseURL) {
 		return nil
 	}
 	layer, ok := catalog.Layers[layerID]
@@ -320,6 +321,13 @@ func (r *route) bindQuery(limits owscore.Limits) error {
 	}
 	r.template.FixedQuery = encoded.String()
 	return nil
+}
+
+func (router *Router) validBase(raw string) bool {
+	if router.hasQuery {
+		return validResourceBase(raw)
+	}
+	return !strings.ContainsAny(raw, "?#")
 }
 
 func validResourceBase(raw string) bool {

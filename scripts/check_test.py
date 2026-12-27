@@ -16,14 +16,21 @@ import check
 
 class WorkspaceTest(unittest.TestCase):
     def test_module_enumeration(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            for name in ("first module", "second", "last"):
-                (root / name).mkdir()
+        with tempfile.TemporaryDirectory(prefix="test workspace ") as tmp:
+            root = Path(tmp).resolve()
+            dirs = [root, root / "examples/fiber3", root / "examples/gin"]
+            for directory in dirs[1:]:
+                directory.mkdir(parents=True)
+            (root / "go.work").touch()
+            (root / "scripts").mkdir()
+            (root / "scripts/check.py").write_bytes(
+                (check.ROOT / "scripts/check.py").read_bytes()
+            )
             go = root / "go"
             go.write_text(
                 """#!/bin/sh
 case "$1" in
+    env) test "$2" = GOWORK && echo "$GOWORK" ;;
     list) printf '%s\\n' "$MODULES"; exit "$LIST_STATUS" ;;
     test) basename "$PWD"; test "$PWD" != "$FAIL_MODULE" ;;
     *) exit 2 ;;
@@ -31,34 +38,50 @@ esac
 """
             )
             go.chmod(0o755)
-            modules = "\n".join(
-                str(root / name) for name in ("first module", "second", "last")
-            )
-            for name, listed, code, fail, expected in [
-                ("enumeration failure", modules, 1, "", []),
-                ("no modules", "", 0, "", []),
-                ("module failure", modules, 0, "second", ["first module", "second"]),
-                ("success", modules, 0, "", ["first module", "second", "last"]),
+            modules = "\n".join(map(str, dirs))
+            names = [directory.name for directory in dirs]
+            workspace = str(root / "go.work")
+            for name, active, listed, code, fail, expected in [
+                ("disabled", "off", str(root), 0, "", []),
+                ("wrong file", str(root / "other.work"), modules, 0, "", []),
+                ("enumeration failure", workspace, modules, 1, "", []),
+                ("no modules", workspace, "", 0, "", []),
+                ("incomplete", workspace, str(root), 0, "", []),
+                ("first failure", workspace, modules, 0, str(root), names[:1]),
+                ("module failure", workspace, modules, 0, str(dirs[1]), names[:2]),
+                ("success", workspace, modules, 0, "", names),
             ]:
                 with self.subTest(name=name):
+                    env = {
+                        **os.environ,
+                        "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                        "MAKEFLAGS": "",
+                        "GOWORK": active,
+                        "MODULES": listed,
+                        "LIST_STATUS": str(code),
+                        "FAIL_MODULE": fail,
+                    }
                     result = subprocess.run(
                         ["make", "-s", "-f", str(check.ROOT / "Makefile"), "test"],
                         cwd=root,
                         capture_output=True,
                         text=True,
-                        env={
-                            **os.environ,
-                            "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
-                            "MAKEFLAGS": "",
-                            "MODULES": listed,
-                            "LIST_STATUS": str(code),
-                            "FAIL_MODULE": str(root / fail),
-                        },
+                        env=env,
                     )
                     self.assertEqual(
                         result.returncode == 0, name == "success", result.stderr
                     )
                     self.assertEqual(result.stdout.splitlines(), expected)
+                    if not expected and not code:
+                        full = subprocess.run(
+                            [sys.executable, "scripts/check.py", "--consumers"],
+                            cwd=root,
+                            capture_output=True,
+                            text=True,
+                            env=env,
+                        )
+                        self.assertNotEqual(full.returncode, 0)
+                        self.assertRegex(full.stderr, r"^Expected .*workspace")
 
 
 class FuzzPolicyTest(unittest.TestCase):

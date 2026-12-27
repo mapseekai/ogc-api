@@ -304,18 +304,23 @@ func (o GeoJSONOptions) validateFeature(ctx context.Context, item Feature, id st
 			}
 		}
 	}
-	if raw := object["bbox"]; raw != nil {
-		var ordinates []ordinate
-		if json.Unmarshal(raw, &ordinates) != nil || len(ordinates) != 2*dimensions {
-			return fmt.Errorf("invalid original GeoJSON bbox")
-		}
-		var bbox [6]float64
-		for i, value := range ordinates {
-			bbox[i] = float64(value)
-		}
-		if common.ValidateBBox(bbox[:len(ordinates)], true) != nil {
-			return fmt.Errorf("invalid original GeoJSON bbox")
-		}
+	return validateGeoJSONBBox(object["bbox"], dimensions)
+}
+
+func validateGeoJSONBBox(raw json.RawMessage, dimensions int) error {
+	if raw == nil {
+		return nil
+	}
+	var ordinates []ordinate
+	if json.Unmarshal(raw, &ordinates) != nil || len(ordinates) != 2*dimensions {
+		return fmt.Errorf("invalid GeoJSON bbox")
+	}
+	var bbox [6]float64
+	for i, value := range ordinates {
+		bbox[i] = float64(value)
+	}
+	if common.ValidateBBox(bbox[:len(ordinates)], true) != nil {
+		return fmt.Errorf("invalid GeoJSON bbox")
 	}
 	return nil
 }

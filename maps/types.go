@@ -144,10 +144,14 @@ func ValidateResult(request Request, result Result) error {
 	if result.CRS != request.CRS || len(result.BBox) != 4 {
 		return fmt.Errorf("renderer returned inconsistent CRS or bounding box")
 	}
-	if err := common.ValidateBBox(result.BBox, result.CRS == common.CRS84); err != nil {
+	if err := common.ValidateBBox(result.BBox, isCRS84(result.CRS)); err != nil {
 		return fmt.Errorf("renderer bounding box: %w", err)
 	}
 	return result.Content.Validate(request.Format)
+}
+
+func isCRS84(uri string) bool {
+	return uri == common.CRS84 || uri == "https://www.opengis.net/def/crs/OGC/1.3/CRS84"
 }
 
 func checkSize(width, height uint64, limits owscore.Limits) error {
