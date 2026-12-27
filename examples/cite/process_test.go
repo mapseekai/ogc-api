@@ -71,6 +71,45 @@ func TestEchoStoredOutputSelection(t *testing.T) {
 	}
 }
 
+func TestEchoJobSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		outputs map[string]processes.Output
+	}{
+		{"omitted", nil}, {"empty", map[string]processes.Output{}},
+		{"selected", map[string]processes.Output{"message": {Format: &processes.Format{MediaType: "application/json"}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobs := &echoJobs{}
+			status, err := jobs.Submit(t.Context(), processes.Execute{Response: "document", Inputs: map[string]json.RawMessage{"message": json.RawMessage(`"hello"`)}, Outputs: tc.outputs})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				result, err := jobs.Results(t.Context(), status.JobID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := result.Results.Close(); err != nil {
+					t.Fatal(err)
+				}
+				request := result.Request
+				if request.Inputs != nil || request.Response != "document" || (request.Outputs == nil) != (tc.outputs == nil) || len(request.Outputs) != len(tc.outputs) {
+					t.Fatalf("unexpected request for %s: %+v", tc.name, request)
+				}
+				if len(tc.outputs) > 0 {
+					format := request.Outputs["message"].Format
+					if format == nil || format.MediaType != "application/json" || string(result.Results["message"].JSON) != `"hello"` {
+						t.Fatal(request)
+					}
+					format.MediaType = "changed"
+					delete(request.Outputs, "message")
+				}
+			}
+		})
+	}
+}
+
 func TestEchoJobLifecycleAndOwnership(t *testing.T) {
 	jobs := &echoJobs{inputURL: "https://example.invalid/processapi/input"}
 	service, err := jobs.service().Prepare(64 << 10)

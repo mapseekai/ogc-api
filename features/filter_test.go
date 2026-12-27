@@ -2,12 +2,50 @@ package features_test
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
+	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/features"
 )
+
+func TestFilterDeclarationValidationAndResolution(t *testing.T) {
+	policy := features.FilterOptions{Queryables: map[string]features.Queryable{"name": {Type: cql2.String}, "unused": {Type: cql2.Number, Format: "uri"}}}
+	options := features.Options{Filter: &policy}
+	values := common.Query{"filter": "name = 'oak'"}
+	if _, err := features.ParseQuery(values, options); err == nil {
+		t.Fatal("accepted invalid unused declaration")
+	}
+	if _, err := policy.Schema("", "", ""); err == nil {
+		t.Fatal("published invalid declaration")
+	}
+	delete(policy.Queryables, "unused")
+	for _, tc := range []struct {
+		lang   cql2.Language
+		filter string
+	}{
+		{cql2.Text, "name = 'oak'"}, {cql2.JSON, `{"op":"=","args":[{"property":"name"},"oak"]}`},
+	} {
+		t.Run(string(tc.lang), func(t *testing.T) {
+			v := common.Query{"filter": tc.filter, "filter-lang": string(tc.lang), "filter-crs": common.CRS84}
+			q, err := features.ParseQuery(v, options)
+			if err != nil || q.Filter == nil || q.Filter.Language != tc.lang || q.Filter.CRS != common.CRS84 {
+				t.Fatal(q, err)
+			}
+			delete(policy.Queryables, "name")
+			policy.Queryables["other"] = features.Queryable{Type: cql2.String}
+			_, err = features.ParseQuery(v, options)
+			if !errors.Is(err, cql2.ErrUnknownProperty) {
+				t.Fatal(err)
+			}
+			delete(policy.Queryables, "other")
+			policy.Queryables["name"] = features.Queryable{Type: cql2.String}
+		})
+	}
+}
 
 func TestQueryableSchemaTypesAndOwnership(t *testing.T) {
 	policy := features.FilterOptions{Queryables: map[string]features.Queryable{
@@ -44,8 +82,10 @@ func TestQueryableSchemaTypesAndOwnership(t *testing.T) {
 	}
 	schema.Properties["name"] = features.QueryableSchema{Type: "integer"}
 	schema.Languages[0] = cql2.JSON
+	schema.Operators[len(schema.Operators)-1] = cql2.Like
+	schema.FilterCRS[0] = "changed"
 	again, err := prepared.Schema(schema.ID, "", "")
-	if err != nil || again.Properties["name"].Type != "string" || again.Languages[0] != cql2.Text {
+	if err != nil || again.Properties["name"].Type != "string" || again.Languages[0] != cql2.Text || again.FilterCRS[0] != common.CRS84 || !reflect.DeepEqual(again.Operators, (cql2.Options{Operators: prepared.Operators}).SupportedOperators()) {
 		t.Fatal("schema mutation changed policy", err)
 	}
 	if !reflect.DeepEqual(prepared.Operators, []cql2.Operator{cql2.SIntersects}) {
@@ -71,5 +111,32 @@ func TestFilterPolicyRejectsUnsupportedDeclarations(t *testing.T) {
 		if err := policy.Validate(); err == nil {
 			t.Fatal("invalid policy accepted", policy)
 		}
+	}
+}
+
+func BenchmarkFilterDeclarations(b *testing.B) {
+	for _, n := range []int{1, 4096} {
+		policy := features.FilterOptions{Queryables: make(map[string]features.Queryable, n)}
+		for i := 0; i < n; i++ {
+			policy.Queryables[fmt.Sprintf("q%d", i)] = features.Queryable{Type: cql2.Number}
+		}
+		options := features.Options{Filter: &policy}
+		values := common.Query{"filter": "q0 = 1"}
+		b.Run(fmt.Sprintf("parse/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if _, err := features.ParseQuery(values, options); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("schema/%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if s, err := policy.Schema("", "", ""); err != nil || len(s.Properties) != n {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

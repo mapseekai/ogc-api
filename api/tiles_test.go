@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"slices"
@@ -14,6 +15,53 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 	"github.com/mapseekai/ogc-api/tiles"
 )
+
+func TestPublishedTileLimits(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	grid := &c.MatrixSets[0]
+	matrix := grid.Matrices[0]
+	matrix.ID = "L01"
+	matrix.MatrixWidth = 4
+	matrix.MatrixHeight = 3
+	grid.Matrices = append(grid.Matrices, matrix)
+	limits := []tiles.Limit{{MatrixID: "L01", MinRow: 1, MaxRow: 2, MinCol: 1, MaxCol: 2}, {MatrixID: "L00", MaxCol: 1}}
+	c.Collections[0].Tiles[0].Limits = limits
+	want := slices.Clone(limits)
+	e := engine(t, c, 1)
+	limits[0] = tiles.Limit{MatrixID: "L00"}
+	if _, err := api.NewSnapshot(c); err == nil {
+		t.Fatal("duplicate matrix accepted")
+	}
+	const path = "/ogc/collections/roads/tiles"
+	for _, suffix := range []string{"", "/local"} {
+		status, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: path + suffix})
+		var doc tiles.TileSet
+		if suffix == "" {
+			var list struct {
+				TileSets []tiles.TileSet `json:"tilesets"`
+			}
+			if json.Unmarshal(data, &list) != nil || len(list.TileSets) != 1 {
+				t.Fatal(string(data))
+			}
+			doc = list.TileSets[0]
+		} else if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		if status != 200 || !slices.Equal(doc.Limits, want) {
+			t.Fatal(status, doc.Limits)
+		}
+	}
+	for _, tc := range []struct {
+		tile string
+		want int
+	}{
+		{"L01/1/1", 200}, {"L01/2/2", 200}, {"L01/0/1", 404}, {"L01/1/0", 404}, {"L01/1/3", 404}, {"L00/0/1", 200},
+	} {
+		if status, _, _ := read(t, e, api.Input{Method: "GET", EscapedPath: path + "/local/" + tc.tile}); status != tc.want {
+			t.Errorf("%s returned %d", tc.tile, status)
+		}
+	}
+}
 
 func TestTileRequiredEmptyMediaParameter(t *testing.T) {
 	const selected = `image/png;profile=""`

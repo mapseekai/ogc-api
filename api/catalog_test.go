@@ -46,6 +46,50 @@ func TestProviderDirectoryConstraints(t *testing.T) {
 	}
 }
 
+func TestCoverageDocumentOwnership(t *testing.T) {
+	raw := `{ "title" : "<` + strings.Repeat("a", 32768) + `>" }`
+	svc := &coverages.Service{Formats: []string{common.JSON}, Reader: coverages.ReaderFunc(func(context.Context, coverages.Request) (response.Payload, error) { return response.Payload{}, nil }), DomainSet: json.RawMessage(raw), RangeType: json.RawMessage(raw), Schema: json.RawMessage(raw)}
+	prepared, err := svc.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Collections[0].Coverage = svc
+	c.MetadataBudget = 3 * len(raw)
+	if _, err := api.NewSnapshot(c); err == nil {
+		t.Fatal("metadata budget not charged")
+	}
+	c.MetadataBudget = 0
+	e := engine(t, c, 1)
+	svc.DomainSet[0], svc.RangeType[0], svc.Schema[0] = 'x', 'x', 'x'
+	if string(prepared.DomainSet) != raw || string(prepared.RangeType) != raw || string(prepared.Schema) != raw {
+		t.Fatal("Prepare did not detach original input")
+	}
+	want, err := json.Marshal(json.RawMessage(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, openAPI, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/api"})
+	for _, tc := range []struct{ suffix, media string }{
+		{"/coverage/domainset", common.JSON}, {"/coverage/rangetype", common.JSON}, {"/schema", "application/schema+json"},
+	} {
+		t.Run(tc.suffix, func(t *testing.T) {
+			in := api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads" + tc.suffix}
+			status, data, headers := read(t, e, in)
+			if status != 200 || string(data) != string(want) || headers["Content-Type"] != tc.media || headers["ETag"] == "" {
+				t.Fatalf("metadata %d %v, bytes=%d", status, headers, len(data))
+			}
+			if !strings.Contains(string(openAPI), `"/collections/{collectionId}`+tc.suffix+`"`) {
+				t.Fatal("missing discovery path")
+			}
+			in.IfNoneMatch = headers["ETag"]
+			if status, _, _ := read(t, e, in); status != 304 {
+				t.Fatal(status)
+			}
+		})
+	}
+}
+
 func TestProviderDirectoryStorage(t *testing.T) {
 	const count = 32
 	ids := make([]string, count)

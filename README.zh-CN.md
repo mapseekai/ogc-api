@@ -58,7 +58,7 @@ curl --fail \
 | --- | --- |
 | 端口 8080 被占用 | 使用 `OGC_ADDR=127.0.0.1:18080 go run ./examples/ogcapi` 启动服务，并在请求中改用端口 18080。 |
 | 资源返回 404 | 从 `/ogc/` 出发跟随链接访问。示例发布的集合名为 `world`，接入指南中使用的是另一个 `roads` 示例。 |
-| 过滤条件返回 400 | 查看集合的 `queryables` 链接。示例接受 `name` 参数；CQL2 示例需要启用过滤能力的 Reader。 |
+| 过滤条件返回 400 | 运行 `curl --fail 'http://127.0.0.1:8080/ogc/collections/world/items?name=Origin'`。示例支持 `name`，没有 `queryables` 链接。要启用 CQL2，请参阅[过滤指南](docs/features-filtering.zh-CN.md)。 |
 | Go 提示工作区版本不匹配 | 本仓库工作区需要 Go 1.25 或更高版本。独立引入核心库的消费模块可以使用 Go 1.24。 |
 
 ## 在 Go 模块中安装

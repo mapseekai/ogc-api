@@ -21,6 +21,26 @@ import (
 	"github.com/mapseekai/ogc-api/server"
 )
 
+func TestWorldFilterExamples(t *testing.T) {
+	host := exampleServer(t)
+	const world = "/ogc/collections/world"
+	status, body, _ := fetch(t, host, "GET", world, "")
+	if status != 200 || bytes.Contains(body, []byte("queryables")) {
+		t.Fatal(status, string(body))
+	}
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{
+		{"/queryables", 404}, {"/items?filter=name%3D%27Origin%27", 400}, {"/items?name=Origin", 200},
+	} {
+		status, body, _ := fetch(t, host, "GET", world+tc.path, "")
+		if status != tc.status || status == 200 && !bytes.Contains(body, []byte(`"name":"Origin"`)) {
+			t.Fatal(tc.path, status, string(body))
+		}
+	}
+}
+
 func TestAdvertisedRESTBindingsAreMounted(t *testing.T) {
 	host := exampleServer(t)
 	status, data, _ := fetch(t, host, "GET", "/wmts?SERVICE=WMTS&REQUEST=GetCapabilities", "")

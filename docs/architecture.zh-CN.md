@@ -99,6 +99,8 @@ Reader、Renderer 和回调实现由请求共享，必须支持并发调用。�
 
 并发配额在请求进入时获取，在 `Plan.Finish` 归还，覆盖完整的流式发送周期。内部原子计数不为等待者建队列。不可变快照、预编码元数据和矩阵索引用于降低热路径分配。
 
-并发配额已满时，`Observer` 只收到 `reject`。通过准入后，`Observer` 同步接收 `start`、`business`、`handoff` 和 `finish` 事件。`ProtocolError` 记录协议结果，`Error` 记录处理或传输错误，`BytesRead` 统计服务端读取并交给传输的内容字节数。
+在 `server` 中，`Observer` 同步接收事件。请求进入协议处理后（如成功的 GetTile），事件依次为 `start` → `business` → `handoff` → `finish`。已通过准入但在分派前就返回响应计划的请求（如 405），只触发 `start` → `handoff` → `finish`。并发配额已满时只触发 `reject`。
+
+`ProtocolError` 记录协议结果，`Error` 记录处理或传输错误，`BytesRead` 统计服务端读取并交给传输的内容字节数。
 
 更多内容见[接入 HTTP 服务](adapter-guide.zh-CN.md)、[条件响应接入](conditional-responses.zh-CN.md)、[并发配置与资源预算](high-concurrency.zh-CN.md)以及[公共包边界](public-api.zh-CN.md)。

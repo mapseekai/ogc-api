@@ -212,10 +212,11 @@ func readPlan(t testing.TB, plan *response.Plan) []byte {
 
 type watchedBody struct {
 	io.Reader
-	closes int
+	closes   int
+	closeErr error
 }
 
 func (b *watchedBody) Close() error {
 	b.closes++
-	return nil
+	return b.closeErr
 }

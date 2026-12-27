@@ -170,6 +170,61 @@ func TestResultEnvelopeIsBoundedAndClosed(t *testing.T) {
 	}
 }
 
+func TestJSONOutputMediaParameters(t *testing.T) {
+	for _, tc := range []struct {
+		name, requested, stream string
+		valid                   bool
+	}{
+		{"plain", common.JSON, "", true},
+		{"no format", "", "", true},
+		{"empty parameter", `application/json;profile=""`, "", false},
+		{"missing profile", "application/json;profile=v1", "", false},
+		{"stream missing profile", "application/json;profile=v1", common.JSON, false},
+		{"stream match", "application/json;profile=v1", "application/json;profile=v1", true},
+		{"stream empty match", `application/json;profile=""`, `application/json;profile=""`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := request("raw", map[string]string{"a": "value"})
+			if tc.requested != "" {
+				req.Outputs["a"] = processes.Output{TransmissionMode: "value", Format: &processes.Format{MediaType: tc.requested}}
+			}
+			results := processes.Results{"a": {JSON: json.RawMessage("42")}}
+			body := &countedBody{Reader: strings.NewReader("42")}
+			if tc.stream != "" {
+				results["a"] = processes.Value{Content: response.Stream(tc.stream, body, 2)}
+			}
+			plan, err := processes.EncodeResults(t.Context(), req, results, 1024)
+			if plan != nil {
+				if finishErr := plan.Finish(0, nil); finishErr != nil {
+					t.Fatal(finishErr)
+				}
+			}
+			if (err == nil) != tc.valid || (plan != nil) != tc.valid {
+				t.Fatalf("plan=%v err=%v", plan, err)
+			}
+			if tc.stream != "" && body.closes != 1 {
+				t.Fatalf("stream closed %d times", body.closes)
+			}
+		})
+	}
+}
+
+func TestInlineJSONMismatchClosesSibling(t *testing.T) {
+	req := request("document", map[string]string{"a": "value", "b": "value"})
+	req.Outputs["a"] = processes.Output{TransmissionMode: "value", Format: &processes.Format{MediaType: "application/json;profile=v1"}}
+	body := &countedBody{Reader: strings.NewReader("42")}
+	plan, err := processes.EncodeResults(t.Context(), req, processes.Results{
+		"a": {JSON: json.RawMessage("42")},
+		"b": {Content: response.Stream(common.JSON, body, 2)},
+	}, 1024)
+	if plan != nil {
+		_ = plan.Finish(0, err)
+	}
+	if err == nil || plan != nil || body.reads != 0 || body.closes != 1 {
+		t.Fatalf("plan=%v err=%v reads=%d closes=%d", plan, err, body.reads, body.closes)
+	}
+}
+
 func TestInlineJSONDoesNotIgnoreRequestedEncoding(t *testing.T) {
 	selection := request("raw", map[string]string{"a": "value"})
 	selection.Outputs["a"] = processes.Output{TransmissionMode: "value", Format: &processes.Format{MediaType: "application/json", Encoding: "gzip"}}

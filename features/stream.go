@@ -25,10 +25,10 @@ var ErrCollectionTooLarge = errors.New("feature collection exceeds response limi
 // EncodeFeature validates and encodes one feature, with bounded raw geometry/property inputs.
 // maxBytes limits the encoded feature, not a complete collection. Zero is not unlimited.
 func EncodeFeature(feature Feature, maxBytes int) ([]byte, error) {
-	return encodeFeature(feature, maxBytes, false)
+	return encodeFeature(feature, maxBytes, false, common.CRS{})
 }
 
-func encodeFeature(feature Feature, maxBytes int, strict bool) ([]byte, error) {
+func encodeFeature(feature Feature, maxBytes int, strict bool, pageCRS common.CRS) ([]byte, error) {
 	if maxBytes <= 0 || len(feature.Geometry) > maxBytes || len(feature.Properties) > maxBytes {
 		return nil, ErrFeatureTooLarge
 	}
@@ -38,7 +38,13 @@ func encodeFeature(feature Feature, maxBytes int, strict bool) ([]byte, error) {
 	if feature.Type != "Feature" {
 		return nil, fmt.Errorf("provider returned a non-feature")
 	}
-	if feature.CRS != (common.CRS{}) {
+	if pageCRS != (common.CRS{}) {
+		// newCollectionStream already validated the page's immutable CRS.
+		if feature.CRS != (common.CRS{}) && feature.CRS != pageCRS {
+			return nil, fmt.Errorf("provider feature CRS differs from page CRS")
+		}
+		feature.CRS = pageCRS
+	} else if feature.CRS != (common.CRS{}) {
 		if err := feature.CRS.Validate(); err != nil {
 			return nil, fmt.Errorf("provider feature CRS: %w", err)
 		}
@@ -244,13 +250,7 @@ func (s *collectionStream) advance() error {
 	if s.count >= s.limit {
 		return fmt.Errorf("provider exceeded requested feature limit")
 	}
-	if s.page.CRS != (common.CRS{}) {
-		if feature.CRS != (common.CRS{}) && feature.CRS != s.page.CRS {
-			return fmt.Errorf("provider feature CRS differs from page CRS")
-		}
-		feature.CRS = s.page.CRS
-	}
-	data, err := encodeFeature(feature, s.maxBytes, s.validateGeometry)
+	data, err := encodeFeature(feature, s.maxBytes, s.validateGeometry, s.page.CRS)
 	if err != nil {
 		return err
 	}

@@ -50,6 +50,61 @@ func TestProviderCloseDiagnostic(t *testing.T) {
 	}
 }
 
+func TestHandlerOwnsRequestFormat(t *testing.T) {
+	mapQuery := adaptertest.MapQuery("1.3.0")
+	for _, tc := range []struct {
+		name         string
+		protocol     owscore.Protocol
+		query, media string
+	}{
+		{"map", owscore.WMS, mapQuery, "image/png"},
+		{"map info", owscore.WMS, strings.Replace(mapQuery, "REQUEST=GetMap", "REQUEST=GetFeatureInfo", 1) + "&QUERY_LAYERS=world&INFO_FORMAT=application/json&I=1&J=1", "application/json"},
+		{"tile", owscore.WMTS, adaptertest.TileQuery, "image/png"},
+		{"tile info", owscore.WMTS, strings.Replace(adaptertest.TileQuery, "REQUEST=GetTile", "REQUEST=GetFeatureInfo", 1) + "&INFOFORMAT=application/json&I=1&J=1", "application/json"},
+	} {
+		for _, media := range []string{tc.media, "text/plain"} {
+			t.Run(tc.name+"/"+media, func(t *testing.T) {
+				body := &trackedBody{Reader: strings.NewReader("x")}
+				result := func(format *string) (response.Payload, error) {
+					if *format != tc.media {
+						t.Errorf("negotiated %q, want %q", *format, tc.media)
+					}
+					*format = "text/plain"
+					return response.Stream(media, body, 1), nil
+				}
+				cfg := makeConfig(t)
+				cfg.Handlers.GetMap = func(_ context.Context, r *wms.MapRequest) (response.Payload, error) {
+					return result(&r.Format)
+				}
+				cfg.Handlers.GetWMSFeatureInfo = func(_ context.Context, r *wms.FeatureInfoRequest) (response.Payload, error) {
+					return result(&r.InfoFormat)
+				}
+				cfg.Handlers.GetTile = func(_ context.Context, r *wmts.TileRequest) (response.Payload, error) {
+					return result(&r.Format)
+				}
+				cfg.Handlers.GetWMTSFeatureInfo = func(_ context.Context, r *wmts.FeatureInfoRequest) (response.Payload, error) {
+					return result(&r.InfoFormat)
+				}
+				plan, err := engine(t, cfg).Handle(t.Context(), server.Input{Method: "GET", Protocol: tc.protocol, RawQuery: tc.query})
+				if err != nil {
+					t.Fatal(err)
+				}
+				data := readPlan(t, plan)
+				if media == tc.media {
+					if plan.Status != 200 || plan.ProtocolError != nil || plan.Headers["Content-Type"] != media || string(data) != "x" {
+						t.Errorf("expected matching payload, got %d %s", plan.Status, data)
+					}
+				} else if plan.ProtocolError == nil || string(data) == "x" {
+					t.Errorf("accepted a mismatched payload: %d %s", plan.Status, data)
+				}
+				if body.closes != 1 {
+					t.Errorf("closes = %d", body.closes)
+				}
+			})
+		}
+	}
+}
+
 func TestConditionalResults(t *testing.T) {
 	inputs := map[string]server.Input{
 		"WMS":       {Method: "GET", Protocol: owscore.WMS, RawQuery: adaptertest.MapQuery("1.3.0")},
@@ -259,7 +314,7 @@ func TestConditionalDiscardCancellationIsNotSuccess(t *testing.T) {
 	defer cancel()
 	body := &cancelCloseBody{cancel: cancel}
 	config.Handlers.GetTile = func(context.Context, *wmts.TileRequest) (response.Payload, error) {
-		p := response.Stream("image/png", body, 4)
+		p := response.Payload{ContentType: "image/png", Body: body, Length: 4}
 		p.Cache.ETag = `"v1"`
 		return p, nil
 	}
@@ -279,6 +334,22 @@ func TestConditionalDiscardCancellationIsNotSuccess(t *testing.T) {
 	status, _ := call(t, e, capabilities(owscore.WMTS, "1.0.0"))
 	if status != 200 {
 		t.Fatal("slot leaked", status)
+	}
+}
+
+func TestConditionalDiscardPanicReleasesAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		stream   bool
+		closeErr error
+	}{
+		{"stream", true, nil},
+		{"body", false, nil},
+		{"body close failure", false, errors.New("discard failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkConditionalDiscardPanic(t, tc.stream, tc.closeErr)
+		})
 	}
 }
 
@@ -626,6 +697,36 @@ func TestErrorResponseHonorsParentCancellation(t *testing.T) {
 	}
 }
 
+func TestObserverDispatchStages(t *testing.T) {
+	cfg := makeConfig(t)
+	cfg.MaxConcurrent = 1
+	var stages []string
+	cfg.Observer = func(event server.Event) { stages = append(stages, event.Stage) }
+	e := engine(t, cfg)
+	in := server.Input{Method: "POST", Protocol: owscore.WMTS, RawQuery: adaptertest.TileQuery}
+	if status, _ := call(t, e, in); status != 405 || strings.Join(stages, ",") != "start,handoff,finish" {
+		t.Fatal(status, stages)
+	}
+	stages = nil
+	in.Method = "GET"
+	plan, err := e.Handle(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted := stages
+	stages = nil
+	status, _ := call(t, e, in)
+	rejected := stages
+	stages = admitted
+	readPlan(t, plan)
+	if status != 503 || strings.Join(rejected, ",") != "reject" {
+		t.Fatal(status, rejected)
+	}
+	if plan.Status != 200 || strings.Join(stages, ",") != "start,business,handoff,finish" {
+		t.Fatal(plan.Status, stages)
+	}
+}
+
 func TestFinishObserverPanicStillCancelsAndCloses(t *testing.T) {
 	config := makeConfig(t)
 	body := &trackedBody{Reader: strings.NewReader("tile")}
@@ -953,6 +1054,56 @@ type panicCloseBody struct{ io.Reader }
 
 func (b *panicCloseBody) Close() error { panic("foreign close panic") }
 
+func checkConditionalDiscardPanic(t *testing.T, stream bool, closeErr error) {
+	t.Helper()
+	cfg := makeConfig(t)
+	cfg.MaxConcurrent = 1
+	parent, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	body := &cancelCloseBody{cancel: cancel, closeErr: closeErr}
+	cfg.Handlers.GetTile = func(context.Context, *wmts.TileRequest) (response.Payload, error) {
+		p := response.Payload{ContentType: "image/png", Body: body, Length: 4}
+		if stream {
+			p = response.Stream("image/png", body, 4)
+		}
+		p.Cache.ETag = `"v1"`
+		return p, nil
+	}
+	var handoffs int
+	cfg.Observer = func(event server.Event) {
+		if event.Stage == "handoff" {
+			handoffs++
+		}
+	}
+	policy := exception.Policy{Customize: func(_ owscore.Meta, kind owscore.Kind, d exception.Details) exception.Details {
+		if kind == owscore.Internal {
+			panic("exception callback")
+		}
+		return d
+	}}
+	e, err := server.NewWithOptions(cfg, server.Options{Exceptions: map[owscore.Protocol]exception.Policy{owscore.WMTS: policy}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if got := recover(); got != "exception callback" {
+				t.Errorf("panic = %v", got)
+			}
+		}()
+		plan, err := e.Handle(parent, server.Input{Method: "GET", Protocol: owscore.WMTS, RawQuery: adaptertest.TileQuery, IfNoneMatch: `"v1"`})
+		if plan != nil {
+			_ = plan.Finish(0, err)
+		}
+	}()
+	if handoffs != 0 || body.reads != 0 || body.closes != 1 {
+		t.Errorf("handoffs=%d reads=%d closes=%d", handoffs, body.reads, body.closes)
+	}
+	if status, _ := call(t, e, capabilities(owscore.WMTS, "1.0.0")); status != 200 {
+		t.Fatalf("next request status = %d", status)
+	}
+}
+
 func engine(t *testing.T, config server.Config) *server.Engine {
 	t.Helper()
 	e, err := server.New(config)
@@ -1016,8 +1167,9 @@ func (b *trackedBody) Close() error { b.closes++; return b.closeErr }
 type cancelCloseBody struct {
 	cancel        context.CancelFunc
 	reads, closes int
+	closeErr      error
 }
 
 func (b *cancelCloseBody) Read([]byte) (int, error) { b.reads++; return 0, io.EOF }
 
-func (b *cancelCloseBody) Close() error { b.closes++; b.cancel(); return nil }
+func (b *cancelCloseBody) Close() error { b.closes++; b.cancel(); return b.closeErr }

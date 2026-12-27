@@ -103,11 +103,58 @@ func PublicError(err error) *Error {
 			}
 			public := *e
 			public.Cause = err
+			if first := primaryBranch(err, e); first != nil {
+				public.Cause = &joinedCause{err, first, &public, e.Kind, e.Locator, e.Message}
+			}
 			return &public
 		}
 		err = errors.New("provider returned a typed nil protocol error")
 	}
 	return &Error{Kind: Internal, Message: "The service could not complete the request", Cause: err}
+}
+
+type joinedCause struct {
+	error
+	first            error
+	owner            *Error
+	kind             Kind
+	locator, message string
+}
+
+func (c *joinedCause) Unwrap() error { return c.error }
+
+// OWSPrimary applies only to the unchanged projection. A caller can reuse
+// its private diagnostics while supplying a different public classification.
+func (c *joinedCause) OWSPrimary(e *Error) error {
+	if c.owner != e || e.Kind != c.kind || e.Locator != c.locator || e.Message != c.message {
+		return nil
+	}
+	return c.first
+}
+
+// A domain error found by errors.As may belong to a later branch. Preserve
+// the first branch for codecs that distinguish it from cleanup diagnostics.
+func primaryBranch(err error, domain *Error) error {
+	var first error
+	for src := err; src != nil; {
+		if src == domain {
+			if previous, ok := domain.Cause.(*joinedCause); ok {
+				return previous.OWSPrimary(domain)
+			}
+			return nil
+		}
+		if group, ok := src.(interface{ Unwrap() []error }); ok {
+			branches := group.Unwrap()
+			if len(branches) == 0 {
+				break
+			}
+			first = branches[0]
+			src = first
+			continue
+		}
+		src = errors.Unwrap(src)
+	}
+	return first
 }
 
 // Error returns the safe category and message, excluding the private cause.

@@ -29,14 +29,8 @@ func EncodeException(err error, policy exception.Policy) *response.Plan {
 }
 
 func exceptionPlan(status int, err error, policy exception.Policy) *response.Plan {
-	e := owscore.PublicError(err)
-	// A joined cleanup timeout belongs in diagnostics. Only the primary
-	// protocol error and its own cause determine the response status.
-	var primary *owscore.Error
-	if !errors.As(err, &primary) || primary == nil {
-		primary = e
-	}
-	code, defaultStatus := classifyException(primary)
+	e := exceptionFailure(err)
+	code, defaultStatus := classifyException(e)
 	if status == 0 {
 		status = defaultStatus
 	}
@@ -70,6 +64,20 @@ func exceptionPlan(status int, err error, policy exception.Policy) *response.Pla
 	return plan
 }
 
+// PublicError preserves the full diagnostic chain. For a projected join,
+// use only the first branch for the response, including on re-encoding.
+func exceptionFailure(err error) *owscore.Error {
+	public := owscore.PublicError(err)
+	if group, ok := public.Cause.(interface{ OWSPrimary(*owscore.Error) error }); ok {
+		if first := group.OWSPrimary(public); first != nil {
+			result := *owscore.PublicError(first)
+			result.Cause = err
+			return &result
+		}
+	}
+	return public
+}
+
 func classifyException(e *owscore.Error) (owscore.Kind, int) {
 	switch e.Kind {
 	case CoverageNotDefined, owscore.NotFound:
@@ -85,10 +93,33 @@ func classifyException(e *owscore.Error) (owscore.Kind, int) {
 	case owscore.Unavailable:
 		return owscore.Internal, http.StatusServiceUnavailable
 	}
-	if errors.Is(e, context.DeadlineExceeded) {
+	if primaryDeadline(e.Cause) {
 		return owscore.Internal, http.StatusGatewayTimeout
 	}
 	return owscore.Internal, http.StatusInternalServerError
+}
+
+// Match like errors.Is along the primary path only. A Reader can report a
+// timeout itself even when it wraps a group of lower-level failures.
+func primaryDeadline(err error) bool {
+	for err != nil {
+		if err == context.DeadlineExceeded {
+			return true
+		}
+		if match, ok := err.(interface{ Is(error) bool }); ok && match.Is(context.DeadlineExceeded) {
+			return true
+		}
+		if group, ok := err.(interface{ Unwrap() []error }); ok {
+			branches := group.Unwrap()
+			if len(branches) == 0 {
+				return false
+			}
+			err = branches[0]
+		} else {
+			err = errors.Unwrap(err)
+		}
+	}
+	return false
 }
 
 func coverageUnavailable() *owscore.Error {

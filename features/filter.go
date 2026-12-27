@@ -99,10 +99,20 @@ func (o FilterOptions) Defaults() FilterOptions {
 
 // Validate rejects metadata that disagrees with supported parser types or capabilities.
 func (o FilterOptions) Validate() error {
+	return o.validate(&cql2.Options{}, nil)
+}
+
+// validate prepares the parser for this request and optionally fills the published schema.
+func (o FilterOptions) validate(parser *cql2.Options, properties map[string]QueryableSchema) error {
 	if len(o.Queryables) == 0 || len(o.Queryables) > 4096 {
 		return fmt.Errorf("feature queryables must contain 1 to 4096 fields")
 	}
-	if err := o.parserOptions(common.CRS{}).Validate(); err != nil {
+	*parser = cql2.Options{Operators: o.Operators, PropertyComparisons: o.PropertyComparisons, QuotedPropertyNames: o.QuotedPropertyNames, Limits: o.Limits}
+	parser.Properties = make(map[string]cql2.Type, len(o.Queryables))
+	for name, field := range o.Queryables {
+		parser.Properties[name] = field.Type
+	}
+	if err := parser.Validate(); err != nil {
 		return err
 	}
 	if len(o.AdditionalCRS) > 256 {
@@ -125,8 +135,12 @@ func (o FilterOptions) Validate() error {
 		if !utf8.ValidString(name) || strings.IndexByte(name, 0) >= 0 {
 			return fmt.Errorf("invalid queryable name")
 		}
-		if _, err := field.schema(); err != nil {
+		value, err := field.schema()
+		if err != nil {
 			return err
+		}
+		if properties != nil {
+			properties[name] = value
 		}
 	}
 	for i, language := range o.Languages {
@@ -145,35 +159,24 @@ func (o FilterOptions) Validate() error {
 // Schema builds an independent JSON Schema for the specified queryables URI.
 // The caller supplies trusted collection annotations and an absolute resource URI.
 func (o FilterOptions) Schema(id, title, description string) (QueryablesSchema, error) {
-	if err := o.Validate(); err != nil {
+	properties := make(map[string]QueryableSchema, min(len(o.Queryables), 4096))
+	if err := o.validate(&cql2.Options{}, properties); err != nil {
 		return QueryablesSchema{}, err
 	}
-	o = o.Defaults()
+	languages := slices.Clone(o.Languages)
+	if len(languages) == 0 {
+		languages = []cql2.Language{cql2.Text, cql2.JSON}
+	}
 	schema := QueryablesSchema{Schema: "https://json-schema.org/draft/2020-12/schema", ID: id, Type: "object", Title: title, Description: description,
-		Properties: make(map[string]QueryableSchema, len(o.Queryables)), Languages: o.Languages, Operators: o.parserOptions(common.CRS{}).SupportedOperators(), PropertyComparisons: o.PropertyComparisons, Limits: o.Limits,
+		Properties: properties, Languages: languages, Operators: (cql2.Options{Operators: o.Operators}).SupportedOperators(), PropertyComparisons: o.PropertyComparisons, Limits: o.Limits.Defaults(),
 		FilterCRS: []string{common.CRS84, common.CRS84h}}
 	for _, crs := range o.AdditionalCRS {
 		schema.FilterCRS = append(schema.FilterCRS, crs.URI)
 	}
-	for name, field := range o.Queryables {
-		value, err := field.schema()
-		if err != nil {
-			return QueryablesSchema{}, err
-		}
-		schema.Properties[name] = value
-	}
 	return schema, nil
 }
 
-func (o FilterOptions) parserOptions(crs common.CRS) cql2.Options {
-	properties := make(map[string]cql2.Type, len(o.Queryables))
-	for name, field := range o.Queryables {
-		properties[name] = field.Type
-	}
-	return cql2.Options{Properties: properties, Operators: o.Operators, PropertyComparisons: o.PropertyComparisons, QuotedPropertyNames: o.QuotedPropertyNames, CRS: crs.URI, CRSDefinition: crs, Limits: o.Limits}
-}
-
-func (o FilterOptions) parse(values common.Query) (*Filter, error) {
+func (o FilterOptions) parse(values common.Query, parser cql2.Options) (*Filter, error) {
 	raw, present := values["filter"]
 	language := cql2.Text
 	if value, ok := values["filter-lang"]; ok {
@@ -222,7 +225,8 @@ func (o FilterOptions) parse(values common.Query) (*Filter, error) {
 		}
 		return nil, nil
 	}
-	expression, err := cql2.Parse(raw, language, o.parserOptions(crs))
+	parser.CRS, parser.CRSDefinition = crs.URI, crs
+	expression, err := cql2.Parse(raw, language, parser)
 	if err != nil {
 		failure := common.Invalid("filter")
 		failure.Cause = err

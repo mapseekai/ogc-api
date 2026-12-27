@@ -18,6 +18,9 @@ import (
 //go:embed fixture.png
 var pngData []byte
 
+// Config builds WMS and WMTS fixtures under the public HTTP(S) base URL.
+// Supply a deployment prefix without a query or fragment. The host mounts
+// the advertised KVP endpoints and REST templates.
 func Config(baseURL string) (server.Config, error) {
 	mapCatalog, tileCatalog := Catalogs()
 	snapshot, err := server.NewSnapshot(&mapCatalog, &tileCatalog)
@@ -50,6 +53,8 @@ func Config(baseURL string) (server.Config, error) {
 	}, nil
 }
 
+// Catalogs returns fresh, caller-owned WMS and WMTS catalogs for the world
+// layer. Their identifiers match the static responses used by Config.
 func Catalogs() (wms.Catalog, wmts.Catalog) {
 	service := owscore.Service{Title: "ogc-api demo & test", Abstract: "Static protocol fixtures, not generated maps"}
 	mapCatalog := wms.Catalog{
@@ -95,8 +100,12 @@ func Address() string {
 	return "127.0.0.1:8080"
 }
 
+// PNG returns a new reader over the shared, immutable fixture image.
+// Transfer the payload to the engine or close it after use.
 func PNG() response.Payload { return response.Bytes("image/png", pngData) }
 
+// Info returns an empty GeoJSON feature collection for GetFeatureInfo.
+// Transfer the payload to the engine or close it after use.
 func Info() response.Payload {
 	return response.Bytes("application/json", []byte(`{"type":"FeatureCollection","features":[]}`))
 }

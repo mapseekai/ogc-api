@@ -15,7 +15,8 @@ const Namespace = "http://www.opengis.net/wmts/1.0"
 const OWSNamespace = "http://www.opengis.net/ows/1.1"
 
 // CapabilitiesOptions controls WMTS capability sections, resources and optional feature info.
-// URLs must be trusted. Nil Sections means all; an empty non-nil slice means no sections.
+// URLs must be trusted. A REST PublicBaseURL must omit query and fragment delimiters.
+// Nil Sections means all; an empty non-nil slice means no sections.
 // Minimal emits only the root and revision for an unchanged update sequence.
 type CapabilitiesOptions struct {
 	Endpoint      string
@@ -52,8 +53,8 @@ func EncodeCapabilitiesWithMetadata(c Catalog, options CapabilitiesOptions, meta
 	if err := metadata.Validate(c); err != nil {
 		return nil, err
 	}
-	if options.Router != nil && options.Router.hasQuery && !validResourceBase(options.PublicBaseURL) {
-		return nil, fmt.Errorf("fixed REST queries require a public HTTP(S) base URL without credentials, query or fragment")
+	if options.Router != nil && !options.Router.validBase(options.PublicBaseURL) {
+		return nil, fmt.Errorf("REST base URL must omit query and fragment delimiters and use a public HTTP(S) URL without credentials for fixed queries")
 	}
 	w := xmlutil.New(options.Limits.Defaults().MaxCapabilitiesBytes)
 	attrs := []xmlutil.Attr{

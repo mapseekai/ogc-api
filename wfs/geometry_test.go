@@ -3,12 +3,17 @@ package wfs_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/mapseekai/ogc-api/wfs"
 )
 
 func TestGeometryBindings(t *testing.T) {
+	long := "10000000000000001111" + strings.Repeat("0", 781) + "e-800"
+	// Both spellings represent 1e90000, outside the finite float64 range.
+	z1 := "0." + strings.Repeat("0", 9999) + "1e100000"
+	z2 := "0." + strings.Repeat("0", 10000) + "1e100001"
 	for _, tc := range []struct {
 		name      string
 		value     string
@@ -25,6 +30,14 @@ func TestGeometryBindings(t *testing.T) {
 		{"dimension mismatch", `{"type":"Point","coordinates":[1,2,3]}`, 2, "", 500},
 		{"null ordinate", `{"type":"Point","coordinates":[1,null]}`, 2, "", 500},
 		{"non-closed loop", `{"type":"Polygon","coordinates":[[[0,0],[0,1],[1,1],[1,0]]]}`, 2, "", 500},
+		{"equivalent long endpoint", `{"type":"Polygon","coordinates":[[[1.0000000000000001111,1],[1,2],[2,2],[` + long + `,1]]]}`, 2, `<gml:posList srsDimension="2">1.0000000000000002 1 1 2 2 2 1.0000000000000002 1</gml:posList>`, 200},
+		{"equivalent long start", `{"type":"Polygon","coordinates":[[[` + long + `,1],[1,2],[2,2],[1.0000000000000001111,1]]]}`, 2, `<gml:posList srsDimension="2">1.0000000000000002 1 1 2 2 2 1.0000000000000002 1</gml:posList>`, 200},
+		{"closed spaced ring", `{"type":"Polygon","coordinates":[[ [1,1] , [1,2], [2,2], [10e-1,1.00] ]]}`, 2, `<gml:posList srsDimension="2">1 1 1 2 2 2 1 1</gml:posList>`, 200},
+		{"null endpoint", `{"type":"Polygon","coordinates":[[null,[1,2],[2,2],[1,1]]]}`, 2, "", 500},
+		{"empty endpoint", `{"type":"Polygon","coordinates":[[[1,1],[1,2],[2,2],[]]]}`, 2, "", 500},
+		{"nonfinite equivalent heights", `{"type":"Polygon","coordinates":[[[1,1,` + z1 + `],[2,1,0],[2,2,0],[1,1,` + z2 + `]]]}`, 3, "", 500},
+		{"rounded height", `{"type":"Polygon","coordinates":[[[1,1,1],[2,1,0],[2,2,0],[1,1,1.0000000000000001]]]}`, 3, "", 500},
+
 		{"one line position", `{"type":"LineString","coordinates":[[1,2]]}`, 2, "", 500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

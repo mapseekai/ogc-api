@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"slices"
 	"strconv"
 
+	"github.com/mapseekai/ogc-api/internal/jsonutil"
 	"github.com/mapseekai/ogc-api/internal/xmlutil"
 )
 
@@ -16,8 +18,54 @@ const maxGeometryDepth = 16
 type geometry struct {
 	name      string
 	positions [][]ordinate
-	rings     [][][]ordinate
+	rings     []linearRing
 	members   []geometry
+}
+
+type linearRing [][]ordinate
+
+// UnmarshalJSON compares the original endpoints before binary rounding can hide an open ring.
+func (r *linearRing) UnmarshalJSON(ring []byte) error {
+	if err := json.Unmarshal(ring, (*[][]ordinate)(r)); err != nil {
+		return err
+	}
+	positions := *r
+	if len(positions) < 4 || len(positions[0]) == 0 || len(positions[len(positions)-1]) == 0 {
+		return fmt.Errorf("invalid GeoJSON polygon ring")
+	}
+	// Valid positions are flat arrays of numbers. The first closing and last
+	// opening brackets inside the ring delimit the two original endpoints.
+	inner := ring[1 : len(ring)-1]
+	first := inner[:bytes.IndexByte(inner, ']')+1]
+	last := inner[bytes.LastIndexByte(inner, '['):]
+	if !jsonutil.EqualPosition(first, last) {
+		return fmt.Errorf("invalid GeoJSON polygon ring")
+	}
+	// Long, equivalent tokens can round differently in ParseFloat. Reconcile
+	// only those ordinates for GML, leaving raw GeoJSON untouched.
+	start, end := positions[0], positions[len(positions)-1]
+	if slices.Equal(start, end) {
+		return nil
+	}
+	var numbers []json.Number
+	if err := json.Unmarshal(first, &numbers); err != nil {
+		return err
+	}
+	for i, n := range numbers {
+		if start[i] == end[i] {
+			continue
+		}
+		precise, _, err := big.ParseFloat(n.String(), 10, 53, big.ToNearestEven)
+		if err != nil {
+			return err
+		}
+		value, _ := precise.Float64()
+		if math.IsInf(value, 0) {
+			return fmt.Errorf("invalid GeoJSON ordinate")
+		}
+		start[i], end[i] = ordinate(value), ordinate(value)
+	}
+	return nil
 }
 
 type ordinate float64
@@ -44,6 +92,9 @@ func decodeGeometry(raw json.RawMessage, dimensions, depth int, allowEmptyPoint 
 	var kind string
 	if json.Unmarshal(raw, &object) != nil || json.Unmarshal(object["type"], &kind) != nil || object["crs"] != nil {
 		return geometry{}, fmt.Errorf("invalid GeoJSON geometry")
+	}
+	if err := validateGeoJSONBBox(object["bbox"], dimensions); err != nil {
+		return geometry{}, err
 	}
 	if kind != "GeometryCollection" {
 		if object["geometries"] != nil {
@@ -93,7 +144,7 @@ func decodeCoordinates(kind string, raw json.RawMessage, dimensions int, allowEm
 			return geometry{}, fmt.Errorf("invalid GeoJSON polygon")
 		}
 		for _, ring := range shape.rings {
-			if !validPositions(ring, dimensions, 4) || !slices.Equal(ring[0], ring[len(ring)-1]) {
+			if !validPositions(ring, dimensions, 4) {
 				return geometry{}, fmt.Errorf("invalid GeoJSON polygon ring")
 			}
 		}

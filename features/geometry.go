@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"slices"
+	"strconv"
 
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/internal/jsonutil"
 )
 
 // Output validation checks representation structure, not topology or the
@@ -21,7 +22,7 @@ func validateOutputGeometry(raw json.RawMessage, crs *common.CRS, depth int, str
 	if err != nil {
 		return fmt.Errorf("provider returned invalid geometry: %w", err)
 	}
-	if rawBBox, ok := geometry["bbox"]; ok {
+	if rawBBox := geometry.bbox; rawBBox != nil {
 		var bbox []float64
 		if err := json.Unmarshal(rawBBox, &bbox); err != nil || bytes.Contains(rawBBox, []byte("null")) {
 			return fmt.Errorf("provider geometry bbox must contain only numbers")
@@ -33,12 +34,9 @@ func validateOutputGeometry(raw json.RawMessage, crs *common.CRS, depth int, str
 			return fmt.Errorf("provider geometry bbox: %w", err)
 		}
 	}
-	var typ string
-	if err := json.Unmarshal(geometry["type"], &typ); err != nil {
-		return fmt.Errorf("provider returned invalid geometry type: %w", err)
-	}
+	typ := geometry.kind
 	var members []json.RawMessage
-	if data, ok := geometry["geometries"]; ok {
+	if data := geometry.geometries; data != nil {
 		if err := json.Unmarshal(data, &members); err != nil {
 			return fmt.Errorf("provider returned invalid geometries: %w", err)
 		}
@@ -63,36 +61,61 @@ func validateOutputGeometry(raw json.RawMessage, crs *common.CRS, depth int, str
 	if strict {
 		kind = typ
 	}
-	return validateOutputCoordinates(geometry["coordinates"], level, crs, true, kind)
+	return validateOutputCoordinates(geometry.coordinates, level, crs, true, kind)
 }
 
 // GeoJSON is emitted as supplied. Struct decoding folds case and map decoding
 // keeps the last duplicate, either of which can hide a bbox from validation.
-func geometryMembers(raw json.RawMessage) (map[string]json.RawMessage, error) {
+func geometryMembers(raw json.RawMessage) (geometryFields, error) {
+	var fields geometryFields
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return nil, fmt.Errorf("expected a geometry object")
+		return fields, fmt.Errorf("expected a geometry object")
 	}
-	fields := make(map[string]json.RawMessage)
+	var hasType bool
 	for decoder.More() {
 		token, err := decoder.Token()
 		key, ok := token.(string)
-		if err != nil || !ok || fields[key] != nil {
-			return nil, fmt.Errorf("duplicate or invalid geometry member")
+		if err != nil || !ok {
+			return fields, fmt.Errorf("invalid geometry member")
 		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
+		var target *json.RawMessage
 		switch key {
-		case "type", "bbox", "coordinates", "geometries":
-			fields[key] = value
+		case "type":
+			if hasType {
+				return fields, fmt.Errorf("duplicate geometry member")
+			}
+			hasType = true
+			if err := decoder.Decode(&fields.kind); err != nil {
+				return fields, err
+			}
+			continue
+		case "bbox":
+			target = &fields.bbox
+		case "coordinates":
+			target = &fields.coordinates
+		case "geometries":
+			target = &fields.geometries
+		default:
+			var discard json.RawMessage
+			target = &discard
+		}
+		if *target != nil {
+			return fields, fmt.Errorf("duplicate geometry member")
+		}
+		if err := decoder.Decode(target); err != nil {
+			return fields, err
 		}
 	}
 	if _, err := decoder.Token(); err != nil || len(bytes.TrimSpace(raw[decoder.InputOffset():])) != 0 {
-		return nil, fmt.Errorf("invalid end of geometry object")
+		return fields, fmt.Errorf("invalid end of geometry object")
 	}
 	return fields, nil
+}
+
+type geometryFields struct {
+	kind                          string
+	bbox, coordinates, geometries json.RawMessage
 }
 
 func validateOutputCoordinates(raw json.RawMessage, level int, crs *common.CRS, root bool, kind string) error {
@@ -115,9 +138,7 @@ func validateOutputCoordinates(raw json.RawMessage, level int, crs *common.CRS, 
 				return fmt.Errorf("provider line requires at least two positions")
 			}
 		case "Polygon", "MultiPolygon":
-			var first, last []float64
-			if len(values) < 4 || json.Unmarshal(values[0], &first) != nil ||
-				json.Unmarshal(values[len(values)-1], &last) != nil || !slices.Equal(first, last) {
+			if len(values) < 4 || !jsonutil.EqualPosition(values[0], values[len(values)-1]) {
 				return fmt.Errorf("provider ring requires at least four positions and identical endpoints")
 			}
 		}
@@ -142,7 +163,9 @@ func validateOutputCoordinates(raw json.RawMessage, level int, crs *common.CRS, 
 		if len(number) == 0 || !(number[0] == '-' || number[0] >= '0' && number[0] <= '9') {
 			return fmt.Errorf("provider geometry coordinate must be a finite number")
 		}
-		if err := json.Unmarshal(number, &position[i]); err != nil || math.IsNaN(position[i]) || math.IsInf(position[i], 0) {
+		var err error
+		position[i], err = strconv.ParseFloat(string(number), 64)
+		if err != nil || math.IsNaN(position[i]) || math.IsInf(position[i], 0) {
 			return fmt.Errorf("provider geometry coordinate must be a finite number")
 		}
 	}

@@ -233,6 +233,84 @@ func BenchmarkRejectOversizedFeature(b *testing.B) {
 	}
 }
 
+func TestStreamCRSScope(t *testing.T) {
+	pageCRS := common.CRS{URI: "https://example.org/custom", Dimensions: 2, AxisOrder: common.XY}
+	invalid := pageCRS
+	invalid.URI = "invalid"
+	if _, err := features.EncodeFeature(features.Feature{CRS: invalid}, 256); err == nil {
+		t.Fatal("invalid standalone CRS")
+	}
+	for _, tc := range []struct {
+		name       string
+		page, item common.CRS
+		valid      bool
+	}{
+		{"inherited", pageCRS, common.CRS{}, true},
+		{"matching", pageCRS, pageCRS, true},
+		{"standalone", common.CRS{}, invalid, false},
+		{"invalid page", invalid, invalid, false},
+		{"conflict", pageCRS, featureCRS(t, common.CRS84), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := &pageCursor{values: make([]features.Feature, 100)}
+			for i := range items.values {
+				items.values[i] = features.Feature{CRS: tc.item, Geometry: json.RawMessage(`{"type":"Point","coordinates":[1000,2000]}`)}
+			}
+			data, err := features.EncodeCollection(t.Context(), features.Page{Items: items, CRS: tc.page}, nil, 100, 256, 32768)
+			if (err == nil) != tc.valid || items.closed != 1 || tc.valid && bytes.Count(data, []byte(`[1000,2000]`)) != 100 {
+				t.Fatalf("err=%v, closes=%d, bytes=%d", err, items.closed, len(data))
+			}
+		})
+	}
+}
+
+func TestCollectionExactRingClosure(t *testing.T) {
+	for _, tc := range []struct {
+		last     string
+		z, valid bool
+	}{
+		{"1", false, true}, {"1.0", false, true}, {"10e-1", false, true}, {"1.0000000000000001", false, false}, {"1.01", false, false},
+		{"10e-1", true, true}, {"1.0000000000000001", true, false},
+	} {
+		t.Run(tc.last, func(t *testing.T) {
+			raw := json.RawMessage(`{"type":"MultiPolygon","coordinates":[[[[0,0],[5,0],[5,5],[0,0]],[[1,1],[2,1],[2,2],[` + tc.last + `,1]]]]}`)
+			if tc.z {
+				raw = json.RawMessage(`{"type":"Polygon","coordinates":[[[1,1,1],[2,1,0],[2,2,0],[1,1,` + tc.last + `]]]}`)
+			}
+			items := &pageCursor{values: []features.Feature{{Geometry: raw}}}
+			data, err := features.EncodeCollection(t.Context(), features.Page{Items: items}, nil, 1, 512, 1024)
+			if (err == nil) != tc.valid || items.closed != 1 || tc.valid && !bytes.Contains(data, raw) || !tc.valid && len(data) != 0 {
+				t.Fatalf("err=%v, closes=%d, body=%s", err, items.closed, data)
+			}
+		})
+	}
+}
+
+func BenchmarkPointPage(b *testing.B) {
+	crs, _ := common.CRSByURI(common.CRS84)
+	for _, tc := range []struct {
+		name string
+		crs  common.CRS
+	}{
+		{"none", common.CRS{}}, {"CRS84", crs}, {"custom", common.CRS{URI: "https://example.org/custom", Dimensions: 2, AxisOrder: common.XY}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				items := &cursor{count: 100}
+				payload, err := features.Stream(b.Context(), features.Page{Items: items, CRS: tc.crs}, []common.Link{}, 100, 1024)
+				if err != nil {
+					b.Fatal(err)
+				}
+				_, err = io.Copy(io.Discard, payload.Body)
+				if closeErr := payload.Close(); err != nil || closeErr != nil || items.closed != 1 {
+					b.Fatal(err, closeErr, items.closed)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkCollectionStream(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {

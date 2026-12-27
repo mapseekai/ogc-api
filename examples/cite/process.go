@@ -119,7 +119,8 @@ func (j *echoJobs) Results(ctx context.Context, id string) (processes.JobResults
 		return processes.JobResults{}, err
 	}
 	results, err := j.execute(ctx, request)
-	return processes.JobResults{Request: request, Results: results}, err
+	selection := processes.Execute{Response: request.Response, Outputs: request.Outputs}
+	return processes.JobResults{Request: selection, Results: results}, err
 }
 
 func (j *echoJobs) ListJobs(ctx context.Context, query processes.JobQuery) (processes.JobPage, error) {

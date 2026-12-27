@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/cql2"
 )
 
 // Defaults returns independent query policy with finite pagination limits.
@@ -29,7 +30,9 @@ func (o Options) Defaults() Options {
 }
 
 // Validate rejects ambiguous reserved filter names and invalid deployment limits.
-func (o Options) Validate() error {
+func (o Options) Validate() error { return o.validate(&cql2.Options{}) }
+
+func (o Options) validate(parser *cql2.Options) error {
 	o = o.withDefaults()
 	if o.DefaultLimit > o.MaxLimit {
 		return fmt.Errorf("default feature limit exceeds maximum")
@@ -47,7 +50,7 @@ func (o Options) Validate() error {
 		seen[name] = true
 	}
 	if o.Filter != nil {
-		if err := o.Filter.Validate(); err != nil {
+		if err := o.Filter.validate(parser, nil); err != nil {
 			return err
 		}
 		for _, crs := range o.Filter.AdditionalCRS {
@@ -71,7 +74,8 @@ func (o Options) Validate() error {
 // ParseQuery normalizes Part 1 predicates, optional Part 2/3 parameters, and cursor.
 // Input and Options are not mutated; returned slices and maps belong to the request.
 func ParseQuery(values common.Query, options Options) (Query, error) {
-	if err := options.Validate(); err != nil {
+	var parser cql2.Options
+	if err := options.validate(&parser); err != nil {
 		return Query{}, err
 	}
 	options = options.withDefaults()
@@ -112,7 +116,7 @@ func ParseQuery(values common.Query, options Options) (Query, error) {
 		return Query{}, err
 	}
 	if options.Filter != nil {
-		query.Filter, err = options.Filter.parse(values)
+		query.Filter, err = options.Filter.parse(values, parser)
 		if err != nil {
 			return Query{}, err
 		}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/internal/jsonutil"
 )
 
 // ParseQuery parses the draft retrieval/subsetting/field-selection profile.
@@ -113,12 +114,8 @@ func ParseSubsets(value string, axes []string) ([]Subset, error) {
 		if !subsetBound(selection.Lower) || !selection.Slice && !subsetBound(selection.Upper) {
 			return nil, common.Invalid("subset")
 		}
-		if !selection.Slice {
-			low, lowErr := strconv.ParseFloat(selection.Lower, 64)
-			high, highErr := strconv.ParseFloat(selection.Upper, 64)
-			if lowErr == nil && highErr == nil && low > high {
-				return nil, common.Invalid("subset")
-			}
+		if !selection.Slice && reversedSubset(selection) {
+			return nil, common.Invalid("subset")
 		}
 		result = append(result, selection)
 		value = rest[end+1:]
@@ -133,6 +130,20 @@ func ParseSubsets(value string, axes []string) ([]Subset, error) {
 		return nil, common.Invalid("subset")
 	}
 	return result, nil
+}
+
+// The bounds have already passed subsetBound. Order numeric intervals only.
+func reversedSubset(s Subset) bool {
+	if s.Lower == "*" || s.Upper == "*" || s.Lower[0] == '"' || s.Upper[0] == '"' {
+		return false
+	}
+	// Preserve ParseFloat ordering for the existing hexadecimal extension.
+	if strings.ContainsAny(s.Lower, "xX") || strings.ContainsAny(s.Upper, "xX") {
+		low, _ := strconv.ParseFloat(s.Lower, 64)
+		high, _ := strconv.ParseFloat(s.Upper, 64)
+		return low > high
+	}
+	return jsonutil.CompareDecimal(strings.ReplaceAll(s.Lower, "_", ""), strings.ReplaceAll(s.Upper, "_", "")) > 0
 }
 
 func subsetBound(value string) bool {

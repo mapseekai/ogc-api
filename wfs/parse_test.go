@@ -111,12 +111,12 @@ func TestParseSelectors(t *testing.T) {
 }
 
 func TestPOSTCancellationBetweenReads(t *testing.T) {
-	e := fixture(t, func(context.Context, wfs.Query) (wfs.Page, error) {
-		t.Fatal("canceled request reached the provider")
-		return wfs.Page{}, nil
-	})
 	for _, mode := range []string{"Parse", "Handle"} {
 		t.Run(mode, func(t *testing.T) {
+			e := fixture(t, func(context.Context, wfs.Query) (wfs.Page, error) {
+				t.Fatal("canceled request reached the provider")
+				return wfs.Page{}, nil
+			})
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			body := &cancelingBody{cancel: cancel}

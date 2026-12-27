@@ -497,7 +497,9 @@ func (s *Snapshot) resolveCollection(ctx context.Context, scope, id string, budg
 	}
 	resource.Metadata.Links = nil
 	view := &Snapshot{baseURL: s.baseURL, basePath: s.basePath, grids: s.grids, preserveEmptyText: s.preserveEmptyText, metadataCacheControl: "private, no-cache", documents: make(map[string]document)}
-	binding, err := view.prepareCollection(resource, budget, view.documentWriter(&budget))
+	// The response path hashes only the requested document, including its scope.
+	add := view.documentWriter(&budget, func(data []byte) document { return document{data: data, media: common.JSON} })
+	binding, err := view.prepareCollection(resource, budget, add)
 	if err != nil {
 		return nil, invalidProviderResult(err)
 	}

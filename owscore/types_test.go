@@ -1,6 +1,8 @@
 package owscore_test
 
 import (
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/mapseekai/ogc-api/owscore"
@@ -33,5 +35,25 @@ func TestTypedNilPublicErrorIsInternalFailure(t *testing.T) {
 	result := owscore.PublicError(cause)
 	if result == nil || result.Kind != owscore.Internal {
 		t.Fatalf("invalid public failure: %v", result)
+	}
+}
+
+func TestPublicErrorJoinedDiagnostics(t *testing.T) {
+	primary := errors.New("private reader")
+	domain := owscore.Invalid("cleanup")
+	joined := errors.Join(primary, domain)
+	domainFirst := errors.Join(domain, primary)
+	for _, err := range []error{joined, fmt.Errorf("wrapped: %w", joined), domainFirst} {
+		public := owscore.PublicError(err)
+		if public == domain || public.Kind != domain.Kind || public.Message != domain.Message || public.Locator != domain.Locator {
+			t.Fatalf("unexpected projection: %+v", public)
+		}
+		if domain.Cause != nil || owscore.PublicError(public) != public ||
+			!errors.Is(public, err) || !errors.Is(public, primary) || !errors.Is(public, domain) {
+			t.Fatal("lost original error or changed domain error")
+		}
+		if err == domainFirst && public.Cause != domainFirst {
+			t.Fatal("a primary domain error needs no extra diagnostic wrapper")
+		}
 	}
 }

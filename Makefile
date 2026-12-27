@@ -35,11 +35,7 @@ lint-tool:
 		install -m 755 "$$name/golangci-lint" "$$dest/golangci-lint"
 
 test:
-	@set -e; modules="$$(go list -m -f '{{.Dir}}')"; \
-		test -n "$$modules" || { echo "No workspace modules found" >&2; exit 1; }; \
-		printf '%s\n' "$$modules" | while IFS= read -r module; do \
-		(cd "$$module" && go test ./...) || exit $$?; \
-	done
+	@python3 scripts/check.py --test-only
 
 consumers:
 	python3 scripts/test_consumers.py

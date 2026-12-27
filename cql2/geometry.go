@@ -79,6 +79,9 @@ func (p *textParser) coordinateBody(depth int) Coordinates {
 			if !p.take(',') {
 				break
 			}
+			if p.token.kind != '(' {
+				p.fail("coordinate group")
+			}
 		}
 		return c
 	}

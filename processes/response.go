@@ -137,8 +137,8 @@ func checkResults(request Execute, results Results) error {
 				return fmt.Errorf("process returned invalid JSON")
 			}
 			if expected != "" {
-				media, _, err := mime.ParseMediaType(expected)
-				if err != nil || media != common.JSON {
+				media, params, err := mime.ParseMediaType(expected)
+				if err != nil || media != common.JSON || len(params) != 0 {
 					return fmt.Errorf("JSON process output differs from requested media type")
 				}
 			}

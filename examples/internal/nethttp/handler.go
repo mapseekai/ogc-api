@@ -12,6 +12,9 @@ import (
 	"github.com/mapseekai/ogc-api/server"
 )
 
+// Handler serves a fixed WMS or WMTS endpoint. The host chooses the protocol,
+// binding and trusted scope when mounting the route. The handler finishes each
+// response plan after writing the body or encountering a transport error.
 func Handler(engine *server.Engine, endpoint server.Endpoint) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		plan, err := engine.Handle(r.Context(), server.Input{
