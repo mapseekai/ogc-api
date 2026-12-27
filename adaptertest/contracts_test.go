@@ -69,7 +69,12 @@ func TestConditionalResultsDecodedParams(t *testing.T) {
 			w.Header().Add("Vary", "X-API-Key, X-Tenant")
 			w.WriteHeader(plan.Status)
 			var n int64
-			if r.Method != http.MethodHead {
+			switch {
+			case r.Method == http.MethodHead || plan.Status == http.StatusNoContent || plan.Status == http.StatusNotModified:
+			case plan.Length >= 0:
+				// The client can close the connection as soon as it receives Content-Length bytes.
+				n, err = io.CopyN(w, plan.Body, plan.Length)
+			default:
 				n, err = io.Copy(w, plan.Body)
 			}
 			if err := plan.Finish(n, err); err != nil {
