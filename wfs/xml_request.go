@@ -2,6 +2,7 @@ package wfs
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/mapseekai/ogc-api/owscore"
+	"github.com/mapseekai/ogc-api/response"
 )
 
 const (
@@ -29,7 +31,7 @@ type xmlNode struct {
 	end        int
 }
 
-func readPOST(input Input, limits owscore.Limits, deferQueryCount bool) (wireRequest, error) {
+func readPOST(ctx context.Context, input Input, limits owscore.Limits, deferQueryCount bool) (wireRequest, error) {
 	if input.RawQuery != "" {
 		return wireRequest{}, owscore.Fail(owscore.InvalidParameter, "QUERY", "POST operation parameters belong in the XML body")
 	}
@@ -40,7 +42,8 @@ func readPOST(input Input, limits owscore.Limits, deferQueryCount bool) (wireReq
 		return wireRequest{}, owscore.Missing("XML")
 	}
 	limit := min(int64(limits.MaxQueryBytes), math.MaxInt64-1)
-	data, err := io.ReadAll(io.LimitReader(input.Body, limit+1))
+	reader := &response.Reader{Context: ctx, Source: input.Body, Length: -1}
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
 	if err != nil {
 		return wireRequest{}, fmt.Errorf("read WFS request body: %w", err)
 	}

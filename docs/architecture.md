@@ -99,6 +99,6 @@ If validation or negotiation fails before handoff, the engine closes owned conte
 
 Admission capacity is acquired when a request enters and returned in `Plan.Finish`, covering the full streaming lifetime. Internal atomic counters do not build a waiter queue. Immutable snapshots, pre-encoded metadata, and matrix indexes keep allocations low on the hot path.
 
-The `Observer` receives `start`, `business`, `handoff`, and `finish` events synchronously. `ProtocolError` records the protocol outcome, `Error` records processing or transport errors, and `BytesRead` counts payload bytes read by the server and handed to the transport.
+When capacity is exhausted, the observer receives only `reject`. For admitted requests, the `Observer` receives `start`, `business`, `handoff`, and `finish` events synchronously. `ProtocolError` records the protocol outcome, `Error` records processing or transport errors, and `BytesRead` counts payload bytes read by the server and handed to the transport.
 
 See [HTTP integration](adapter-guide.md), [conditional responses](conditional-responses.md), [concurrency limits](high-concurrency.md), and [package boundaries](public-api.md).

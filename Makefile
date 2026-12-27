@@ -35,7 +35,9 @@ lint-tool:
 		install -m 755 "$$name/golangci-lint" "$$dest/golangci-lint"
 
 test:
-	go list -m -f '{{.Dir}}' | while IFS= read -r module; do \
+	@set -e; modules="$$(go list -m -f '{{.Dir}}')"; \
+		test -n "$$modules" || { echo "No workspace modules found" >&2; exit 1; }; \
+		printf '%s\n' "$$modules" | while IFS= read -r module; do \
 		(cd "$$module" && go test ./...) || exit $$?; \
 	done
 

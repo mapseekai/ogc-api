@@ -23,6 +23,87 @@ import (
 	"github.com/mapseekai/ogc-api/tiles"
 )
 
+func TestProviderDirectoryConstraints(t *testing.T) {
+	provider := directoryProvider{}
+	if _, err := api.NewSnapshot(directoryCatalog(provider, "same", "same")); err == nil {
+		t.Fatal("duplicate registration accepted")
+	}
+	c := directoryCatalog(provider, "roads", "buildings")
+	for i := range c.Collections {
+		c.Collections[i].Metadata.Description = strings.Repeat("x", 4096)
+	}
+	c.MetadataBudget = 8192
+	if _, err := api.NewSnapshot(c); err == nil {
+		t.Fatal("discarded descriptions were not charged to the cumulative metadata budget")
+	}
+	c.MetadataBudget = 0
+	e := engine(t, c, 1)
+	for path, want := range map[string]int{"/collections/roads": 404, "/collections/roads/items/one": 200, "/api": 200} {
+		status, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc" + path})
+		if status != want || path == "/api" && !strings.Contains(string(data), "/collections/{collectionId}/items") {
+			t.Fatalf("%s: %d %.120s", path, status, data)
+		}
+	}
+}
+
+func TestProviderDirectoryStorage(t *testing.T) {
+	const count = 32
+	ids := make([]string, count)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("c%d", i)
+	}
+	allocations := func(provider api.CollectionMetadataProvider) float64 {
+		c := directoryCatalog(provider, ids...)
+		return testing.AllocsPerRun(5, func() { mustDirectorySnapshot(t, c) })
+	}
+	static, lazy := allocations(nil), allocations(directoryProvider{})
+	if static-lazy < count {
+		t.Fatalf("expected to skip per-collection validators: static %.0f, provider %.0f", static, lazy)
+	}
+}
+
+func BenchmarkSnapshotDirectory(b *testing.B) {
+	ids := make([]string, 1000)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("c%d", i)
+	}
+	for _, tc := range []struct {
+		name     string
+		provider api.CollectionMetadataProvider
+	}{{"static", nil}, {"provider", directoryProvider{}}} {
+		b.Run(tc.name, func(b *testing.B) {
+			c := directoryCatalog(tc.provider, ids...)
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := api.NewSnapshot(c); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestCatalogBaseURLQueryDelimiter(t *testing.T) {
+	for _, base := range []string{"https://example.test/ogc?", "https://example.test/ogc", "https://example.test/ogc/", "https://example.test/a%3Fb"} {
+		t.Run(base, func(t *testing.T) {
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			c.BaseURL = base
+			docs, err := api.EncodeDiscovery(c)
+			landing, independentErr := api.EncodeLandingPage(api.LandingPageDeclaration{BaseURL: base, Title: c.Title, Relations: []string{"data"}})
+			if strings.HasSuffix(base, "?") {
+				if err == nil || independentErr == nil {
+					t.Fatalf("empty query accepted: catalog %v, independent %v", err, independentErr)
+				}
+				return
+			}
+			want := strings.TrimSuffix(base, "/") + "/collections"
+			if err != nil || independentErr != nil || !strings.Contains(string(docs.LandingPage), want) || !strings.Contains(string(landing), want) {
+				t.Fatal(err, independentErr, string(docs.LandingPage), string(landing))
+			}
+		})
+	}
+}
+
 func TestCollectionPagingPolicyIsCopiedAndValidated(t *testing.T) {
 	c := directoryCatalog(nil, "a", "b", "c")
 	e := engine(t, c, 1)
@@ -278,6 +359,46 @@ func TestInFlightResponseKeepsOriginalBackend(t *testing.T) {
 	}
 	if string(old) != "old" {
 		t.Fatal("in-flight response switched backends")
+	}
+}
+
+func TestDefaultMapBoundsAtPublication(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		bbox  []float64
+		valid bool
+	}{
+		{"zero width", []float64{0, 0, 0, 1}, false},
+		{"zero height", []float64{0, 0, 1, 0}, false},
+		{"default", nil, true},
+		{"date line", []float64{170, 0, -170, 1}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			service := maps.Service{DefaultBBox: tc.bbox, Formats: []string{"image/png"}, Renderer: maps.RendererFunc(func(_ context.Context, r maps.Request) (maps.Result, error) {
+				return maps.Result{Content: response.Bytes("image/png", []byte("map")), Width: r.Width, Height: r.Height, CRS: r.CRS, BBox: r.BBox}, nil
+			})}
+			c.Collections[0].Map = &service
+			if !tc.valid {
+				if _, err := api.NewSnapshot(c); err == nil {
+					t.Error("invalid collection map published")
+				}
+				collection := service
+				collection.DefaultBBox = nil
+				c.Collections[0].Map, c.Map = &collection, &service
+				if _, err := api.NewSnapshot(c); err == nil {
+					t.Error("invalid dataset map published")
+				}
+				return
+			}
+			c.Map = &service
+			e := engine(t, c, 1)
+			for _, path := range []string{"/ogc/map", "/ogc/collections/roads/map"} {
+				if status, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: path}); status != 200 {
+					t.Fatal(path, status, string(data))
+				}
+			}
+		})
 	}
 }
 

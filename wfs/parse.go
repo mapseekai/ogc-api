@@ -50,7 +50,7 @@ func readInput(ctx context.Context, input Input, limits owscore.Limits, policy s
 		if err := limits.Validate(); err != nil {
 			return wireRequest{}, kvp.Params{}, err
 		}
-		wire, err := readPOST(input, limits.Defaults(), policy.deferQueryCount)
+		wire, err := readPOST(ctx, input, limits.Defaults(), policy.deferQueryCount)
 		return wire, kvp.Params{}, err
 	default:
 		return wireRequest{}, kvp.Params{}, owscore.Fail(owscore.UnsupportedOperation, "METHOD", "Use GET or POST")

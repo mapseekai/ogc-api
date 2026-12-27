@@ -55,6 +55,56 @@ func TestGetCoverageWindows(t *testing.T) {
 	}
 }
 
+func TestResolutionAcrossZero(t *testing.T) {
+	for _, tc := range []struct {
+		name, bbox, spacing string
+		size, limit         uint64
+		start, end          float64
+		extend              bool
+	}{
+		{"aligned", "-1.1,-0.1,0.1,1.1", "0.1", 12, 12, -1.1, 0.1, false},
+		{"rounded inputs", "-1.37,-0.34,0.34,1.37", "0.57", 3, 3, -1.37, 0.34, false},
+		{"extend", "-1.1,-0.10001,0.10001,1.1", "0.1", 13, 13, -1.1, 0.10001, true},
+		{"over limit", "-1.1,-0.10001,0.10001,1.1", "0.1", 13, 12, -1.1, 0.10001, true},
+		{"just over", "-1.37,-0.34000000000001,0.34000000000001,1.37", "0.57", 4, 3, -1.37, 0.34000000000001, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got wcs.Grid
+			cfg := testConfig(func(_ context.Context, w wcs.Window) (response.Payload, error) {
+				got = w.Grid
+				return response.Bytes("image/tiff", []byte("image")), nil
+			})
+			bounds := wcs.Bounds{MinX: -2, MinY: -2, MaxX: 2, MaxY: 2}
+			cfg.Coverages[0].WGS84Bounds = bounds
+			cfg.Coverages[0].NativeGrid.Bounds = bounds
+			cfg.Limits.MaxImageWidth, cfg.Limits.MaxImageHeight = tc.limit, tc.limit
+			cfg.Limits.MaxImagePixels = tc.limit * tc.limit
+			s, err := wcs.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := s.Handle(t.Context(), http.MethodGet, coverageQuery+"&BBOX="+tc.bbox+"&RESX="+tc.spacing+"&RESY="+tc.spacing)
+			body := readPlan(t, p)
+			if tc.size > tc.limit {
+				if p.Status != 400 || got != (wcs.Grid{}) || !strings.Contains(string(body), `locator="RESX"`) {
+					t.Fatal(p.Status, got, string(body))
+				}
+				return
+			}
+			if p.Status != 200 || got.Width != tc.size || got.Height != tc.size || got.Bounds.MinX != tc.start || got.Bounds.MaxY != -tc.start {
+				t.Fatal(p.Status, got, string(body))
+			}
+			if tc.extend {
+				if got.Bounds.MaxX <= tc.end || got.Bounds.MinY >= -tc.end {
+					t.Fatal("grid does not extend past partial cells", got.Bounds)
+				}
+			} else if got.Bounds.MaxX != tc.end || got.Bounds.MinY != -tc.end {
+				t.Fatal("aligned extent changed", got.Bounds)
+			}
+		})
+	}
+}
+
 func TestGetCoverageRequestErrors(t *testing.T) {
 	service := newService(t, func(context.Context, wcs.Window) (response.Payload, error) {
 		t.Fatal("coverage reader called for invalid request")

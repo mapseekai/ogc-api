@@ -260,17 +260,24 @@ func decimal(raw string) (float64, bool) {
 }
 
 func coveringAxis(start, end, spacing float64) (count, last float64) {
-	count = max(1, math.Ceil((end-start)/spacing))
-	// One coordinate rounding step can make an aligned request appear to need
-	// another row or column. Keep that tolerance smaller than half a pixel.
+	span := end - start
+	count = max(1, math.Ceil(span/spacing))
+	// After cancellation the endpoint can have much finer precision than
+	// the span. Allow a span step each for rounded bounds and resolution,
+	// but never snap a gap of half a pixel or more.
+	tolerance := 2 * (span - math.Nextafter(span, 0))
+	aligned := func(edge float64) bool {
+		gap := math.Abs(edge - end)
+		return gap < spacing/2 && (math.Nextafter(edge, end) == end || gap <= tolerance)
+	}
 	if count > 1 && count < 1<<53 {
 		previous := math.FMA(count-1, spacing, start)
-		if previous >= end || (math.Nextafter(previous, end) == end && end-previous < spacing/2) {
+		if previous >= end || aligned(previous) {
 			return count - 1, end
 		}
 	}
 	last = math.FMA(count, spacing, start)
-	if math.Nextafter(last, end) == end && last-end < spacing/2 {
+	if aligned(last) {
 		return count, end
 	}
 	return count, max(end, last)

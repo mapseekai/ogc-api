@@ -72,7 +72,10 @@ func (e *Engine) mapResponse(ctx context.Context, input Input, snapshot *Snapsho
 	request.Conditions = response.Conditions{IfNoneMatch: input.IfNoneMatch, AcceptEncoding: input.AcceptEncoding}
 	request.Layers = layers
 	result, err := service.Renderer.RenderMap(ctx, request)
-	if err == nil && result.Content.State == response.NotModified {
+	if err != nil {
+		return nil, operation, errors.Join(err, result.Content.Close())
+	}
+	if result.Content.State == response.NotModified {
 		if err := result.Content.ValidateResult(request.Format); err != nil {
 			return nil, operation, errors.Join(err, result.Content.Close())
 		}
@@ -84,11 +87,8 @@ func (e *Engine) mapResponse(ctx context.Context, input Input, snapshot *Snapsho
 		}
 		return plan, operation, nil
 	}
-	if err == nil {
-		err = maps.ValidateResult(request, result)
-	}
-	if err != nil {
-		return nil, operation, errors.Join(err, result.Content.Close())
+	if err := maps.ValidateResult(request, result); err != nil {
+		return nil, operation, errors.Join(invalidProviderResult(err), result.Content.Close())
 	}
 	plan := response.New(200, result.Content)
 	if result.CRS != common.CRS84 && result.CRS != "https://www.opengis.net/def/crs/OGC/1.3/CRS84" {

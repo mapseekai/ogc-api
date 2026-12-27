@@ -1,9 +1,10 @@
-"""Regression tests for active fuzzing and the evidence left by a failed gate."""
+"""Regression tests for workspace checks, active fuzzing and failed gates."""
 
 import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,6 +12,53 @@ from pathlib import Path
 from unittest.mock import patch
 
 import check
+
+
+class WorkspaceTest(unittest.TestCase):
+    def test_module_enumeration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("first module", "second", "last"):
+                (root / name).mkdir()
+            go = root / "go"
+            go.write_text(
+                """#!/bin/sh
+case "$1" in
+    list) printf '%s\\n' "$MODULES"; exit "$LIST_STATUS" ;;
+    test) basename "$PWD"; test "$PWD" != "$FAIL_MODULE" ;;
+    *) exit 2 ;;
+esac
+"""
+            )
+            go.chmod(0o755)
+            modules = "\n".join(
+                str(root / name) for name in ("first module", "second", "last")
+            )
+            for name, listed, code, fail, expected in [
+                ("enumeration failure", modules, 1, "", []),
+                ("no modules", "", 0, "", []),
+                ("module failure", modules, 0, "second", ["first module", "second"]),
+                ("success", modules, 0, "", ["first module", "second", "last"]),
+            ]:
+                with self.subTest(name=name):
+                    result = subprocess.run(
+                        ["make", "-s", "-f", str(check.ROOT / "Makefile"), "test"],
+                        cwd=root,
+                        capture_output=True,
+                        text=True,
+                        env={
+                            **os.environ,
+                            "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
+                            "MAKEFLAGS": "",
+                            "MODULES": listed,
+                            "LIST_STATUS": str(code),
+                            "FAIL_MODULE": str(root / fail),
+                        },
+                    )
+                    self.assertEqual(
+                        result.returncode == 0, name == "success", result.stderr
+                    )
+                    self.assertEqual(result.stdout.splitlines(), expected)
 
 
 class FuzzPolicyTest(unittest.TestCase):

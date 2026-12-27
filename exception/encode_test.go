@@ -11,7 +11,48 @@ import (
 	"github.com/mapseekai/ogc-api/internal/testutil"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/response"
+	"github.com/mapseekai/ogc-api/wcs"
+	"github.com/mapseekai/ogc-api/wfs"
 )
+
+func TestPublicExceptionCause(t *testing.T) {
+	public := owscore.Invalid("FORMAT")
+	cleanup := errors.New("private cleanup failure")
+	for name, encode := range map[string]func(error) (*response.Plan, error){
+		"WMS": func(err error) (*response.Plan, error) {
+			return exception.Encode(owscore.Meta{Protocol: owscore.WMS, Version: "1.3.0"}, err)
+		},
+		"WMTS": func(err error) (*response.Plan, error) {
+			return exception.Encode(owscore.Meta{Protocol: owscore.WMTS, Version: "1.0.0"}, err)
+		},
+		"WFS": func(err error) (*response.Plan, error) { return wfs.EncodeException(err, exception.Policy{}) },
+		"WCS": func(err error) (*response.Plan, error) { return wcs.EncodeException(err, exception.Policy{}), nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			render := func(err error) (*response.Plan, string) {
+				t.Helper()
+				plan, err := encode(err)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer testutil.Finish(t, plan)
+				body, err := io.ReadAll(plan.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return plan, string(body)
+			}
+			original, want := render(public)
+			got, body := render(errors.Join(public, cleanup))
+			var diagnostic *owscore.Error
+			if got.Status != original.Status || body != want || !strings.Contains(body, public.Message) ||
+				!errors.As(got.ProtocolError, &diagnostic) || diagnostic.Kind != public.Kind || !errors.Is(got.ProtocolError, public) ||
+				!errors.Is(got.ProtocolError, cleanup) || strings.Contains(got.ProtocolError.Error(), cleanup.Error()) || public.Cause != nil {
+				t.Fatalf("status=%d close=%v %s", got.Status, errors.Is(got.ProtocolError, cleanup), body)
+			}
+		})
+	}
+}
 
 func TestWMTSExceptionLocators(t *testing.T) {
 	for _, tc := range []struct {

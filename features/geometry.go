@@ -17,36 +17,37 @@ func validateOutputGeometry(raw json.RawMessage, crs *common.CRS, depth int, str
 	if depth > 32 {
 		return fmt.Errorf("provider geometry nesting exceeds limit")
 	}
-	var geometry struct {
-		Type        string            `json:"type"`
-		Coordinates json.RawMessage   `json:"coordinates"`
-		Geometries  []json.RawMessage `json:"geometries"`
-		BBox        json.RawMessage   `json:"bbox"`
-	}
-	if err := json.Unmarshal(raw, &geometry); err != nil {
+	geometry, err := geometryMembers(raw)
+	if err != nil {
 		return fmt.Errorf("provider returned invalid geometry: %w", err)
 	}
-	if geometry.BBox != nil {
+	if rawBBox, ok := geometry["bbox"]; ok {
 		var bbox []float64
-		if err := json.Unmarshal(geometry.BBox, &bbox); err != nil || strict && bytes.Contains(geometry.BBox, []byte("null")) {
+		if err := json.Unmarshal(rawBBox, &bbox); err != nil || bytes.Contains(rawBBox, []byte("null")) {
 			return fmt.Errorf("provider geometry bbox must contain only numbers")
 		}
-		var err error
 		if strict && *crs == (common.CRS{}) {
 			*crs = geographicCRS(len(bbox) / 2)
 		}
-		if bbox != nil {
-			err = crs.ValidateBBox(bbox)
-		}
-		if err != nil {
+		if err := crs.ValidateBBox(bbox); err != nil {
 			return fmt.Errorf("provider geometry bbox: %w", err)
 		}
 	}
-	if geometry.Type == "GeometryCollection" {
-		if geometry.Geometries == nil {
+	var typ string
+	if err := json.Unmarshal(geometry["type"], &typ); err != nil {
+		return fmt.Errorf("provider returned invalid geometry type: %w", err)
+	}
+	var members []json.RawMessage
+	if data, ok := geometry["geometries"]; ok {
+		if err := json.Unmarshal(data, &members); err != nil {
+			return fmt.Errorf("provider returned invalid geometries: %w", err)
+		}
+	}
+	if typ == "GeometryCollection" {
+		if members == nil {
 			return fmt.Errorf("provider geometry collection has no geometries array")
 		}
-		for _, member := range geometry.Geometries {
+		for _, member := range members {
 			if err := validateOutputGeometry(member, crs, depth+1, strict); err != nil {
 				return err
 			}
@@ -54,15 +55,44 @@ func validateOutputGeometry(raw json.RawMessage, crs *common.CRS, depth int, str
 		return nil
 	}
 	levels := map[string]int{"Point": 0, "MultiPoint": 1, "LineString": 1, "MultiLineString": 2, "Polygon": 2, "MultiPolygon": 3}
-	level, ok := levels[geometry.Type]
+	level, ok := levels[typ]
 	if !ok {
 		return fmt.Errorf("provider returned an unsupported geometry type")
 	}
 	kind := ""
 	if strict {
-		kind = geometry.Type
+		kind = typ
 	}
-	return validateOutputCoordinates(geometry.Coordinates, level, crs, true, kind)
+	return validateOutputCoordinates(geometry["coordinates"], level, crs, true, kind)
+}
+
+// GeoJSON is emitted as supplied. Struct decoding folds case and map decoding
+// keeps the last duplicate, either of which can hide a bbox from validation.
+func geometryMembers(raw json.RawMessage) (map[string]json.RawMessage, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return nil, fmt.Errorf("expected a geometry object")
+	}
+	fields := make(map[string]json.RawMessage)
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || fields[key] != nil {
+			return nil, fmt.Errorf("duplicate or invalid geometry member")
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return nil, err
+		}
+		switch key {
+		case "type", "bbox", "coordinates", "geometries":
+			fields[key] = value
+		}
+	}
+	if _, err := decoder.Token(); err != nil || len(bytes.TrimSpace(raw[decoder.InputOffset():])) != 0 {
+		return nil, fmt.Errorf("invalid end of geometry object")
+	}
+	return fields, nil
 }
 
 func validateOutputCoordinates(raw json.RawMessage, level int, crs *common.CRS, root bool, kind string) error {

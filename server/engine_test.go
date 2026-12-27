@@ -26,6 +26,30 @@ import (
 	"github.com/mapseekai/ogc-api/wmts"
 )
 
+func TestProviderCloseDiagnostic(t *testing.T) {
+	for _, version := range []string{"1.0.0", "1.3.0"} {
+		t.Run(version, func(t *testing.T) {
+			cfg := makeConfig(t)
+			cleanup := errors.New("private cleanup")
+			public := owscore.Invalid("FORMAT")
+			body := &trackedBody{Reader: strings.NewReader("x"), closeErr: cleanup}
+			cfg.Handlers.GetMap = func(context.Context, *wms.MapRequest) (response.Payload, error) {
+				return response.Stream("image/png", body, 1), public
+			}
+			query := strings.TrimSuffix(adaptertest.MapQuery(version), "&EXCEPTIONS=WMS_XML")
+			p, err := engine(t, cfg).Handle(t.Context(), server.Input{Method: "GET", Protocol: owscore.WMS, RawQuery: query})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data := readPlan(t, p)
+			if p.Status != 200 || body.closes != 1 || !errors.Is(p.ProtocolError, public) || !errors.Is(p.ProtocolError, cleanup) ||
+				bytes.Contains(data, []byte(cleanup.Error())) || (version == "1.0.0") != (len(data) == 0) {
+				t.Fatal(p.Status, body.closes, p.ProtocolError, string(data))
+			}
+		})
+	}
+}
+
 func TestConditionalResults(t *testing.T) {
 	inputs := map[string]server.Input{
 		"WMS":       {Method: "GET", Protocol: owscore.WMS, RawQuery: adaptertest.MapQuery("1.3.0")},
@@ -260,6 +284,8 @@ func TestConditionalDiscardCancellationIsNotSuccess(t *testing.T) {
 
 func TestAdmissionHeldUntilFinish(t *testing.T) {
 	config := makeConfig(t)
+	var stages []string
+	config.Observer = func(event server.Event) { stages = append(stages, event.Stage) }
 	config.MaxConcurrent = 1
 	e := engine(t, config)
 	input := server.Input{Method: "GET", Protocol: owscore.WMTS, RawQuery: adaptertest.TileQuery}
@@ -275,11 +301,17 @@ func TestAdmissionHeldUntilFinish(t *testing.T) {
 		t.Fatal(second.Status, second.Headers)
 	}
 	readPlan(t, second)
+	if strings.Join(stages, ",") != "start,business,handoff,reject" {
+		t.Fatal(stages)
+	}
 	if err := first.Finish(0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := first.Finish(0, nil); err != nil {
 		t.Fatal(err)
+	}
+	if strings.Join(stages, ",") != "start,business,handoff,reject,finish" {
+		t.Fatal(stages)
 	}
 	status, _ := call(t, e, input)
 	if status != 200 {
@@ -911,6 +943,9 @@ func BenchmarkEngineGetTile(b *testing.B) {
 		if err := p.Finish(n, err); err != nil {
 			b.Fatal(err)
 		}
+		if p.Status != 200 || p.ProtocolError != nil {
+			b.Fatalf("status %d, protocol error %v", p.Status, p.ProtocolError)
+		}
 	}
 }
 
@@ -972,10 +1007,11 @@ func golden(t *testing.T, name string, data []byte) {
 
 type trackedBody struct {
 	io.Reader
-	closes int
+	closes   int
+	closeErr error
 }
 
-func (b *trackedBody) Close() error { b.closes++; return nil }
+func (b *trackedBody) Close() error { b.closes++; return b.closeErr }
 
 type cancelCloseBody struct {
 	cancel        context.CancelFunc

@@ -204,6 +204,17 @@ func testStreams(t *testing.T, start Factory) {
 	}
 }
 
+func hasVary(header http.Header, field string) bool {
+	for _, line := range header.Values("Vary") {
+		for token := range strings.SplitSeq(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), field) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func testConditionalResults(t *testing.T, start Factory) {
 	t.Helper()
 	var encoded bytes.Buffer
@@ -334,11 +345,11 @@ func testConditionalResults(t *testing.T, start Factory) {
 							t.Fatal("content encoding lost")
 						}
 						for _, field := range []string{"Authorization", "X-API-Key", "X-Tenant", "Accept-Encoding"} {
-							if !strings.Contains(reply.Header.Get("Vary"), field) {
+							if !hasVary(reply.Header, field) {
 								t.Fatalf("Vary lost %s: %v", field, reply.Header)
 							}
 						}
-						if route.name == "WMTS REST" && !strings.Contains(reply.Header.Get("Vary"), "Accept") {
+						if route.name == "WMTS REST" && !hasVary(reply.Header, "Accept") {
 							t.Fatal("REST negotiation Vary lost")
 						}
 					}

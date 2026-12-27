@@ -57,10 +57,11 @@ func (p ParsePolicy) prepare() (ParsePolicy, error) {
 		slices.Sort(names)
 		p.AllowedParameters[op] = names
 	}
-	for _, name := range p.EmptyAsMissing {
+	for i, name := range p.EmptyAsMissing {
 		if name == "" {
 			return p, fmt.Errorf("empty WCS parameter name")
 		}
+		p.EmptyAsMissing[i] = kvp.Key(name)
 	}
 	return p, nil
 }

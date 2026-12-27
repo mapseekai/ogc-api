@@ -157,10 +157,13 @@ Use `owscore.Fail(kind, locator, safeMessage)` for client-facing errors. The eng
 
 | Event | Meaning |
 | --- | --- |
-| `start` | Request entered the engine |
+| `reject` | No concurrency slot was available |
+| `start` | The engine admitted the request |
 | `business` | Provider callback finished |
 | `handoff` | Response plan passed to the adapter |
 | `finish` | Server-side transfer and cleanup finished |
+
+A successful request with one provider callback emits `start`, `business`, `handoff`, then `finish`. If the first plan still holds the only slot, the second request emits only `reject`. The host must call `Finish` on every returned plan, including the rejection plan.
 
 Make observers concurrency-safe and fast. `ProtocolError` holds the protocol outcome, `Error` holds processing and transfer errors, and `BytesRead` records bytes read from the body. If an external hook panics, the engine closes any payload it still owns before propagating the panic. The adapter cleans up any plan already handed off.
 

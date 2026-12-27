@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	"github.com/mapseekai/ogc-api/owscore"
@@ -32,7 +33,7 @@ func (e *Engine) encoded(ctx context.Context, request *CapabilitiesRequest, expe
 		return result, "", fmt.Errorf("encoded capabilities exceeds size limit")
 	}
 	reader := &response.Reader{Context: ctx, Source: payload.Body, Length: payload.Length}
-	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	data, err := io.ReadAll(io.LimitReader(reader, min(limit, math.MaxInt64-1)+1))
 	if err != nil {
 		return result, "", err
 	}
@@ -44,6 +45,7 @@ func (e *Engine) encoded(ctx context.Context, request *CapabilitiesRequest, expe
 	}
 	result = response.Bytes(payload.ContentType, data)
 	result.Cache = payload.Cache
+	result.Vary = payload.Vary
 	return result, expected, nil
 }
 

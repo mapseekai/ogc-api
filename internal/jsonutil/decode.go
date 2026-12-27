@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"unicode/utf8"
 
 	"github.com/mapseekai/ogc-api/response"
@@ -20,11 +21,11 @@ var ErrTooLarge = errors.New("JSON document exceeds limit")
 // object keys, unknown struct fields, trailing documents and malformed UTF-8.
 // The caller retains ownership of source and must provide transport read deadlines.
 func Decode(ctx context.Context, source io.Reader, limit int64, value any) error {
-	if source == nil || limit <= 0 || limit == int64(^uint64(0)>>1) {
+	if source == nil || limit <= 0 {
 		return fmt.Errorf("invalid JSON source or limit")
 	}
 	reader := &response.Reader{Context: ctx, Source: source, Length: response.UnknownLength}
-	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	data, err := io.ReadAll(io.LimitReader(reader, min(limit, math.MaxInt64-1)+1))
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/url"
 	"reflect"
@@ -111,6 +112,48 @@ func TestSharedRendererNotModifiedAcrossWMSAndAPIMaps(t *testing.T) {
 	finish := plan.Finish(int64(len(data)), err)
 	if plan.Status != 304 || err != nil || finish != nil || len(data) != 0 || calls != 3 {
 		t.Fatal(plan.Status, err, finish, calls)
+	}
+}
+
+func TestMapErrorOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name, query    string
+		renderErr      error
+		status, closes int
+	}{
+		{"output", "", nil, 500, 1},
+		{"input", "bbox=0,100,1,101", nil, 400, 0},
+		{"explicit", "", common.ErrForbidden, 403, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			closes := 0
+			c.Collections[0].Map = &maps.Service{Formats: []string{"image/png"}, Renderer: maps.RendererFunc(func(_ context.Context, r maps.Request) (maps.Result, error) {
+				body := &conditionalCloseBody{Reader: strings.NewReader("map"), close: func() error { closes++; return nil }}
+				return maps.Result{
+					Content: response.Stream("image/png", body, 3), Width: r.Width, Height: r.Height,
+					CRS: r.CRS, BBox: []float64{0, 100, 1, 101},
+				}, tc.renderErr
+			})}
+			e := engine(t, c, 1)
+			p, err := e.Handle(t.Context(), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/map", RawQuery: tc.query})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(p.Body)
+			if err := p.Finish(int64(len(data)), err); err != nil {
+				t.Fatal(err)
+			}
+			if p.Status != tc.status || closes != tc.closes {
+				t.Fatal(p.Status, closes, string(data))
+			}
+			if tc.status == 500 {
+				var cause *common.Error
+				if !errors.As(common.PublicError(p.ProtocolError).Cause, &cause) || cause.Status != 400 || strings.Contains(string(data), "bbox") {
+					t.Fatal(p.ProtocolError, string(data))
+				}
+			}
+		})
 	}
 }
 

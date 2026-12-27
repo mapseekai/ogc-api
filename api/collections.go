@@ -159,7 +159,7 @@ func (p CollectionPaging) prepare() (CollectionPaging, error) {
 func (e *Engine) collectionList(ctx context.Context, input Input, snapshot *Snapshot, values common.Query) (*response.Plan, string, error) {
 	const operation = "collections.list"
 	if input.Method != "GET" && input.Method != "HEAD" {
-		return e.methodPlan("GET, HEAD"), operation, nil
+		return e.methodPlan(input.Accept, "GET, HEAD", operation)
 	}
 	if err := values.Only("f", "limit", "offset"); err != nil {
 		return nil, operation, err
@@ -239,7 +239,7 @@ func (e *Engine) collectionDescription(ctx context.Context, input Input, snapsho
 		return nil, operation, common.ErrNotFound
 	}
 	if input.Method != "GET" && input.Method != "HEAD" {
-		return e.methodPlan("GET, HEAD"), operation, nil
+		return e.methodPlan(input.Accept, "GET, HEAD", operation)
 	}
 	if err := values.Only("f"); err != nil {
 		return nil, operation, err

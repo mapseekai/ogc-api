@@ -92,12 +92,18 @@ func Missing(locator string) *Error {
 }
 
 // PublicError retains a wrapped domain error or masks an arbitrary internal error.
-// The supplied error must be non-nil; an internal cause is kept only for diagnostics.
+// The supplied error must be non-nil. For wrapped or joined errors, a copy
+// preserves the full cause chain for diagnostics without changing the original.
 func PublicError(err error) *Error {
 	var e *Error
 	if errors.As(err, &e) {
 		if e != nil {
-			return e
+			if err == e {
+				return e
+			}
+			public := *e
+			public.Cause = err
+			return &public
 		}
 		err = errors.New("provider returned a typed nil protocol error")
 	}

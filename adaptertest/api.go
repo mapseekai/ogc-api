@@ -316,7 +316,7 @@ func testAPITileResults(t *testing.T, start APIFactory) {
 			}
 			if test.status < 400 {
 				for _, field := range []string{"Authorization", "Accept-Encoding", "Accept"} {
-					if !strings.Contains(reply.Header.Get("Vary"), field) {
+					if !hasVary(reply.Header, field) {
 						t.Fatalf("Vary lost %s: %v", field, reply.Header)
 					}
 				}

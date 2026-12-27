@@ -260,11 +260,22 @@ func (s *Snapshot) documentWriter(budget *int) func(string, any) error {
 			return fmt.Errorf("encode %s: %w", path, err)
 		}
 		*budget -= len(data)
-		hash := sha256.Sum256(data)
-		s.documents[path] = document{data: data, media: common.JSON, etag: `"` + hex.EncodeToString(hash[:]) + `"`}
+		// Provider descriptions shadow only individual collection documents.
+		// Still validate and charge their bytes against the publication budget.
+		if s.collectionPaging != nil && s.collectionPaging.Provider != nil {
+			switch value.(type) {
+			case common.Collection, explicitCollection:
+				return nil
+			}
+		}
+		s.documents[path] = jsonDocument(data)
 		return nil
 	}
+}
 
+func jsonDocument(data []byte) document {
+	hash := sha256.Sum256(data)
+	return document{data: data, media: common.JSON, etag: `"` + hex.EncodeToString(hash[:]) + `"`}
 }
 
 // Discovery contains owned JSON documents for one authorized public catalog.
@@ -309,7 +320,10 @@ func (s *Snapshot) prepareGrids(sets []tiles.MatrixSet, budget *int, add func(st
 }
 
 func (s *Snapshot) prepareCollections(resources []Collection, budget *int, add func(string, any) error) ([]common.Collection, bool, bool, error) {
-	descriptions := make([]common.Collection, 0, len(resources))
+	var descriptions []common.Collection
+	if s.collectionPaging == nil || s.collectionPaging.Provider == nil {
+		descriptions = make([]common.Collection, 0, len(resources))
+	}
 	hasFeatures, hasTiles := false, false
 	for _, resource := range resources {
 		binding, err := s.prepareCollection(resource, *budget, add)
@@ -317,7 +331,9 @@ func (s *Snapshot) prepareCollections(resources []Collection, budget *int, add f
 			return nil, false, false, err
 		}
 		s.collections[binding.metadata.ID] = binding
-		descriptions = append(descriptions, binding.metadata)
+		if descriptions != nil {
+			descriptions = append(descriptions, binding.metadata)
+		}
 		hasFeatures = hasFeatures || binding.features != nil
 		hasTiles = hasTiles || len(binding.tiles) > 0
 	}
@@ -586,7 +602,7 @@ func (s *Snapshot) encodeDiscovery(title, description string, descriptions []com
 
 func parseBaseURL(raw string) (*url.URL, error) {
 	endpoint, err := url.Parse(raw)
-	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || strings.ContainsAny(raw, "\r\n\x00") {
+	if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.ForceQuery || endpoint.Fragment != "" || strings.ContainsAny(raw, "\r\n\x00") {
 		return nil, fmt.Errorf("API base URL must be a trusted absolute HTTP(S) URL without query, credentials or fragment")
 	}
 	return endpoint, nil
@@ -600,7 +616,7 @@ func publicDocumentBaseURL(raw string, budget int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if endpoint.Hostname() == "" || endpoint.ForceQuery || strings.Contains(raw, "#") {
+	if endpoint.Hostname() == "" || strings.Contains(raw, "#") {
 		return "", fmt.Errorf("API base URL must be a trusted absolute HTTP(S) URL without query, credentials or fragment")
 	}
 	return strings.TrimSuffix(endpoint.String(), "/"), nil

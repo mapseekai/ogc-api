@@ -8,9 +8,41 @@ import (
 	"testing"
 
 	"github.com/mapseekai/ogc-api/kvp"
+	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/response"
 	"github.com/mapseekai/ogc-api/wcs"
 )
+
+func TestParsedPolicyCase(t *testing.T) {
+	const query = "SERVICE=WCS&REQUEST=GetCapabilities"
+	cfg := testConfig(unexpectedRead(t))
+	cfg.ParsePolicy.EmptyAsMissing = []string{"WiDth"}
+	service, err := wcs.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"WiDth", "WIDTH", "width", "HEIGHT"} {
+		t.Run(name, func(t *testing.T) {
+			policy := wcs.ParsePolicy{EmptyAsMissing: []string{name}}
+			check := func(req wcs.ParsedRequest, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+				p := service.HandleParsed(t.Context(), req)
+				data := readPlan(t, p)
+				if (name == "HEIGHT" && p.Status != 400) || (name != "HEIGHT" && p.Status != 200) {
+					t.Errorf("status %d: %.120s", p.Status, data)
+				}
+			}
+			check(policy.Parse(query, owscore.Limits{}))
+			check(policy.ParseDecoded(decodedQuery(t, query), owscore.Limits{}))
+			if cfg.ParsePolicy.EmptyAsMissing[0] != "WiDth" || policy.EmptyAsMissing[0] != name {
+				t.Fatal("caller-owned policy changed")
+			}
+		})
+	}
+}
 
 func TestDecodedParity(t *testing.T) {
 	for _, tc := range []struct {

@@ -4,11 +4,52 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"math"
 	"strings"
 	"testing"
 
+	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/processes"
 )
+
+func TestDecodeBodyLimits(t *testing.T) {
+	for _, limit := range []int64{1, 2, math.MaxInt64 - 1, math.MaxInt64} {
+		_, err := processes.Decode(t.Context(), strings.NewReader("{}"), limit)
+		var public *common.Error
+		if limit == 1 {
+			if !errors.As(err, &public) || public.Status != 413 {
+				t.Fatal(err)
+			}
+		} else if err != nil {
+			t.Fatalf("limit %d: %v", limit, err)
+		}
+	}
+}
+
+func TestNormalizeOutputOwnership(t *testing.T) {
+	service := processes.Service{Description: processes.Description{Outputs: map[string]processes.OutputDescription{"one": {}, "two": {}, "three": {}}}}
+	for _, invalid := range []processes.Output{{TransmissionMode: "unsupported"}, {Format: &processes.Format{MediaType: "bad format"}}} {
+		for range 32 {
+			out := map[string]processes.Output{"one": {}, "two": {}, "three": invalid}
+			before := maps.Clone(out)
+			if _, err := service.Normalize(processes.Execute{Outputs: out}); err == nil || !maps.Equal(out, before) {
+				t.Fatalf("failed normalization mutated selection: %v %v", out, err)
+			}
+		}
+	}
+	for _, out := range []map[string]processes.Output{nil, {}, {"one": {}}} {
+		got, err := service.Normalize(processes.Execute{Outputs: out})
+		if err != nil || got.Outputs == nil || out == nil && len(got.Outputs) != 3 || out != nil && !maps.Equal(out, got.Outputs) {
+			t.Fatal(got, out, err)
+		}
+		for _, output := range got.Outputs {
+			if output.TransmissionMode != "value" {
+				t.Fatal(output)
+			}
+		}
+	}
+}
 
 func TestExecuteOutputsJSONRoundTrip(t *testing.T) {
 	for _, tc := range []struct {

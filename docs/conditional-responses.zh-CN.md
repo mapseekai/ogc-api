@@ -45,7 +45,7 @@ payload := response.Payload{
 
 OpenAPI 在 GET 操作上列出可选的 `If-None-Match`、200 和 304 上的可选 `ETag` 以及无正文的 304 响应。
 
-`/processes` 默认每页返回 10 条，`limit` 范围为 1 到 1,000，`cursor` 是当前快照的非负索引。发布 1 到 10 个过程且未请求分页时返回预编码文档，沿用 `MetadataCacheControl`。过程数更多或显式指定分页参数时，响应改为 `Cache-Control: private, no-cache`，ETag 由 scope、规范路径、查询参数和表示字节生成。同一作用域内 `/%70rocesses` 与 `/processes` 共享验证器。空的 `limit` 或 `cursor` 返回 400。未发布过程时目录返回 404。
+`/processes` 默认每页返回 10 条，`limit` 范围为 1 到 1,000，`cursor` 是当前快照的非负索引。发布 1 到 10 个过程且未请求分页时沿用 `MetadataCacheControl`。默认使用预编码文档。显式指定 `f` 时，`self` 保留该格式，ETag 根据最终文档字节计算。过程数更多或显式指定分页参数时，响应改为 `Cache-Control: private, no-cache`，ETag 由 scope、规范路径、查询参数和表示字节生成。同一作用域内 `/%70rocesses` 与 `/processes` 共享验证器。空的 `limit` 或 `cursor` 返回 400。未发布过程时目录返回 404。
 
 请为实际返回的字节选择编码和 ETag。本库不会解压或再次压缩 MVT 或 MLT。`Payload.Vary` 会与协议的 `Accept`、`Accept-Encoding` 以及适配器已设置的 `Authorization`、`X-API-Key` 等头合并，按大小写不敏感去重，且 `*` 优先。`Vary` 不是授权机制，私有数据仍需设置合适的 `Cache-Control`。
 

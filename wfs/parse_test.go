@@ -110,6 +110,40 @@ func TestParseSelectors(t *testing.T) {
 	}
 }
 
+func TestPOSTCancellationBetweenReads(t *testing.T) {
+	e := fixture(t, func(context.Context, wfs.Query) (wfs.Page, error) {
+		t.Fatal("canceled request reached the provider")
+		return wfs.Page{}, nil
+	})
+	for _, mode := range []string{"Parse", "Handle"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			body := &cancelingBody{cancel: cancel}
+			in := wfs.Input{Method: "POST", ContentType: "application/xml", Body: body}
+			if mode == "Parse" {
+				if _, err := wfs.Parse(ctx, in, owscore.Limits{}); !errors.Is(err, context.Canceled) {
+					t.Errorf("parse error = %v", err)
+				}
+			} else {
+				plan, err := e.Handle(ctx, in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := plan.Finish(0, nil); err != nil {
+					t.Fatal(err)
+				}
+				if !errors.Is(plan.ProtocolError, context.Canceled) {
+					t.Errorf("protocol error = %v", plan.ProtocolError)
+				}
+			}
+			if body.reads != 1 || body.closed {
+				t.Fatal("unexpected body access", body.reads, body.closed)
+			}
+		})
+	}
+}
+
 func TestParsedExecutionChecks(t *testing.T) {
 	cfg := fixtureConfig(func(context.Context, wfs.Query) (wfs.Page, error) {
 		t.Fatal("unexpected Reader call")
@@ -310,6 +344,23 @@ func BenchmarkHandleParsedFilter(b *testing.B) {
 		})
 	}
 }
+
+type cancelingBody struct {
+	cancel context.CancelFunc
+	reads  int
+	closed bool
+}
+
+func (b *cancelingBody) Read(p []byte) (int, error) {
+	b.reads++
+	if b.reads > 1 {
+		return 0, errors.New("read after cancellation")
+	}
+	b.cancel()
+	return copy(p, "<wfs:GetFeature"), nil
+}
+
+func (b *cancelingBody) Close() error { b.closed = true; return nil }
 
 func handleParsed(t *testing.T, e *wfs.Engine, p wfs.ParsedRequest, status int) []byte {
 	t.Helper()
