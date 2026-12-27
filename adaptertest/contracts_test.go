@@ -1,8 +1,15 @@
 package adaptertest
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/mapseekai/ogc-api/kvp"
+	"github.com/mapseekai/ogc-api/owscore"
+	"github.com/mapseekai/ogc-api/server"
 )
 
 func TestStreamHeadContract(t *testing.T) {
@@ -28,6 +35,50 @@ func TestStreamHeadContract(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConditionalResultsDecodedParams(t *testing.T) {
+	testConditionalResults(t, func(t *testing.T, engine *server.Engine) string {
+		host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Decoded adapters supply no raw query, including for the admission probe.
+			params, err := kvp.FromValues(r.URL.Query(), owscore.Limits{})
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			input := server.Input{
+				Method:         r.Method,
+				EscapedPath:    r.URL.EscapedPath(),
+				Accept:         strings.Join(r.Header.Values("Accept"), ", "),
+				IfNoneMatch:    r.Header.Get("If-None-Match"),
+				AcceptEncoding: r.Header.Get("Accept-Encoding"),
+			}
+			if strings.HasPrefix(r.URL.Path, "/tiles/") {
+				input.Protocol, input.Binding = owscore.WMTS, owscore.REST
+			}
+			plan, err := engine.HandleParams(r.Context(), input, params)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			for key, value := range plan.Headers {
+				w.Header().Set(key, value)
+			}
+			w.Header().Add("Vary", "X-API-Key, X-Tenant")
+			w.WriteHeader(plan.Status)
+			var n int64
+			if r.Method != http.MethodHead {
+				n, err = io.Copy(w, plan.Body)
+			}
+			if err := plan.Finish(n, err); err != nil {
+				t.Error(err)
+			}
+		}))
+		t.Cleanup(host.Close)
+		return host.URL
+	})
 }
 
 func TestVaryField(t *testing.T) {

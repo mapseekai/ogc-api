@@ -275,6 +275,7 @@ func testConditionalResults(t *testing.T, start Factory) {
 					config.AllowNoContent = test.allowEmpty
 					config.MaxConcurrent = 1
 					var calls, closes atomic.Int32
+					var probing atomic.Bool
 					finished := make(chan server.Event, 2)
 					config.Observer = func(event server.Event) {
 						if event.Stage == "finish" {
@@ -282,7 +283,7 @@ func testConditionalResults(t *testing.T, start Factory) {
 						}
 					}
 					config.BeforeResponse = func(_ context.Context, input server.Input) error {
-						if input.RawQuery == admissionQuery {
+						if probing.Load() {
 							return nil
 						}
 						if input.IfNoneMatch != test.match || input.AcceptEncoding != "gzip" {
@@ -384,6 +385,8 @@ func testConditionalResults(t *testing.T, start Factory) {
 					if closes.Load() != wantCloses {
 						t.Fatalf("closed=%d want=%d", closes.Load(), wantCloses)
 					}
+					// HandleParams may have no raw query to identify the probe.
+					probing.Store(true)
 					waitForAdmission(t, base)
 				})
 			}
