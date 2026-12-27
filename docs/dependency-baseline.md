@@ -2,7 +2,7 @@
 
 English · [简体中文](dependency-baseline.zh-CN.md) · [Documentation](README.md)
 
-Use Go 1.25.0 or later for the workspace. The core module supports Go 1.24.0 without the workspace. Install Python 3 with venv, Make, and `xmllint`. On Ubuntu, `libxml2-utils` provides `xmllint`.
+Use Go 1.25.0 or later for the workspace. The core module supports Go 1.24.0 without the workspace. `make test` supports Python 3.8 or later. For the full checks, install Python 3.9 or later with venv, Make, and `xmllint`. On Ubuntu, `libxml2-utils` provides `xmllint`.
 
 ## Go modules
 
@@ -29,7 +29,7 @@ CI runs full checks on Ubuntu with Go 1.25.x, 1.26.x, and 1.27.x. Only the Go 1.
 | Staticcheck | `honnef.co/go/tools v0.8.2` | Static analysis compatible with Go 1.27 export data |
 | apidiff | `golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9` | Public Go declaration comparison |
 | Ruff | 0.9.10 | Python formatting |
-| Python 3 | `scripts/` | Check orchestration, XML validation, and compatibility tables |
+| Python 3.8+ for `make test`, 3.9+ for full checks | `scripts/` | Check orchestration, XML validation, and compatibility tables |
 | xmllint | System package | Local DTD and XSD validation |
 
 Transitive dependencies and checksums are recorded in each module's `go.mod` and `go.sum`.

@@ -12,6 +12,7 @@ import (
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/features"
+	"github.com/mapseekai/ogc-api/internal/errutil"
 	"github.com/mapseekai/ogc-api/response"
 )
 
@@ -52,7 +53,7 @@ func (e *Engine) featureResponse(ctx context.Context, snapshot *Snapshot, collec
 		}
 		return plan, operation, nil
 	}
-	query, err := features.ParseQuery(values, collection.features.Options)
+	query, err := collection.parseQuery(values)
 	if err != nil {
 		return nil, operation, err
 	}
@@ -61,12 +62,7 @@ func (e *Engine) featureResponse(ctx context.Context, snapshot *Snapshot, collec
 	transferred := false
 	defer func() {
 		if !transferred {
-			if closeErr := page.Close(); closeErr != nil {
-				// Cleanup contributes diagnostics but must not change the public failure.
-				public := *common.PublicError(resultErr)
-				public.Cause = errors.Join(resultErr, closeErr)
-				resultErr = &public
-			}
+			resultErr = errutil.WithCleanup(resultErr, page.Close())
 		}
 	}()
 	if err != nil {

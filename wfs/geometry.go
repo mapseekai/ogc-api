@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math"
-	"math/big"
-	"slices"
 	"strconv"
 
 	"github.com/mapseekai/ogc-api/internal/jsonutil"
@@ -41,45 +38,10 @@ func (r *linearRing) UnmarshalJSON(ring []byte) error {
 	if !jsonutil.EqualPosition(first, last) {
 		return fmt.Errorf("invalid GeoJSON polygon ring")
 	}
-	// Long, equivalent tokens can round differently in ParseFloat. Reconcile
-	// only those ordinates for GML, leaving raw GeoJSON untouched.
-	start, end := positions[0], positions[len(positions)-1]
-	if slices.Equal(start, end) {
-		return nil
-	}
-	var numbers []json.Number
-	if err := json.Unmarshal(first, &numbers); err != nil {
-		return err
-	}
-	for i, n := range numbers {
-		if start[i] == end[i] {
-			continue
-		}
-		precise, _, err := big.ParseFloat(n.String(), 10, 53, big.ToNearestEven)
-		if err != nil {
-			return err
-		}
-		value, _ := precise.Float64()
-		if math.IsInf(value, 0) {
-			return fmt.Errorf("invalid GeoJSON ordinate")
-		}
-		start[i], end[i] = ordinate(value), ordinate(value)
-	}
 	return nil
 }
 
-type ordinate float64
-
-// UnmarshalJSON rejects null ordinates, which encoding/json otherwise accepts
-// without updating a float64 value.
-func (o *ordinate) UnmarshalJSON(data []byte) error {
-	value, err := strconv.ParseFloat(string(data), 64)
-	if err != nil || math.IsInf(value, 0) || math.IsNaN(value) {
-		return fmt.Errorf("invalid GeoJSON ordinate")
-	}
-	*o = ordinate(value)
-	return nil
-}
+type ordinate = jsonutil.Ordinate
 
 func decodeGeometry(raw json.RawMessage, dimensions, depth int, allowEmptyPoint bool) (geometry, error) {
 	if raw == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
@@ -219,7 +181,7 @@ func writePositions(w *xmlutil.Writer, tag string, positions [][]ordinate, dimen
 			if i != 0 || j != 0 {
 				w.Text(" ")
 			}
-			w.Text(numberText(float64(value)))
+			w.Text(numberText(value.Value))
 		}
 	}
 	w.End()
@@ -238,7 +200,7 @@ func validPositions(positions [][]ordinate, dimensions, minPositions int) bool {
 }
 
 func validPosition(position []ordinate, dimensions int) bool {
-	return len(position) == dimensions && position[0] >= -180 && position[0] <= 180 && position[1] >= -90 && position[1] <= 90
+	return len(position) == dimensions && position[0].Within(180) && position[1].Within(90)
 }
 
 func (ft *featureType) nextGeometryID(feature string, serial *uint64) string {

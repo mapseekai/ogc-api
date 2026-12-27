@@ -15,6 +15,39 @@ import (
 	"github.com/mapseekai/ogc-api/wcs"
 )
 
+func TestExceptionCustomDomainProjection(t *testing.T) {
+	primary := missingCoverage{errors.New("private backend")}
+	cleanup := owscore.Invalid("cleanup")
+	body := &watchedBody{Reader: strings.NewReader("tiff"), closeErr: cleanup}
+	svc := newService(t, func(context.Context, wcs.Window) (response.Payload, error) {
+		return response.Stream("image/tiff", body, 4), primary
+	})
+	plan := svc.Handle(t.Context(), "GET", validQuery)
+	joined := errors.Join(primary, cleanup)
+	for _, tc := range []struct {
+		name       string
+		plan       *response.Plan
+		hasCleanup bool
+	}{
+		{"service", plan, true},
+		{"direct", wcs.EncodeException(primary, exception.Policy{}), false},
+		{"wrapped", wcs.EncodeException(fmt.Errorf("wrapped: %w", primary), exception.Policy{}), false},
+		{"joined", wcs.EncodeException(joined, exception.Policy{}), true},
+		{"public", wcs.EncodeException(owscore.PublicError(joined), exception.Policy{}), true},
+		{"repeat", wcs.EncodeException(plan.ProtocolError, exception.Policy{}), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkException(t, tc.plan, 404, "CoverageNotDefined", "COVERAGE")
+			if !errors.Is(tc.plan.ProtocolError, primary) || errors.Is(tc.plan.ProtocolError, cleanup) != tc.hasCleanup {
+				t.Error(tc.plan.ProtocolError)
+			}
+		})
+	}
+	if body.closes != 1 {
+		t.Fatal(body.closes)
+	}
+}
+
 func TestExceptionDeadlineCause(t *testing.T) {
 	public := owscore.Fail(owscore.Internal, "", "internal")
 	original := wcs.EncodeException(public, exception.Policy{})
@@ -113,6 +146,7 @@ func TestExceptionCleanupDeadlineRoundTrip(t *testing.T) {
 		{"reader", errors.New("private reader"), context.DeadlineExceeded, 500},
 		{"reader with invalid cleanup", errors.New("private reader"), owscore.Invalid("cleanup"), 500},
 		{"timeout with invalid cleanup", context.DeadlineExceeded, owscore.Invalid("cleanup"), 504},
+		{"timeout with typed nil cleanup", context.DeadlineExceeded, (*owscore.Error)(nil), 504},
 		{"reader with cleanup cause", errors.New("private reader"), &owscore.Error{Kind: owscore.Unavailable, Message: "cleanup", Cause: context.DeadlineExceeded}, 500},
 		{"timeout with cleanup cause", context.DeadlineExceeded, &owscore.Error{Kind: owscore.Unavailable, Message: "cleanup", Cause: context.DeadlineExceeded}, 504},
 		{"timeout", context.DeadlineExceeded, errors.New("private cleanup"), 504},
@@ -220,6 +254,17 @@ func TestOversizedExceptionIsBounded(t *testing.T) {
 	if len(body) > 64<<10 || strings.Contains(body, "tag") {
 		t.Fatalf("wanted bounded fallback, got %d bytes", len(body))
 	}
+}
+
+type missingCoverage struct{ error }
+
+func (e missingCoverage) Unwrap() []error { return []error{e.error} }
+func (e missingCoverage) As(target any) bool {
+	p, ok := target.(**owscore.Error)
+	if ok {
+		*p = owscore.Fail(owscore.NotFound, "COVERAGE", "missing")
+	}
+	return ok
 }
 
 type readerTimeout struct{ error }

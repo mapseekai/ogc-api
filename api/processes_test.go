@@ -13,12 +13,42 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 
 	"github.com/mapseekai/ogc-api/api"
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/processes"
 	"github.com/mapseekai/ogc-api/response"
 )
+
+func TestProcessResultReadAndSiblingCloseFailure(t *testing.T) {
+	var readCloses, siblingCloses int
+	s := echoProcess()
+	s.Description.Outputs["copy"] = s.Description.Outputs["result"]
+	s.Executor = processes.ExecutorFunc(func(context.Context, processes.Execute) (processes.Results, error) {
+		bad := &closeCountingBody{Reader: iotest.ErrReader(common.ErrUnavailable), closed: &readCloses}
+		sibling := &conditionalCloseBody{Reader: strings.NewReader("42"), close: func() error { siblingCloses++; return common.ErrNotFound }}
+		return processes.Results{
+			"copy":   {Content: response.Stream(common.JSON, bad, -1)},
+			"result": {Content: response.Stream(common.JSON, sibling, 2)},
+		}, nil
+	})
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Processes = []processes.Service{s}
+	e := engine(t, c, 1)
+	p, err := e.Handle(t.Context(), api.Input{Method: "POST", EscapedPath: "/ogc/processes/echo/execution", ContentType: common.JSON, Accept: "application/problem+json, application/json", Body: strings.NewReader(`{"inputs":{"message":"x"},"response":"document"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(p.Body)
+	if err := p.Finish(int64(len(data)), err); err != nil {
+		t.Fatal(err)
+	}
+	var problem common.Problem
+	if p.Status != 503 || p.Headers["Retry-After"] != "1" || json.Unmarshal(data, &problem) != nil || problem != common.PublicError(common.ErrUnavailable).Problem() || !errors.Is(p.ProtocolError, common.ErrUnavailable) || !errors.Is(p.ProtocolError, common.ErrNotFound) || readCloses != 1 || siblingCloses != 1 {
+		t.Fatal(p.Status, p.Headers, string(data), p.ProtocolError, readCloses, siblingCloses)
+	}
+}
 
 func TestDismissPreconditions(t *testing.T) {
 	for _, tc := range []struct {
@@ -431,32 +461,6 @@ func TestProcessPageCacheScope(t *testing.T) {
 	}
 }
 
-func BenchmarkProcessPage(b *testing.B) {
-	for _, count := range []int{12, 1000, 10000} {
-		b.Run(fmt.Sprint(count), func(b *testing.B) {
-			c := api.Catalog{Title: "Benchmark", BaseURL: "https://example.org/ogc"}
-			for i := range count {
-				s := echoProcess()
-				s.Description.ID = fmt.Sprintf("p%05d", i)
-				c.Processes = append(c.Processes, s)
-			}
-			e := engine(b, c, 1)
-			input := api.Input{Method: "GET", EscapedPath: "/ogc/processes", RawQuery: "limit=1"}
-			b.ReportAllocs()
-			for b.Loop() {
-				p, err := e.Handle(context.Background(), input)
-				if err != nil {
-					b.Fatal(err)
-				}
-				n, err := io.Copy(io.Discard, p.Body)
-				if err = p.Finish(n, err); err != nil || p.Status != 200 {
-					b.Fatal(p.Status, err)
-				}
-			}
-		})
-	}
-}
-
 func TestProcessListPagination(t *testing.T) {
 	c := catalog(&memoryFeatures{}, tileReader("tile"))
 	for i := range 12 {
@@ -697,6 +701,32 @@ func TestExternalAsyncJobs(t *testing.T) {
 	status, data, _ = read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/jobs/unknown/results"})
 	if status != 404 || !strings.Contains(string(data), "/no-such-job") {
 		t.Fatal(status, string(data))
+	}
+}
+
+func BenchmarkProcessPage(b *testing.B) {
+	for _, count := range []int{12, 1000, 10000} {
+		b.Run(fmt.Sprint(count), func(b *testing.B) {
+			c := api.Catalog{Title: "Benchmark", BaseURL: "https://example.org/ogc"}
+			for i := range count {
+				s := echoProcess()
+				s.Description.ID = fmt.Sprintf("p%05d", i)
+				c.Processes = append(c.Processes, s)
+			}
+			e := engine(b, c, 1)
+			input := api.Input{Method: "GET", EscapedPath: "/ogc/processes", RawQuery: "limit=1"}
+			b.ReportAllocs()
+			for b.Loop() {
+				p, err := e.Handle(context.Background(), input)
+				if err != nil {
+					b.Fatal(err)
+				}
+				n, err := io.Copy(io.Discard, p.Body)
+				if err = p.Finish(n, err); err != nil || p.Status != 200 {
+					b.Fatal(p.Status, err)
+				}
+			}
+		})
 	}
 }
 

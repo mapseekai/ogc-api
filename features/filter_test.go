@@ -12,6 +12,23 @@ import (
 	"github.com/mapseekai/ogc-api/features"
 )
 
+func TestQueryableFieldNameEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		valid       bool
+	}{
+		{"invalid UTF-8", "\xff", false}, {"NUL", "id\x00", false}, {"unicode", "道路", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := features.FilterOptions{QuotedPropertyNames: true, Queryables: map[string]features.Queryable{tc.field: {Type: cql2.String}}}
+			err := o.Validate()
+			if (err == nil) != tc.valid || tc.name == "invalid UTF-8" && !errors.Is(err, cql2.ErrInvalidOptions) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestFilterDeclarationValidationAndResolution(t *testing.T) {
 	policy := features.FilterOptions{Queryables: map[string]features.Queryable{"name": {Type: cql2.String}, "unused": {Type: cql2.Number, Format: "uri"}}}
 	options := features.Options{Filter: &policy}

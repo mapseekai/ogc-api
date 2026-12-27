@@ -58,6 +58,8 @@ Apply authorization, `bbox`, `datetime`, and declared property filters before pa
 - Set `features.Options.CRS` to enable Part 2 `bbox-crs` and `crs` handling. Return the actual output CRS in `Page.CRS` or `Feature.CRS` so responses carry `Content-Crs`. See [Configure coordinate systems for Features](features-crs.md).
 - Configure `features.Options.Filter` to enable Part 3 `filter`, `filter-lang`, `filter-crs`, and `/queryables`. The engine parses CQL2 Text and JSON into a typed AST in `Query.Filter.Expression` and combines it with existing predicates using AND. See [Filter features with CQL2](features-filtering.md).
 
+For repeated list requests, call `parse, err := options.PrepareQuery()` once and check the error before using `parse(values)`. The function snapshots the policy and supports concurrent use. The API engine prepares it when binding a collection. Use `features.ParseQuery` to validate the supplied options on each call.
+
 Return one owned feature per `Next(ctx)` call and `io.EOF` when done. Use a string, `json.Number`, or built-in integer or floating-point value for `features.Feature.ID`. The engine encodes one feature at a time without buffering the full page, then closes the iterator. See [a working Reader](../api/config_test.go).
 
 ## Filter by time
@@ -116,9 +118,9 @@ handlers.GetMap = maps.WMS(mapRenderer, limits)
 
 `tiles.Reader.ReadTile` accepts a string matrix ID, `uint64` row and column, format, and resource ID, and returns `response.Bytes` or `response.Stream`. When you convert WMTS metadata with `tiles.FromWMTS`, pass `metersPerUnit` explicitly for the CRS. Matrix IDs are never converted to implicit numeric zoom levels.
 
-The WMS bridge preserves layer order, styles, dimensions, and normalized XY axis bounds. To publish `/map`, set `Catalog.Map` and attach collection maps. Its default `bbox` populates the landing page CRS84 extent, and its CRS list comes from the service.
+The WMS bridge preserves layer order, styles, dimensions, and normalized XY axis bounds. To publish `/map`, set `Catalog.Map` and attach collection maps. Its default `bbox` populates the landing page CRS84 extent, and its CRS list comes from the service. Map bounds are two-dimensional. The service rejects known three-dimensional CRSs at publication and respects the native axes of known geographic CRSs.
 
-For `/map`, pass `collections` as an ordered list of local IDs or full collection URLs from this snapshot, which flow into `Request.Layers`. Omit `collections` to draw all collection maps in ID order. Empty, duplicate, unknown, or excessive selections (over `MaxLayers`) return 400, and external URLs are never fetched. Collection maps reject `collections`.
+For `/map`, pass `collections` as an ordered list of local IDs or full collection URLs from this snapshot, which flow into `Request.Layers`. In a raw query, separate layers with literal commas. Encode a comma inside one ID as `%2C`. Clients that escape the whole list must escape each entry separately. In `DecodedQuery`, commas already separate entries. Use a full local collection URL with an escaped path segment to represent such an ID. Omit `collections` to draw all collection maps in ID order. Empty, duplicate, unknown, or excessive selections (over `MaxLayers`) return 400, and external URLs are never fetched. Collection maps reject `collections`.
 
 Both collection and dataset map links use a negotiable URL where callers choose a format via `Accept`, and the `f` parameter continues to work. If a client supplies only `width` or `height`, calculate the other dimension before allocating pixels, enforce the size budget, and return the actual dimensions, bounds, and CRS. `Content-Bbox` describes the rendered area. Default CRS84 responses can omit `Content-Crs`.
 
@@ -130,6 +132,8 @@ The sample service returns a temperature field in CoverageJSON.
 curl --fail \
   'http://127.0.0.1:8080/ogc/collections/world/coverage?subset=x(0:1),y(0:1)&properties=temperature'
 ```
+
+Without `bbox-crs`, the coverage endpoint accepts four or six coordinates in geographic order. For an explicitly selected known CRS, supply its exact dimension and native axis order.
 
 The read profile follows draft 19-087, version `1.0.0rc4`. Declare axes and fields in the service before serving requests. The engine parses `bbox`, `bbox-crs`, `datetime`, `subset`, `subset-crs`, `properties`, `crs`, and `f`, while your backend decodes and resamples the data. Combine a range and a slice with `subset=x(1:10),time("2026-10-14T00:00:00Z")`.
 

@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/internal/errutil"
 	"github.com/mapseekai/ogc-api/internal/jsonutil"
 	"github.com/mapseekai/ogc-api/response"
 )
@@ -68,8 +69,9 @@ func (e *Engine) Handle(parent context.Context, input Input) (plan *response.Pla
 	}
 	if diagnostic != nil {
 		if plan != nil {
-			diagnostic = errors.Join(diagnostic, plan.Body.Close())
+			discarded := plan
 			plan = nil
+			diagnostic = errutil.WithCleanup(diagnostic, discarded.Body.Close())
 		}
 		var err error
 		plan, err = e.errorPlan(diagnostic, input.Accept)
@@ -160,6 +162,7 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 		}
 	}
 	resolved := false
+	var documentMedia string
 	if paging := snapshot.collectionPaging; paging != nil {
 		if path == "/collections" {
 			return e.collectionList(ctx, input, snapshot, values)
@@ -169,14 +172,12 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 				return e.methodPlan(input.Accept, "GET, HEAD", "collection")
 			}
 			if isCollectionDocument(parts) {
-				if err := values.Only("f"); err != nil {
-					return nil, "collection", err
-				}
-				offered := []string{common.JSON}
+				media := common.JSON
 				if len(parts) == 3 && (parts[2] == "queryables" || parts[2] == "schema") {
-					offered = []string{"application/schema+json", common.JSON}
+					media = "application/schema+json"
 				}
-				if _, err := e.negotiate(input.Accept, values["f"], offered); err != nil {
+				documentMedia, err = e.negotiateDocument(input.Accept, values, media)
+				if err != nil {
 					return nil, "collection", err
 				}
 			} else if parts[2] == "items" {
@@ -194,13 +195,18 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 		}
 	}
 	if doc, ok := snapshot.documents[path]; ok {
-		if input.Method != "GET" && input.Method != "HEAD" {
-			return e.methodPlan(input.Accept, "GET, HEAD", "metadata")
-		}
 		if resolved {
 			doc.etag = scopedETag(input, values, doc.data)
+		} else {
+			if input.Method != "GET" && input.Method != "HEAD" {
+				return e.methodPlan(input.Accept, "GET, HEAD", "metadata")
+			}
+			documentMedia, err = e.negotiateDocument(input.Accept, values, doc.media)
+			if err != nil {
+				return nil, "metadata", err
+			}
 		}
-		plan, err := e.metadataResponse(input, values, snapshot, path, doc)
+		plan, err := e.metadataResponse(values, snapshot, path, doc, documentMedia)
 		return plan, "metadata", err
 	}
 	switch {
@@ -221,6 +227,9 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 			return nil, "collection", common.ErrNotFound
 		}
 		if input.Method != "GET" && input.Method != "HEAD" {
+			if !collection.bound(parts) {
+				return nil, "collection", common.ErrNotFound
+			}
 			return e.methodPlan(input.Accept, "GET, HEAD", "collection")
 		}
 		switch parts[2] {
@@ -244,6 +253,21 @@ func (e *Engine) dispatch(ctx context.Context, input Input) (*response.Plan, str
 		}
 	}
 	return nil, "routing", common.ErrNotFound
+}
+
+func (c collectionBinding) bound(parts []string) bool {
+	switch parts[2] {
+	case "items":
+		return c.features != nil
+	case "coverage":
+		return c.coverage != nil
+	case "map":
+		return c.portrayal != nil
+	case "tiles":
+		_, ok := c.tiles[parts[3]]
+		return ok
+	}
+	return false
 }
 
 func isCollectionDocument(parts []string) bool {
@@ -277,18 +301,18 @@ func isCollectionResource(parts []string) bool {
 	return false
 }
 
-func (e *Engine) metadataResponse(input Input, values common.Query, snapshot *Snapshot, path string, doc document) (*response.Plan, error) {
+func (e *Engine) negotiateDocument(accept string, values common.Query, media string) (string, error) {
 	if err := values.Only("f"); err != nil {
-		return nil, err
+		return "", err
 	}
-	offered := []string{doc.media}
-	if doc.media != common.JSON {
+	offered := []string{media}
+	if media != common.JSON {
 		offered = append(offered, common.JSON)
 	}
-	media, err := e.negotiate(input.Accept, values["f"], offered)
-	if err != nil {
-		return nil, err
-	}
+	return e.negotiate(accept, values["f"], offered)
+}
+
+func (e *Engine) metadataResponse(values common.Query, snapshot *Snapshot, path string, doc document, media string) (*response.Plan, error) {
 	if path == "/processes" && values["f"] != "" {
 		link, err := e.config.Limits.pageLink(snapshot.baseURL+path, "self", common.JSON, url.Values{"f": {values["f"]}})
 		if err != nil {
@@ -398,7 +422,7 @@ func (e *Engine) methodPlan(accept, allow, operation string) (*response.Plan, st
 
 func payloadPlan(payload response.Payload, expected string) (*response.Plan, error) {
 	if err := payload.Validate(expected); err != nil {
-		return nil, errors.Join(err, payload.Close())
+		return nil, errutil.WithCleanup(err, payload.Close())
 	}
 	return response.New(200, payload), nil
 }

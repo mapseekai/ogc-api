@@ -311,15 +311,8 @@ func validateGeoJSONBBox(raw json.RawMessage, dimensions int) error {
 	if raw == nil {
 		return nil
 	}
-	var ordinates []ordinate
-	if json.Unmarshal(raw, &ordinates) != nil || len(ordinates) != 2*dimensions {
-		return fmt.Errorf("invalid GeoJSON bbox")
-	}
-	var bbox [6]float64
-	for i, value := range ordinates {
-		bbox[i] = float64(value)
-	}
-	if common.ValidateBBox(bbox[:len(ordinates)], true) != nil {
+	var bounds []json.RawMessage
+	if json.Unmarshal(raw, &bounds) != nil || len(bounds) != 2*dimensions || jsonutil.CheckBounds(bounds, 0) != nil {
 		return fmt.Errorf("invalid GeoJSON bbox")
 	}
 	return nil

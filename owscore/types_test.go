@@ -32,9 +32,11 @@ func TestNumericVersions(t *testing.T) {
 
 func TestTypedNilPublicErrorIsInternalFailure(t *testing.T) {
 	var cause *owscore.Error
-	result := owscore.PublicError(cause)
-	if result == nil || result.Kind != owscore.Internal {
-		t.Fatalf("invalid public failure: %v", result)
+	for _, input := range []error{cause, errors.Join(cause, owscore.Invalid("cleanup"))} {
+		result := owscore.PublicError(input)
+		if result == nil || result.Kind != owscore.Internal || !errors.Is(result, cause) {
+			t.Fatalf("invalid public failure: %v", result)
+		}
 	}
 }
 
@@ -43,17 +45,23 @@ func TestPublicErrorJoinedDiagnostics(t *testing.T) {
 	domain := owscore.Invalid("cleanup")
 	joined := errors.Join(primary, domain)
 	domainFirst := errors.Join(domain, primary)
-	for _, err := range []error{joined, fmt.Errorf("wrapped: %w", joined), domainFirst} {
-		public := owscore.PublicError(err)
-		if public == domain || public.Kind != domain.Kind || public.Message != domain.Message || public.Locator != domain.Locator {
-			t.Fatalf("unexpected projection: %+v", public)
-		}
-		if domain.Cause != nil || owscore.PublicError(public) != public ||
-			!errors.Is(public, err) || !errors.Is(public, primary) || !errors.Is(public, domain) {
-			t.Fatal("lost original error or changed domain error")
-		}
-		if err == domainFirst && public.Cause != domainFirst {
-			t.Fatal("a primary domain error needs no extra diagnostic wrapper")
-		}
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"joined", joined}, {"wrapped", fmt.Errorf("wrapped: %w", joined)}, {"domain first", domainFirst}} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.err
+			public := owscore.PublicError(err)
+			if public == domain || public.Kind != domain.Kind || public.Message != domain.Message || public.Locator != domain.Locator {
+				t.Fatalf("unexpected projection: %+v", public)
+			}
+			if domain.Cause != nil || owscore.PublicError(public) != public ||
+				!errors.Is(public, err) || !errors.Is(public, primary) || !errors.Is(public, domain) {
+				t.Fatal("lost original error or changed domain error")
+			}
+			if err == domainFirst && public.Cause != domainFirst {
+				t.Fatal("a primary domain error needs no extra diagnostic wrapper")
+			}
+		})
 	}
 }

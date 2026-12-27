@@ -95,9 +95,10 @@ func APIHandler(engine *api.Engine, scope string) http.HandlerFunc {
 }
 
 func writePlan(w http.ResponseWriter, r *http.Request, plan *response.Plan) {
+	body := &countingReader{Reader: plan.Body}
 	defer func() {
-		// A second Finish is harmless. This also covers a panic during Read.
-		_ = plan.Finish(0, errors.New("transport interrupted before completion"))
+		// Finish is idempotent; this fallback also cleans up a panicking Reader.
+		_ = plan.Finish(body.n, errors.New("transport interrupted before completion"))
 	}()
 	for key, value := range plan.Headers {
 		if strings.EqualFold(key, "Vary") {
@@ -110,13 +111,27 @@ func writePlan(w http.ResponseWriter, r *http.Request, plan *response.Plan) {
 		_ = plan.Finish(0, nil) // Cleanup errors are delivered to the observer.
 		return
 	}
-	n, sendErr := io.Copy(w, plan.Body)
-	if err := plan.Finish(n, sendErr); err != nil {
-		// The client already received the headers. Abort the transfer.
+	_, sendErr := io.Copy(w, body)
+	if err := plan.Finish(body.n, sendErr); err != nil {
+		// Headers are committed: abort the transfer instead of appending XML.
 		panic(http.ErrAbortHandler)
 	}
 }
+
+// io.Copy reports bytes written. A failed write can consume only part of a read.
+type countingReader struct {
+	io.Reader
+	n int64
+}
+
+func (r *countingReader) Read(buf []byte) (int, error) {
+	n, err := r.Reader.Read(buf)
+	r.n += int64(n)
+	return n, err
+}
 ```
+
+Report the bytes read from the response body, including bytes consumed before a short write or panic. The return value of `io.Copy` counts bytes written.
 
 When `AllowHEAD` is enabled, HEAD returns the response headers and closes the body without sending content. If a stream fails after headers go out, abort the transfer with `http.ErrAbortHandler` instead of writing a second error document. See [writePlan](../examples/internal/nethttp/handler.go) for the full failure path.
 

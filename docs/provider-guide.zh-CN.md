@@ -159,7 +159,7 @@ func PNGStream(body io.ReadCloser, size int64) response.Payload {
 | --- | --- |
 | `reject` | 并发配额已满，请求被拒绝 |
 | `start` | 请求已取得并发配额 |
-| `business` | 内容回调完成 |
+| `business` | 协议分派结束。校验失败时也会发出该事件，此时可能尚未调用内容回调。 |
 | `handoff` | 响应计划交付接入层 |
 | `finish` | 服务端传输和资源清理结束 |
 

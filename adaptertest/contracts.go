@@ -193,7 +193,10 @@ func testStreams(t *testing.T, start Factory) {
 				t.Fatal(string(data))
 			}
 			select {
-			case <-done:
+			case event := <-done:
+				if !tc.providerError && !tc.wrongType && (event.Error != nil || event.BytesRead != int64(len(data))) {
+					t.Errorf("finish bytes=%d error=%v, received %d bytes", event.BytesRead, event.Error, len(data))
+				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("transport completion was not reported")
 			}

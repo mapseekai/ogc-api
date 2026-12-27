@@ -14,7 +14,7 @@ import (
 const Namespace = "http://www.opengis.net/wms"
 
 // CapabilitiesOptions selects a WMS XML profile and advertised operations.
-// Endpoint must be a trusted public URL. Zero limit fields use deployment defaults.
+// Endpoint must be a trusted public URL without a fragment. Zero limit fields use deployment defaults.
 type CapabilitiesOptions struct {
 	Version     string
 	Endpoint    string
@@ -43,6 +43,14 @@ func EncodeCapabilities(c Catalog, options CapabilitiesOptions) ([]byte, error) 
 func EncodeCapabilitiesWithMetadata(c Catalog, options CapabilitiesOptions, metadata CapabilitiesMetadata) ([]byte, error) {
 	if !slices.Contains(Versions(), options.Version) {
 		return nil, fmt.Errorf("unsupported WMS metadata version")
+	}
+	if strings.Contains(options.Endpoint, "#") || strings.Contains(metadata.OnlineResource, "#") {
+		return nil, fmt.Errorf("WMS public URL must omit the fragment delimiter")
+	}
+	for op, endpoint := range metadata.OperationEndpoints {
+		if strings.Contains(endpoint, "#") {
+			return nil, fmt.Errorf("WMS %s endpoint must omit the fragment delimiter", op)
+		}
 	}
 	if err := c.Check(); err != nil {
 		return nil, err

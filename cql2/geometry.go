@@ -251,7 +251,7 @@ func validateGeometry(g *Geometry, crs common.CRS, nodes *int, limits Limits, de
 	}
 	crs.URI = strings.Clone(crs.URI)
 	g.CRS, g.CRSDefinition = crs.URI, crs
-	if len(g.Envelope) != 0 {
+	if g.Envelope != nil {
 		if len(g.Envelope) != dimension*2 {
 			return invalid("geometry envelope dimension")
 		}

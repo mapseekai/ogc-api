@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/internal/errutil"
 	"github.com/mapseekai/ogc-api/internal/jsonutil"
 	"github.com/mapseekai/ogc-api/response"
 )
@@ -55,7 +56,7 @@ func encodeFeature(feature Feature, maxBytes int, strict bool, pageCRS common.CR
 			if strict && crs == (common.CRS{}) && feature.BBox != nil {
 				crs = geographicCRS(len(feature.BBox) / 2)
 			}
-			if err := validateOutputGeometry(feature.Geometry, &crs, 1, strict); err != nil {
+			if err := validateOutputGeometry(feature.Geometry, &crs, 1, strict, feature.CRS != (common.CRS{})); err != nil {
 				return nil, err
 			}
 		} else {
@@ -225,7 +226,7 @@ func (s *collectionStream) Close() error {
 
 func (s *collectionStream) advance() error {
 	feature, err := s.page.Items.Next(s.ctx)
-	if errors.Is(err, io.EOF) {
+	if errutil.IsEOF(err) {
 		if s.page.NumberMatched != nil && *s.page.NumberMatched < s.count {
 			return fmt.Errorf("provider numberMatched is smaller than numberReturned")
 		}

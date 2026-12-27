@@ -5,7 +5,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/cql2"
@@ -132,7 +131,7 @@ func (o FilterOptions) validate(parser *cql2.Options, properties map[string]Quer
 		}
 	}
 	for name, field := range o.Queryables {
-		if !utf8.ValidString(name) || strings.IndexByte(name, 0) >= 0 {
+		if strings.IndexByte(name, 0) >= 0 {
 			return fmt.Errorf("invalid queryable name")
 		}
 		value, err := field.schema()

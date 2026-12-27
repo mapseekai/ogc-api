@@ -71,6 +71,37 @@ func (o Options) validate(parser *cql2.Options) error {
 	return nil
 }
 
+// PrepareQuery validates and snapshots the list query policy. The returned
+// parser is safe for concurrent calls and does not observe later changes to o.
+// Each result belongs to its caller. As with ParseQuery, do not modify the
+// input parameters during a call.
+func (o Options) PrepareQuery() (func(common.Query) (Query, error), error) {
+	var parser cql2.Options
+	if err := o.validate(&parser); err != nil {
+		return nil, err
+	}
+	if o.Filter != nil {
+		// Validation built an independent type index. Resolve only referenced
+		// fields, without retaining the discovery annotations or rescanning the index.
+		types := parser.Properties
+		parser.Properties = nil
+		parser.ResolveProperty = func(name string) (cql2.Type, bool) {
+			typ, ok := types[name]
+			return typ, ok
+		}
+		filter := *o.Filter
+		filter.Queryables = nil
+		o.Filter = &filter
+	}
+	o = o.Defaults()
+	if o.Filter != nil {
+		parser.Operators = o.Filter.Operators
+	}
+	return func(values common.Query) (Query, error) {
+		return parseQuery(values, o, parser)
+	}, nil
+}
+
 // ParseQuery normalizes Part 1 predicates, optional Part 2/3 parameters, and cursor.
 // Input and Options are not mutated; returned slices and maps belong to the request.
 func ParseQuery(values common.Query, options Options) (Query, error) {
@@ -78,7 +109,10 @@ func ParseQuery(values common.Query, options Options) (Query, error) {
 	if err := options.validate(&parser); err != nil {
 		return Query{}, err
 	}
-	options = options.withDefaults()
+	return parseQuery(values, options.withDefaults(), parser)
+}
+
+func parseQuery(values common.Query, options Options, parser cql2.Options) (Query, error) {
 	allowed := append([]string{"f", "bbox", "datetime", "limit", "cursor"}, options.FilterProperties...)
 	if options.OffsetPagination {
 		allowed = append(allowed, "offset")

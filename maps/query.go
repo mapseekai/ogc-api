@@ -35,7 +35,11 @@ func ParseQuery(values common.Query, service Service) (Request, error) {
 	}
 	var err error
 	if bbox, ok := values["bbox"]; ok {
-		request.BBox, err = common.ParseBBox(bbox, isCRS84(request.BBoxCRS))
+		if crs, known := mapCRS(request.BBoxCRS); known {
+			request.BBox, err = crs.ParseBBox(bbox)
+		} else {
+			request.BBox, err = common.ParseBBox(bbox, false)
+		}
 		if err != nil || len(request.BBox) != 4 {
 			return Request{}, common.Invalid("bbox")
 		}

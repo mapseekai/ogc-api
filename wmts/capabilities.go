@@ -124,7 +124,9 @@ func EncodeCapabilitiesWithMetadata(c Catalog, options CapabilitiesOptions, meta
 	if includes("Contents") {
 		w.Start("Contents")
 		for _, name := range slices.Sorted(maps.Keys(c.Layers)) {
-			writeLayer(w, name, c, options, metadata)
+			if err := writeLayer(w, name, c, options, metadata); err != nil {
+				return nil, err
+			}
 		}
 		used := map[string]bool{}
 		for _, layer := range c.Layers {
@@ -177,7 +179,7 @@ func (m CapabilitiesMetadata) Validate(c Catalog) error {
 	return nil
 }
 
-func writeLayer(w *xmlutil.Writer, name string, catalog Catalog, options CapabilitiesOptions, metadata CapabilitiesMetadata) {
+func writeLayer(w *xmlutil.Writer, name string, catalog Catalog, options CapabilitiesOptions, metadata CapabilitiesMetadata) error {
 	layer := catalog.Layers[name]
 	w.Start("Layer")
 	w.Element("ows:Title", layer.Title)
@@ -230,12 +232,16 @@ func writeLayer(w *xmlutil.Writer, name string, catalog Catalog, options Capabil
 		link := layer.MatrixSets[id]
 		w.Start("TileMatrixSetLink")
 		w.Element("TileMatrixSet", id)
-		if len(link.Limits) > 0 {
+		if len(link.Limits) > 0 && !coversMatrixSet(link.Limits, catalog.MatrixSets[id]) {
 			w.Start("TileMatrixSetLimits")
 			for _, matrix := range orderedMatrices(metadata.MatrixOrder[id], link.Limits) {
 				limit, ok := link.Limits[matrix]
 				if !ok {
 					continue
+				}
+				// The WMTS 1.0 schema requires positive maxima, even for zero-based tiles.
+				if limit.MaxTileRow == 0 || limit.MaxTileCol == 0 {
+					return fmt.Errorf("WMTS cannot represent a zero maximum tile row or column for layer %q, matrix set %q, matrix %q", name, id, matrix)
 				}
 				w.Start("TileMatrixLimits")
 				w.Element("TileMatrix", matrix)
@@ -250,13 +256,29 @@ func writeLayer(w *xmlutil.Writer, name string, catalog Catalog, options Capabil
 		w.End()
 	}
 	if options.Router != nil {
-		for _, resource := range options.Router.Resources(name, catalog, options.PublicBaseURL, options.FeatureInfo && len(layer.InfoFormats) > 0) {
+		for _, resource := range options.Router.resources(name, catalog, options.PublicBaseURL, options.FeatureInfo && len(layer.InfoFormats) > 0) {
 			w.Start("ResourceURL", xmlutil.A("format", resource.Format), xmlutil.A("resourceType", resource.ResourceType), xmlutil.A("template", resource.Template))
 			w.End()
 		}
 	}
 	w.End()
+	return nil
 }
+
+// The checked catalog guarantees that every limit refers to a matrix in set.
+func coversMatrixSet(limits map[string]MatrixLimits, set MatrixSet) bool {
+	if len(limits) != len(set.Matrices) {
+		return false
+	}
+	for id, bounds := range limits {
+		m := set.Matrices[id]
+		if bounds.MinTileCol != 0 || bounds.MinTileRow != 0 || bounds.MaxTileCol != m.MatrixWidth-1 || bounds.MaxTileRow != m.MatrixHeight-1 {
+			return false
+		}
+	}
+	return true
+}
+
 func writeMatrixSet(w *xmlutil.Writer, name string, set MatrixSet, order []string) {
 	w.Start("TileMatrixSet")
 	w.Optional("ows:Title", set.Title)

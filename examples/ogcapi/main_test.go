@@ -32,12 +32,27 @@ func TestWorldFilterExamples(t *testing.T) {
 		path   string
 		status int
 	}{
-		{"/queryables", 404}, {"/items?filter=name%3D%27Origin%27", 400}, {"/items?name=Origin", 200},
+		{"/queryables", 404}, {"/items?filter=name%3D%27Origin%27", 400},
 	} {
 		status, body, _ := fetch(t, host, "GET", world+tc.path, "")
-		if status != tc.status || status == 200 && !bytes.Contains(body, []byte(`"name":"Origin"`)) {
+		if status != tc.status {
 			t.Fatal(tc.path, status, string(body))
 		}
+	}
+	for _, tc := range []struct {
+		name  string
+		count int
+	}{{"Origin", 1}, {"Missing", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body, _ := fetch(t, host, "GET", world+"/items?name="+tc.name, "")
+			var page struct {
+				Features      []struct{ Properties struct{ Name string } }
+				NumberMatched *int
+			}
+			if status != 200 || json.Unmarshal(body, &page) != nil || page.Features == nil || len(page.Features) != tc.count || page.NumberMatched == nil || *page.NumberMatched != tc.count || tc.count == 1 && page.Features[0].Properties.Name != tc.name {
+				t.Fatal(status, string(body))
+			}
+		})
 	}
 }
 

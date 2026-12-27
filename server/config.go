@@ -184,6 +184,7 @@ func NewWithOptions(config Config, options Options) (*Engine, error) {
 		config.MaxConcurrent = 1024
 	}
 	e := &Engine{config: config, options: options.clone(), gate: admission.New(config.MaxConcurrent)}
+	e.config.RESTTemplates = nil
 	if len(config.RESTTemplates) > 0 {
 		if config.WMTSURL == "" {
 			return nil, fmt.Errorf("REST resources require a WMTS service")
@@ -291,7 +292,7 @@ func (o Options) clone() Options {
 
 func validateURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Fragment != "" || strings.ContainsAny(raw, "\r\n\x00") {
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.ContainsAny(raw, "#\r\n\x00") {
 		return fmt.Errorf("expected a trusted absolute HTTP(S) URL without credentials or fragment")
 	}
 	p, err := kvp.Parse(u.RawQuery, owscore.Limits{})

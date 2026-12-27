@@ -74,7 +74,8 @@ func (p Page) Close() error {
 	return p.Items.Close()
 }
 
-// Iterator yields one exclusively owned feature at a time; io.EOF marks completion.
+// Iterator yields one exclusively owned feature at a time. A bare or wrapped
+// io.EOF signals completion. Joining EOF with another failure aborts the page.
 // Next must honor cancellation and return no more than the requested Limit.
 // Close releases database cursors or remote bodies and may be called before the first Next.
 // Calls to Next and Close are serialized by the response owner.

@@ -48,7 +48,7 @@ type Layer struct {
 	Dimensions map[string]string
 }
 
-// Service declares a collection map and its permitted portrayal parameters.
+// Service declares a two-dimensional collection map and its permitted portrayal parameters.
 // The bbox/scaling profile supports f, bbox, bbox-crs, crs, width, height, datetime,
 // transparent and bgcolor. Unimplemented parameter classes are not advertised.
 type Service struct {
@@ -79,6 +79,9 @@ func (s Service) Prepare() (Service, error) {
 	for _, crs := range s.CRS {
 		if err := common.ValidateCRS(crs); err != nil {
 			return Service{}, err
+		}
+		if definition, known := mapCRS(crs); known && definition.Dimensions != 2 {
+			return Service{}, fmt.Errorf("map CRS must be two-dimensional")
 		}
 	}
 	if s.DefaultCRS == "" {
@@ -144,14 +147,23 @@ func ValidateResult(request Request, result Result) error {
 	if result.CRS != request.CRS || len(result.BBox) != 4 {
 		return fmt.Errorf("renderer returned inconsistent CRS or bounding box")
 	}
-	if err := common.ValidateBBox(result.BBox, isCRS84(result.CRS)); err != nil {
+	var err error
+	if crs, known := mapCRS(result.CRS); known {
+		err = crs.ValidateBBox(result.BBox)
+	} else {
+		err = common.ValidateBBox(result.BBox, false)
+	}
+	if err != nil {
 		return fmt.Errorf("renderer bounding box: %w", err)
 	}
 	return result.Content.Validate(request.Format)
 }
 
-func isCRS84(uri string) bool {
-	return uri == common.CRS84 || uri == "https://www.opengis.net/def/crs/OGC/1.3/CRS84"
+func mapCRS(uri string) (common.CRS, bool) {
+	if uri == "https://www.opengis.net/def/crs/OGC/1.3/CRS84" {
+		uri = common.CRS84
+	}
+	return common.CRSByURI(uri)
 }
 
 func checkSize(width, height uint64, limits owscore.Limits) error {

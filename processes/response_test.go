@@ -212,16 +212,18 @@ func TestJSONOutputMediaParameters(t *testing.T) {
 func TestInlineJSONMismatchClosesSibling(t *testing.T) {
 	req := request("document", map[string]string{"a": "value", "b": "value"})
 	req.Outputs["a"] = processes.Output{TransmissionMode: "value", Format: &processes.Format{MediaType: "application/json;profile=v1"}}
-	body := &countedBody{Reader: strings.NewReader("42")}
-	plan, err := processes.EncodeResults(t.Context(), req, processes.Results{
-		"a": {JSON: json.RawMessage("42")},
-		"b": {Content: response.Stream(common.JSON, body, 2)},
-	}, 1024)
-	if plan != nil {
-		_ = plan.Finish(0, err)
-	}
-	if err == nil || plan != nil || body.reads != 0 || body.closes != 1 {
-		t.Fatalf("plan=%v err=%v reads=%d closes=%d", plan, err, body.reads, body.closes)
+	for _, closeErr := range []error{nil, common.ErrNotFound} {
+		body := &countedBody{Reader: strings.NewReader("42"), closeErr: closeErr}
+		plan, err := processes.EncodeResults(t.Context(), req, processes.Results{
+			"a": {JSON: json.RawMessage("42")},
+			"b": {Content: response.Stream(common.JSON, body, 2)},
+		}, 1024)
+		if plan != nil {
+			_ = plan.Finish(0, err)
+		}
+		if err == nil || errors.Is(err, common.ErrNotFound) != (closeErr != nil) || common.PublicError(err).Status != 500 || plan != nil || body.reads != 0 || body.closes != 1 {
+			t.Fatalf("plan=%v err=%v reads=%d closes=%d", plan, err, body.reads, body.closes)
+		}
 	}
 }
 
@@ -376,12 +378,13 @@ func (b *panickingCloser) Close() error { *b.closed++; panic("foreign close pani
 
 type countedBody struct {
 	io.Reader
+	closeErr      error
 	reads, closes int
 }
 
 func (b *countedBody) Read(data []byte) (int, error) { b.reads++; return b.Reader.Read(data) }
 
-func (b *countedBody) Close() error { b.closes++; return nil }
+func (b *countedBody) Close() error { b.closes++; return b.closeErr }
 
 func request(mode string, selection map[string]string) processes.Execute {
 	outputs := make(map[string]processes.Output, len(selection))

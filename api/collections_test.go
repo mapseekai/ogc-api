@@ -19,6 +19,34 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 )
 
+func TestResolvedDocumentNegotiation(t *testing.T) {
+	c := filterCatalog(&memoryFeatures{})
+	res := c.Collections[0]
+	c.Collections = nil
+	var calls int
+	c.CollectionPaging = &api.CollectionPaging{Provider: directoryProvider{}}
+	c.ResolveCollection = func(context.Context, string, string) (api.Collection, error) { calls++; return res, nil }
+	e := engine(t, c, 1)
+	for _, tc := range []struct {
+		method, accept, query, media string
+		status                       int
+	}{
+		{"GET", "application/schema+json", "", "application/schema+json", 200},
+		{"HEAD", common.JSON, "", common.JSON, 200},
+		{"GET", "text/plain", "", "", 406},
+		{"GET", common.JSON, "unknown=1", "", 400},
+		{"POST", common.JSON, "", "", 405},
+	} {
+		t.Run(tc.method+tc.accept+tc.query, func(t *testing.T) {
+			calls = 0
+			status, _, h := read(t, e, api.Input{Method: tc.method, EscapedPath: "/ogc/collections/roads/queryables", Accept: tc.accept, RawQuery: tc.query})
+			if status != tc.status || status != 200 && calls != 0 || status == 200 && (calls != 1 || h["Content-Type"] != tc.media || h["ETag"] == "" || !strings.Contains(h["Vary"], "Accept")) {
+				t.Fatal(status, calls, h)
+			}
+		})
+	}
+}
+
 func TestStandaloneCollectionDocumentsMatchEngine(t *testing.T) {
 	const id = "a/b"
 	catalog := directoryCatalog(nil, id, "next")

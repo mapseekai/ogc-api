@@ -262,6 +262,16 @@ func TestWMSPolicyErrorOrder(t *testing.T) {
 	}
 }
 
+func FuzzParse(f *testing.F) {
+	f.Add(mapQuery("1.3.0"))
+	f.Add(strings.Replace(mapQuery("1.3.0"), "20,100,30,110", "1,2,Inf,4", 1))
+	f.Add(mapQuery("1.0.0"))
+	f.Add("")
+	f.Fuzz(func(t *testing.T, s string) {
+		_, _ = wms.Parse(s, wms.Options{Limits: owscore.Limits{MaxQueryBytes: 4096}})
+	})
+}
+
 func BenchmarkLayerLimitAllocations(b *testing.B) {
 	for _, count := range []int{1, 65, 30000} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
@@ -280,16 +290,6 @@ func BenchmarkLayerLimitAllocations(b *testing.B) {
 			}
 		})
 	}
-}
-
-func FuzzParse(f *testing.F) {
-	f.Add(mapQuery("1.3.0"))
-	f.Add(strings.Replace(mapQuery("1.3.0"), "20,100,30,110", "1,2,Inf,4", 1))
-	f.Add(mapQuery("1.0.0"))
-	f.Add("")
-	f.Fuzz(func(t *testing.T, s string) {
-		_, _ = wms.Parse(s, wms.Options{Limits: owscore.Limits{MaxQueryBytes: 4096}})
-	})
 }
 
 func BenchmarkParse(b *testing.B) {

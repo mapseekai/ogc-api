@@ -39,7 +39,7 @@ func check(root string) error {
 			missing++
 		}
 	}
-	for _, dir := range []string{"kvp", "owscore", "wms", "wmts", "wfs", "wcs", "response", "server", "exception", "api", "common", "cql2", "features", "tiles", "maps", "coverages", "processes", "adaptertest", "providertest"} {
+	for _, dir := range []string{"kvp", "owscore", "wms", "wmts", "wfs", "wcs", "internal/xmlutil", "response", "server", "exception", "api", "common", "cql2", "features", "tiles", "maps", "coverages", "processes", "adaptertest", "providertest"} {
 		paths, err := filepath.Glob(filepath.Join(root, dir, "*.go"))
 		if err != nil {
 			return err
@@ -125,6 +125,7 @@ func checkLayout(root string) error {
 			}
 		}
 		pastConstants, pastCases := false, false
+		lastEntry := 0
 		for _, declaration := range file.Decls {
 			if group, ok := declaration.(*ast.GenDecl); ok {
 				if group.Tok == token.IMPORT {
@@ -144,10 +145,13 @@ func checkLayout(root string) error {
 				continue
 			}
 			position := files.Position(function.Pos()).String()
-			if isTest && function.Recv == nil && testEntry(function.Name.Name) {
+			if rank := testEntryRank(function.Name.Name); isTest && function.Recv == nil && rank != 0 {
 				if pastCases {
 					problems = append(problems, position+": test cases must precede helper declarations")
+				} else if rank < lastEntry {
+					problems = append(problems, position+": order test entries as Test, Example, Fuzz, Benchmark")
 				}
+				lastEntry = rank
 				continue
 			}
 			pastCases = true
@@ -181,13 +185,13 @@ func checkLayout(root string) error {
 	return nil
 }
 
-func testEntry(name string) bool {
-	for _, prefix := range []string{"Test", "Benchmark", "Fuzz", "Example"} {
-		if remainder, ok := strings.CutPrefix(name, prefix); ok {
-			return remainder == "" || !unicode.IsLower([]rune(remainder)[0])
+func testEntryRank(name string) int {
+	for i, prefix := range []string{"Test", "Example", "Fuzz", "Benchmark"} {
+		if remainder, ok := strings.CutPrefix(name, prefix); ok && (remainder == "" || !unicode.IsLower([]rune(remainder)[0])) {
+			return i + 1
 		}
 	}
-	return false
+	return 0
 }
 
 func helperParameter(function *ast.FuncDecl) string {

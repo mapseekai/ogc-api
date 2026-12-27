@@ -12,27 +12,33 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 )
 
-func ExamplePlan_Finish() {
-	// A transport must finish even when it suppresses a body, for example on HEAD.
-	for _, method := range []string{"GET", "HEAD"} {
-		payload := response.Bytes("text/plain", []byte("roads"))
-		if err := payload.Validate("text/plain"); err != nil {
-			panic(errors.Join(err, payload.Close()))
-		}
-		plan := response.New(200, payload)
-		var n int64
-		var sendErr error
-		if method != "HEAD" {
-			n, sendErr = io.Copy(io.Discard, plan.Body)
-		}
-		if err := plan.Finish(n, sendErr); err != nil {
-			panic(err)
-		}
-		fmt.Println(method, n)
+func TestBoundCallbacksSurvivePanic(t *testing.T) {
+	p := response.New(200, response.Bytes("text/plain", nil))
+	var order string
+	p.BindLifetime(func() { order += "b" }, func(int64, error) { order += "a"; panic("first") })
+	p.BindLifetime(func() { order += "d" }, func(int64, error) { order += "c" })
+	func() {
+		defer func() {
+			if got := recover(); got != "first" {
+				t.Fatalf("panic = %v", got)
+			}
+		}()
+		_ = p.Finish(0, nil)
+	}()
+	if err := p.Finish(0, nil); err != nil || order != "abcd" {
+		t.Fatal(order, err)
 	}
-	// Output:
-	// GET 5
-	// HEAD 0
+}
+
+func TestStreamSharesCloseGuard(t *testing.T) {
+	a := response.Bytes("image/png", []byte("tile"))
+	b := response.Stream(a.ContentType, a.Body, a.Length)
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if a.Body != b.Body {
+		t.Error("redundant close guard")
+	}
 }
 
 func TestResultPlans(t *testing.T) {
@@ -222,6 +228,29 @@ func TestShortStreamAndCancellation(t *testing.T) {
 	if _, err := io.Copy(io.Discard, &r); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
+}
+
+func ExamplePlan_Finish() {
+	// A transport must finish even when it suppresses a body, for example on HEAD.
+	for _, method := range []string{"GET", "HEAD"} {
+		payload := response.Bytes("text/plain", []byte("roads"))
+		if err := payload.Validate("text/plain"); err != nil {
+			panic(errors.Join(err, payload.Close()))
+		}
+		plan := response.New(200, payload)
+		var n int64
+		var sendErr error
+		if method != "HEAD" {
+			n, sendErr = io.Copy(io.Discard, plan.Body)
+		}
+		if err := plan.Finish(n, sendErr); err != nil {
+			panic(err)
+		}
+		fmt.Println(method, n)
+	}
+	// Output:
+	// GET 5
+	// HEAD 0
 }
 
 func BenchmarkStreamMemory(b *testing.B) {

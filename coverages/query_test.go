@@ -11,6 +11,40 @@ import (
 	"github.com/mapseekai/ogc-api/response"
 )
 
+func TestCoverageDefaultBBoxDimensions(t *testing.T) {
+	const box = "170,-10,1,-170,10,2"
+	s := coverages.Service{CRS: []string{common.CRS84, common.CRS84h}}
+	q, err := coverages.ParseQuery(common.Query{"bbox": box}, s)
+	if err != nil || len(q.BBox) != 6 || q.BBoxCRS != common.CRS84 {
+		t.Fatal(q, err)
+	}
+	for _, values := range []common.Query{{"bbox": box, "bbox-crs": common.CRS84}, {"bbox": "170,-10,2,-170,10,1"}, {"bbox": "170,-91,1,-170,10,2"}} {
+		if _, err := coverages.ParseQuery(values, s); err == nil {
+			t.Errorf("accepted %v", values)
+		}
+	}
+}
+
+func TestCoverageNativeBounds(t *testing.T) {
+	const epsg = "http://www.opengis.net/def/crs/EPSG/0/"
+	for _, tc := range []struct {
+		crs, bbox string
+		valid     bool
+	}{
+		{epsg + "4326", "-10,170,10,-170", true}, {epsg + "4326", "91,0,92,1", false},
+		{epsg + "4979", "-10,170,0,10,-170,1", true}, {epsg + "4979", "-10,170,2,10,-170,1", false},
+		{common.CRS84h, "170,-10,1,-170,10,2", true}, {common.CRS84h, "170,-10,179,10", false},
+		{epsg + "3857", "91,0,92,1", true}, {"urn:test:projected", "100,200,110,210", true},
+	} {
+		t.Run(tc.crs+tc.bbox, func(t *testing.T) {
+			_, err := coverages.ParseQuery(common.Query{"bbox": tc.bbox, "bbox-crs": tc.crs}, coverages.Service{CRS: []string{tc.crs}})
+			if (err == nil) != tc.valid {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestSubsetLongDecimalOrder(t *testing.T) {
 	n := "10000000000000001111" + strings.Repeat("0", 781) + "e-800"
 	if _, err := coverages.ParseSubsets("x("+n+":1)", []string{"x"}); err == nil {

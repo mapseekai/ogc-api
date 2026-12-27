@@ -20,6 +20,18 @@ func TestCheckLayout(t *testing.T) {
 			"sample.go":      "package sample\nfunc read() {}\n",
 			"sample_test.go": "package sample\nimport \"testing\"\nfunc TestRead(t *testing.T) {}\n",
 		}, false},
+		{"test after benchmark", map[string]string{
+			"sample.go":      "package sample\n",
+			"sample_test.go": "package sample\nfunc BenchmarkFoo() {}\nfunc TestFoo() {}\n",
+		}, true},
+		{"example after fuzz", map[string]string{
+			"sample.go":      "package sample\n",
+			"sample_test.go": "package sample\nfunc FuzzFoo() {}\nfunc ExampleFoo() {}\n",
+		}, true},
+		{"ordered cases", map[string]string{
+			"sample.go":      "package sample\n",
+			"sample_test.go": "package sample\nfunc TestFoo() {}\nfunc ExampleFoo() {}\nfunc FuzzFoo() {}\nfunc BenchmarkFoo() {}\n",
+		}, false},
 		{"unmatched test", map[string]string{
 			"sample.go":                 "package sample\n",
 			"sample_regression_test.go": "package sample\nimport \"testing\"\nfunc TestRead(t *testing.T) {}\n",
