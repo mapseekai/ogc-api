@@ -128,6 +128,10 @@ Run `OGC_TEST_GDAL=1 go test -count=1 ./wfs ./wcs` with `ogrinfo`, `gdal_create`
 
 Call `EncodeCapabilitiesWithMetadata` in each protocol package. In WMS, select `NamedRootLayer` for a single 1.3.0 layer. Use `OnlineResource` for the service URL and `OperationEndpoints` for request URLs. In WMTS, set `WGS84Bounds` per layer. Each supplied `MatrixOrder` lists all IDs in one matrix set exactly once. Limits follow the same order.
 
+Use fragment-free public URLs, including WMS operation overrides. A trailing `#` starts a fragment even when it has no text. Use `%23` for a literal hash in a path.
+
+WMTS omits limits that expose every tile of every matrix in a set. For a restricted set, the WMTS 1.0 schema requires positive maximum row and column indices. Encoding `Contents` fails if either maximum is zero. Tile requests still use the exact catalog ranges, including single-tile subsets.
+
 For EPSG:3857, call `wmts.NewWebMercator` with inclusive zoom bounds and a tile size of 256 or 512. Store the returned matrix set in the catalog and the returned sequence in `CapabilitiesMetadata.MatrixOrder` under the same key. Supply `MatrixIDs` to name levels explicitly. The constructor advertises GoogleMapsCompatible only for 256-pixel tiles within levels 0 through 24 of [OGC 17-083r4, Table C.4](https://docs.ogc.org/is/17-083r4/17-083r4.html).
 
 Use `kvp.FromValues` for decoded multivalues or `kvp.FromDecoded` for pre-split lists with literal commas. Bound raw input before decoding. Pass the result to `ParseParamsWithPolicy`. For raw input, use `ParseWithPolicy`. The zero policy retains the original parsing rules. Use `exception.EncodeWithPolicy` to customize the report version, public fields, response media type, and HTTP status.

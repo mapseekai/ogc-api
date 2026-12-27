@@ -106,27 +106,6 @@ func TestProviderDirectoryStorage(t *testing.T) {
 	}
 }
 
-func BenchmarkSnapshotDirectory(b *testing.B) {
-	ids := make([]string, 1000)
-	for i := range ids {
-		ids[i] = fmt.Sprintf("c%d", i)
-	}
-	for _, tc := range []struct {
-		name     string
-		provider api.CollectionMetadataProvider
-	}{{"static", nil}, {"provider", directoryProvider{}}} {
-		b.Run(tc.name, func(b *testing.B) {
-			c := directoryCatalog(tc.provider, ids...)
-			b.ReportAllocs()
-			for b.Loop() {
-				if _, err := api.NewSnapshot(c); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-	}
-}
-
 func TestCatalogBaseURLQueryDelimiter(t *testing.T) {
 	for _, base := range []string{"https://example.test/ogc?", "https://example.test/ogc", "https://example.test/ogc/", "https://example.test/a%3Fb"} {
 		t.Run(base, func(t *testing.T) {
@@ -743,6 +722,60 @@ func TestMapCRSMetadataDoesNotEnableLegacyFeatureCRS(t *testing.T) {
 				t.Fatal("independent map CRS request changed", status, headers)
 			}
 		}
+	}
+}
+
+func BenchmarkResolvedDirectoryGrids(b *testing.B) {
+	for _, size := range []int{1, 64} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			c := catalog(&memoryFeatures{}, tileReader("tile"))
+			m := c.MatrixSets[0].Matrices[0]
+			c.MatrixSets[0].Matrices = nil
+			for i := range size {
+				m.ID = fmt.Sprintf("L%02d", i)
+				c.MatrixSets[0].Matrices = append(c.MatrixSets[0].Matrices, m)
+			}
+			resource := c.Collections[0]
+			resource.Features = nil
+			c.Collections = nil
+			c.CollectionPaging = &api.CollectionPaging{Provider: directoryProvider{list: func(context.Context, string, api.CollectionQuery) (api.CollectionPage, error) {
+				return api.CollectionPage{Collections: []common.Collection{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}}}, nil
+			}}}
+			c.ResolveCollection = func(_ context.Context, _, id string) (api.Collection, error) {
+				res := resource
+				res.Metadata.ID = id
+				return res, nil
+			}
+			e := engine(b, c, 1)
+			in := api.Input{Method: "GET", EscapedPath: "/ogc/collections"}
+			b.ReportAllocs()
+			for b.Loop() {
+				if st, data, _ := read(b, e, in); st != 200 || !strings.Contains(string(data), "tiles") {
+					b.Fatal(st, string(data))
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkSnapshotDirectory(b *testing.B) {
+	ids := make([]string, 1000)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("c%d", i)
+	}
+	for _, tc := range []struct {
+		name     string
+		provider api.CollectionMetadataProvider
+	}{{"static", nil}, {"provider", directoryProvider{}}} {
+		b.Run(tc.name, func(b *testing.B) {
+			c := directoryCatalog(tc.provider, ids...)
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := api.NewSnapshot(c); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 

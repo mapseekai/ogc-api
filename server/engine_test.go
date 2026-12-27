@@ -26,6 +26,37 @@ import (
 	"github.com/mapseekai/ogc-api/wmts"
 )
 
+func TestRejectedResponseCancellation(t *testing.T) {
+	cfg := makeConfig(t)
+	cfg.MaxConcurrent = 1
+	var stages []string
+	cfg.Observer = func(event server.Event) { stages = append(stages, event.Stage) }
+	e := engine(t, cfg)
+	in := server.Input{Method: "GET", Protocol: owscore.WMTS, RawQuery: adaptertest.TileQuery}
+	held, err := e.Handle(t.Context(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer testutil.Finish(t, held)
+	stages = nil
+	for range 2 {
+		ctx, cancel := context.WithCancel(t.Context())
+		p, err := e.Handle(ctx, in)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := p.Body.Read(make([]byte, 1))
+		_ = p.Finish(int64(n), err)
+		if p.Status != 503 || n != 0 || !errors.Is(err, context.Canceled) {
+			t.Errorf("status %d read %d err %v", p.Status, n, err)
+		}
+	}
+	if strings.Join(stages, ",") != "reject,reject" {
+		t.Fatal(stages)
+	}
+}
+
 func TestProviderCloseDiagnostic(t *testing.T) {
 	for _, version := range []string{"1.0.0", "1.3.0"} {
 		t.Run(version, func(t *testing.T) {

@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"math"
-	"strconv"
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/internal/jsonutil"
@@ -14,24 +12,28 @@ import (
 // Output validation checks representation structure, not topology or the
 // correctness of a coordinate operation. Properties remain provider-defined;
 // the reader must transform every geometry-valued property, not just geometry.
-func validateOutputGeometry(raw json.RawMessage, crs *common.CRS, depth int, strict bool) error {
+func validateOutputGeometry(raw json.RawMessage, crs *common.CRS, depth int, strict, declared bool) error {
 	if depth > 32 {
 		return fmt.Errorf("provider geometry nesting exceeds limit")
 	}
-	geometry, err := geometryMembers(raw)
+	geometry, err := geometryMembers(raw, declared)
 	if err != nil {
 		return fmt.Errorf("provider returned invalid geometry: %w", err)
 	}
 	if rawBBox := geometry.bbox; rawBBox != nil {
-		var bbox []float64
-		if err := json.Unmarshal(rawBBox, &bbox); err != nil || bytes.Contains(rawBBox, []byte("null")) {
+		var bbox []json.RawMessage
+		if err := json.Unmarshal(rawBBox, &bbox); err != nil || bbox == nil {
 			return fmt.Errorf("provider geometry bbox must contain only numbers")
 		}
 		if strict && *crs == (common.CRS{}) {
 			*crs = geographicCRS(len(bbox) / 2)
 		}
-		if err := crs.ValidateBBox(bbox); err != nil {
-			return fmt.Errorf("provider geometry bbox: %w", err)
+		err := jsonutil.CheckBounds(bbox, longitudeAxis(*crs))
+		if err != nil && err != jsonutil.ErrBounds {
+			return fmt.Errorf("provider geometry bbox must contain only numbers: %w", err)
+		}
+		if err != nil || len(bbox) != 2*crs.Dimensions {
+			return fmt.Errorf("provider geometry bbox: %w", common.Invalid("bbox"))
 		}
 	}
 	typ := geometry.kind
@@ -46,7 +48,7 @@ func validateOutputGeometry(raw json.RawMessage, crs *common.CRS, depth int, str
 			return fmt.Errorf("provider geometry collection has no geometries array")
 		}
 		for _, member := range members {
-			if err := validateOutputGeometry(member, crs, depth+1, strict); err != nil {
+			if err := validateOutputGeometry(member, crs, depth+1, strict, declared); err != nil {
 				return err
 			}
 		}
@@ -66,7 +68,7 @@ func validateOutputGeometry(raw json.RawMessage, crs *common.CRS, depth int, str
 
 // GeoJSON is emitted as supplied. Struct decoding folds case and map decoding
 // keeps the last duplicate, either of which can hide a bbox from validation.
-func geometryMembers(raw json.RawMessage) (geometryFields, error) {
+func geometryMembers(raw json.RawMessage, declared bool) (geometryFields, error) {
 	var fields geometryFields
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
@@ -78,6 +80,9 @@ func geometryMembers(raw json.RawMessage) (geometryFields, error) {
 		key, ok := token.(string)
 		if err != nil || !ok {
 			return fields, fmt.Errorf("invalid geometry member")
+		}
+		if declared && key == "crs" {
+			return fields, fmt.Errorf("geometry must not override the declared CRS")
 		}
 		var target *json.RawMessage
 		switch key {
@@ -157,28 +162,26 @@ func validateOutputCoordinates(raw json.RawMessage, level int, crs *common.CRS, 
 	if len(values) != crs.Dimensions {
 		return fmt.Errorf("provider geometry coordinate dimension differs from output CRS")
 	}
-	position := [3]float64{}
+	var position [3]jsonutil.Ordinate
 	for i, value := range values {
-		number := bytes.TrimSpace(value)
-		if len(number) == 0 || !(number[0] == '-' || number[0] >= '0' && number[0] <= '9') {
-			return fmt.Errorf("provider geometry coordinate must be a finite number")
-		}
-		var err error
-		position[i], err = strconv.ParseFloat(string(number), 64)
-		if err != nil || math.IsNaN(position[i]) || math.IsInf(position[i], 0) {
-			return fmt.Errorf("provider geometry coordinate must be a finite number")
+		if err := position[i].UnmarshalJSON(value); err != nil {
+			return fmt.Errorf("provider geometry coordinate: %w", err)
 		}
 	}
-	if crs.Geographic {
-		longitude, latitude := 0, 1
-		if crs.AxisOrder == common.YX {
-			longitude, latitude = 1, 0
-		}
-		if position[longitude] < -180 || position[longitude] > 180 || position[latitude] < -90 || position[latitude] > 90 {
-			return fmt.Errorf("provider geometry coordinates outside geographic CRS range")
-		}
+	if lon := longitudeAxis(*crs); lon >= 0 && (!position[lon].Within(180) || !position[1-lon].Within(90)) {
+		return fmt.Errorf("provider geometry coordinates outside geographic CRS range")
 	}
 	return nil
+}
+
+func longitudeAxis(crs common.CRS) int {
+	if !crs.Geographic {
+		return -1
+	}
+	if crs.AxisOrder == common.YX {
+		return 1
+	}
+	return 0
 }
 
 func geographicCRS(dimensions int) common.CRS {

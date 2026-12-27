@@ -75,7 +75,7 @@ type Snapshot struct {
 	baseURL                string
 	basePath               string
 	collections            map[string]collectionBinding
-	grids                  map[string]*tiles.Grid
+	grids                  map[string]gridBinding
 	documents              map[string]document
 	portrayal              *maps.Service
 	collectionPaging       *CollectionPaging
@@ -113,7 +113,7 @@ func NewSnapshot(catalog Catalog) (*Snapshot, error) {
 		}
 	}
 	snapshot := &Snapshot{preserveEmptyText: catalog.PreserveEmptyText, baseURL: strings.TrimSuffix(endpoint.String(), "/"), basePath: strings.TrimSuffix(endpoint.EscapedPath(), "/"),
-		collections: make(map[string]collectionBinding, len(catalog.Collections)), grids: make(map[string]*tiles.Grid, len(catalog.MatrixSets)), documents: make(map[string]document)}
+		collections: make(map[string]collectionBinding, len(catalog.Collections)), grids: make(map[string]gridBinding, len(catalog.MatrixSets)), documents: make(map[string]document)}
 	snapshot.metadataCacheControl = catalog.MetadataCacheControl
 	if catalog.ResolveCollection != nil {
 		if catalog.CollectionPaging == nil || catalog.CollectionPaging.Provider == nil {
@@ -220,11 +220,17 @@ func (c *AtomicCatalog) Load(ctx context.Context, _ string) (*Snapshot, error) {
 }
 
 type collectionBinding struct {
-	metadata  common.Collection
-	features  *features.Service
-	portrayal *maps.Service
-	coverage  *coverages.Service
-	tiles     map[string]tileBinding
+	metadata   common.Collection
+	features   *features.Service
+	parseQuery func(common.Query) (features.Query, error)
+	portrayal  *maps.Service
+	coverage   *coverages.Service
+	tiles      map[string]tileBinding
+}
+
+type gridBinding struct {
+	grid *tiles.Grid
+	crs  string
 }
 
 type tileBinding struct {
@@ -311,7 +317,7 @@ func (s *Snapshot) prepareGrids(sets []tiles.MatrixSet, budget *int, add func(st
 		if err != nil {
 			return err
 		}
-		s.grids[set.ID] = grid
+		s.grids[set.ID] = gridBinding{grid: grid, crs: set.CRS}
 		if err := add("/tileMatrixSets/"+url.PathEscape(set.ID), grid.Definition()); err != nil {
 			return err
 		}
@@ -330,10 +336,14 @@ func (s *Snapshot) prepareCollections(resources []Collection, budget *int, add f
 		if err != nil {
 			return nil, false, false, err
 		}
-		s.collections[binding.metadata.ID] = binding
 		if descriptions != nil {
 			descriptions = append(descriptions, binding.metadata)
+		} else {
+			// The directory supplies descriptions. Only the registered ID and
+			// capability links are needed after publication and budget checks.
+			binding.metadata = common.Collection{ID: binding.metadata.ID, Links: binding.metadata.Links}
 		}
+		s.collections[binding.metadata.ID] = binding
 		hasFeatures = hasFeatures || binding.features != nil
 		hasTiles = hasTiles || len(binding.tiles) > 0
 	}
@@ -363,7 +373,8 @@ func (s *Snapshot) prepareCollection(resource Collection, budget int, add func(s
 		if err := jsonutil.CheckSize(service.Options, budget); err != nil {
 			return collectionBinding{}, err
 		}
-		if err := service.Options.Validate(); err != nil {
+		binding.parseQuery, err = service.Options.PrepareQuery()
+		if err != nil {
 			return collectionBinding{}, err
 		}
 		service.Options = service.Options.Defaults()
@@ -382,6 +393,8 @@ func (s *Snapshot) prepareCollection(resource Collection, budget int, add func(s
 			if err := add(queryablesPath, schema); err != nil {
 				return collectionBinding{}, err
 			}
+			// The prepared parser owns the field types. The document owns the annotations.
+			service.Options.Filter.Queryables = nil
 			doc := s.documents[queryablesPath]
 			doc.media = "application/schema+json"
 			s.documents[queryablesPath] = doc
@@ -466,7 +479,7 @@ func (s *Snapshot) prepareTiles(services []tiles.Service, path string, metadata 
 	bindings := make(map[string]tileBinding, len(services))
 	tileDescriptions := make([]tiles.TileSet, 0, len(services))
 	for _, service := range services {
-		grid, ok := s.grids[service.MatrixSetID]
+		matrix, ok := s.grids[service.MatrixSetID]
 		if !ok || service.Reader == nil || len(service.Formats) == 0 {
 			return nil, fmt.Errorf("invalid tile service")
 		}
@@ -480,13 +493,12 @@ func (s *Snapshot) prepareTiles(services []tiles.Service, path string, metadata 
 			return nil, err
 		}
 		service.Formats = slices.Clone(service.Formats)
-		limits, err := grid.CheckLimits(service.Limits)
+		limits, err := matrix.grid.CheckLimits(service.Limits)
 		if err != nil {
 			return nil, err
 		}
 		tilePath := path + "/tiles/" + url.PathEscape(service.MatrixSetID)
-		definition := grid.Definition()
-		descriptor := tiles.TileSet{DataType: service.DataType, CRS: definition.CRS, MatrixSetURI: s.baseURL + "/tileMatrixSets/" + url.PathEscape(service.MatrixSetID), Limits: service.Limits,
+		descriptor := tiles.TileSet{DataType: service.DataType, CRS: matrix.crs, MatrixSetURI: s.baseURL + "/tileMatrixSets/" + url.PathEscape(service.MatrixSetID), Limits: service.Limits,
 			Links: []common.Link{s.link(tilePath, "self", common.JSON), s.link("/tileMatrixSets/"+url.PathEscape(service.MatrixSetID), "http://www.opengis.net/def/rel/ogc/1.0/tiling-scheme", common.JSON)}}
 		for _, format := range service.Formats {
 			link := s.link(tilePath+"/{tileMatrix}/{tileRow}/{tileCol}?f="+url.QueryEscape(format), "item", format)
@@ -498,7 +510,7 @@ func (s *Snapshot) prepareTiles(services []tiles.Service, path string, metadata 
 		}
 		// Descriptions preserve input order. Tile requests use the validated index.
 		service.Limits = nil
-		bindings[service.MatrixSetID] = tileBinding{service: service, grid: grid, limits: limits}
+		bindings[service.MatrixSetID] = tileBinding{service: service, grid: matrix.grid, limits: limits}
 		tileDescriptions = append(tileDescriptions, descriptor)
 	}
 	if len(services) > 0 {

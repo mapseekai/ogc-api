@@ -12,6 +12,38 @@ import (
 	"github.com/mapseekai/ogc-api/server"
 )
 
+func TestPublishedWMSQuery(t *testing.T) {
+	for _, suffix := range []string{"", "%23", "?", "?tenant=az"} {
+		cfg := makeConfig(t)
+		cfg.WMSURL += suffix
+		e := engine(t, cfg)
+		for _, version := range []string{"1.0.0", "1.1.0", "1.1.1", "1.3.0"} {
+			t.Run(version+"/"+suffix, func(t *testing.T) {
+				status, data := call(t, e, capabilities(owscore.WMS, version))
+				var doc struct {
+					Map struct {
+						URL string `xml:"onlineResource,attr"`
+					} `xml:"Capability>Request>Map>DCPType>HTTP>Get"`
+					GetMap struct {
+						URL string `xml:"href,attr"`
+					} `xml:"Capability>Request>GetMap>DCPType>HTTP>Get>OnlineResource"`
+				}
+				if err := xml.Unmarshal(data, &doc); err != nil || status != 200 {
+					t.Fatalf("status=%d err=%v", status, err)
+				}
+				raw := doc.GetMap.URL
+				if version == "1.0.0" {
+					raw = doc.Map.URL
+				}
+				u, err := url.Parse(raw + "SERVICE=WMS&REQUEST=GetMap")
+				if err != nil || !strings.HasPrefix(raw, cfg.WMSURL) || u.Query().Get("REQUEST") != "GetMap" || u.Query().Get("SERVICE") != "WMS" || (suffix == "?tenant=az" && u.Query().Get("tenant") != "az") {
+					t.Fatalf("operation URL %q: %v", raw, err)
+				}
+			})
+		}
+	}
+}
+
 func TestAdmissionValidation(t *testing.T) {
 	config := makeConfig(t)
 	config.MaxConcurrent = -1
@@ -64,7 +96,7 @@ func TestRESTBaseReplay(t *testing.T) {
 }
 
 func TestTrustedURLsAndPrefix(t *testing.T) {
-	for _, target := range []string{"/wms", "https://user:password@example.test/wms", "https://example.test/wms?token=secret", "https://example.test/wms?SERVICE=WMS"} {
+	for _, target := range []string{"/wms", "https://user:password@example.test/wms", "https://example.test/wms?token=secret", "https://example.test/wms?SERVICE=WMS", "https://example.test/wms#", "https://example.test/wms#part"} {
 		t.Run(target, func(t *testing.T) {
 			config := makeConfig(t)
 			config.WMSURL = target
@@ -79,6 +111,8 @@ func TestTrustedURLsAndPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := engine(t, config)
+	config.RESTTemplates[1].Fixed["FORMAT"] = "unknown"
+	config.RESTTemplates[1].Pattern = "/changed"
 	status, data := call(t, e, server.Input{Method: "GET", Protocol: owscore.WMTS, Binding: owscore.REST, EscapedPath: "/deploy/prefix/tiles/world/default/local/L00/0/0.png"})
 	if status != 200 {
 		t.Fatal(status, string(data))

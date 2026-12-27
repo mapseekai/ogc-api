@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -17,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/internal/errutil"
 	"github.com/mapseekai/ogc-api/internal/jsonutil"
 	"github.com/mapseekai/ogc-api/response"
 )
@@ -29,7 +29,7 @@ func EncodeResults(ctx context.Context, request Execute, results Results, maxDoc
 	transferred := false
 	defer func() {
 		if !transferred {
-			err = errors.Join(err, results.Close())
+			err = errutil.WithCleanup(err, results.Close())
 		}
 	}()
 	if maxDocumentBytes <= 0 {

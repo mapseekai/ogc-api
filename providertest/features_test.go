@@ -13,21 +13,6 @@ import (
 	"github.com/mapseekai/ogc-api/providertest"
 )
 
-func ExampleCheckFeatures() {
-	// Substitute the Reader for a stable test dataset in your application.
-	service := features.Service{
-		Reader:  &fixture{},
-		Options: features.Options{FilterProperties: []string{"kind"}},
-	}
-	query, err := features.ParseQuery(common.Query{"kind": "road", "limit": "1"}, service.Options)
-	if err != nil {
-		panic(err)
-	}
-	request := features.Request{CollectionID: "routes", Query: query}
-	fmt.Println(providertest.CheckFeatures(context.Background(), service, request, "main", "park"))
-	// Output: <nil>
-}
-
 func TestCheckFeatures(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -68,7 +53,7 @@ func TestCheckFeaturesRejectsBrokenReaders(t *testing.T) {
 	for _, failure := range []string{
 		"ignored filter", "extra item", "wrong item", "ignored cancellation",
 		"missing cursor", "wrong count", "close failure", "open failure",
-		"read failure", "missing iterator", "unexpected offset", "extra page",
+		"read failure", "joined EOF", "missing iterator", "unexpected offset", "extra page",
 		"missing CRS", "missing item CRS", "stalled offset",
 	} {
 		t.Run(failure, func(t *testing.T) {
@@ -96,7 +81,7 @@ func TestCheckFeaturesRejectsBrokenReaders(t *testing.T) {
 			if r.opens != r.closes {
 				t.Fatalf("opens=%d closes=%d", r.opens, r.closes)
 			}
-			if (failure == "open failure" || failure == "read failure" || failure == "close failure") && !errors.Is(err, errBackend) {
+			if (failure == "open failure" || failure == "read failure" || failure == "joined EOF" || failure == "close failure") && !errors.Is(err, errBackend) {
 				t.Fatalf("lost provider error: %v", err)
 			}
 		})
@@ -111,6 +96,21 @@ func TestCheckFeaturesRejectsCanceledRequest(t *testing.T) {
 	if err := providertest.CheckFeatures(ctx, features.Service{Reader: r}, request); !errors.Is(err, context.Canceled) || r.opens != 0 {
 		t.Fatalf("canceled request: err=%v opens=%d", err, r.opens)
 	}
+}
+
+func ExampleCheckFeatures() {
+	// Substitute the Reader for a stable test dataset in your application.
+	service := features.Service{
+		Reader:  &fixture{},
+		Options: features.Options{FilterProperties: []string{"kind"}},
+	}
+	query, err := features.ParseQuery(common.Query{"kind": "road", "limit": "1"}, service.Options)
+	if err != nil {
+		panic(err)
+	}
+	request := features.Request{CollectionID: "routes", Query: query}
+	fmt.Println(providertest.CheckFeatures(context.Background(), service, request, "main", "park"))
+	// Output: <nil>
 }
 
 var errBackend = errors.New("backend failure")
@@ -213,6 +213,9 @@ func (c *cursor) Next(ctx context.Context) (features.Feature, error) {
 	}
 	if len(c.ids) == 0 {
 		c.reader.eofs++
+		if c.reader.failure == "joined EOF" {
+			return features.Feature{}, errors.Join(io.EOF, errBackend)
+		}
 		return features.Feature{}, io.EOF
 	}
 	id := c.ids[0]

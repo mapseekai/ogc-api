@@ -2,12 +2,84 @@ package features_test
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/features"
 )
+
+func TestGeometryBoundsCause(t *testing.T) {
+	crs := featureCRS(t, common.CRS84)
+	for _, tc := range []struct {
+		raw    string
+		bounds bool
+	}{
+		{"[0,100,1,101]", true}, {"[0,0,1,-1]", true}, {"[0,1,2]", true}, {"[0,0,180.0000000000000001,1]", true},
+		{"[null]", false}, {`["x"]`, false}, {"[1e400]", false}, {"null", false}, {"[0,null,1,2]", false}, {`[0,"1",2,3]`, false},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			f := features.Feature{CRS: crs, Geometry: json.RawMessage(`{"type":"Point","coordinates":[1,2],"bbox":` + tc.raw + "}")}
+			check := func(err error) {
+				t.Helper()
+				var cause *common.Error
+				if err == nil || errors.As(err, &cause) != tc.bounds || cause != nil && cause.Status != 400 {
+					t.Errorf("unexpected bbox error %v", err)
+				}
+			}
+			_, err := features.EncodeFeature(f, 4096)
+			check(err)
+			it := &crsStreamCursor{feature: f}
+			p, err := features.Stream(t.Context(), features.Page{CRS: crs, Items: it}, nil, 1, 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = io.ReadAll(p.Body)
+			check(err)
+			if err = p.Close(); err != nil || it.closed != 1 {
+				t.Fatal(err, it.closed)
+			}
+		})
+	}
+}
+
+func TestLongOrdinate(t *testing.T) {
+	for _, tc := range []struct {
+		exponent string
+		valid    bool
+	}{{"10000", true}, {"100000", false}} {
+		geometry := `{"type":"Point","coordinates":[1,2,0.` + strings.Repeat("0", 9999) + "1e" + tc.exponent + "]}"
+		feature := features.Feature{CRS: featureCRS(t, common.CRS84h), Geometry: json.RawMessage(geometry)}
+		if _, err := features.EncodeFeature(feature, 65536); (err == nil) != tc.valid {
+			t.Errorf("exponent %s: %v", tc.exponent, err)
+		}
+	}
+}
+
+func TestDeclaredGeometryCRSMember(t *testing.T) {
+	crs := featureCRS(t, common.CRS84)
+	for _, field := range []string{"null", `"` + common.CRS84 + `"`, `{"type":"name","properties":{"name":"EPSG:3857"}}`} {
+		t.Run(field, func(t *testing.T) {
+			point := `{"type":"Point","coordinates":[1,2],"crs":` + field + "}"
+			for _, raw := range []string{point, `{"type":"GeometryCollection","geometries":[` + point + "]}"} {
+				f := features.Feature{Geometry: json.RawMessage(raw), CRS: crs}
+				if _, err := features.EncodeFeature(f, 4096); err == nil {
+					t.Fatal(raw)
+				}
+				f.CRS = common.CRS{}
+				if _, err := features.EncodeFeature(f, 4096); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+	f := features.Feature{Geometry: json.RawMessage(`{"type":"Point","coordinates":[1,2]}`), Properties: json.RawMessage(`{"crs":"property"}`), CRS: crs}
+	if data, err := features.EncodeFeature(f, 4096); err != nil || !strings.Contains(string(data), `"crs":"property"`) {
+		t.Fatal(string(data), err)
+	}
+}
 
 func TestOutputGeometryUsesDeclaredCRS(t *testing.T) {
 	for _, tc := range []struct {
@@ -24,6 +96,11 @@ func TestOutputGeometryUsesDeclaredCRS(t *testing.T) {
 		{common.CRS84, `{"type":"Point","coordinates":[120,45,123]}`, nil, false},
 		{common.CRS84, `{"type":"Point","coordinates":[120,45]}`, []float64{40, 1, 30, 2}, true},
 		{common.CRS84, `{"type":"Point","coordinates":[1,2],"bbox":[0,0,3,4]}`, nil, true},
+		{common.CRS84, `{"type":"Point","coordinates":[180.0000000000000001,0]}`, nil, false},
+		{testEPSG4326, `{"type":"Point","coordinates":[-90.0000000000000001,20]}`, nil, false},
+		{testEPSG3857, `{"type":"Point","coordinates":[-90.0000000000000001,200]}`, nil, true},
+		{common.CRS84, `{"type":"Point","coordinates":[1,2],"bbox":[0,1.0000000000000001,2,1]}`, nil, false},
+		{common.CRS84, `{"type":"Point","coordinates":[180.0,90],"bbox":[170,1.00,-170,1]}`, nil, true},
 		{common.CRS84, `{"type":"Point","typ\u0065":"Point","coordinates":[1,2]}`, nil, false},
 		{common.CRS84, `{"type":null,"type":"Point","coordinates":[1,2]}`, nil, false},
 		{common.CRS84, `{"type":"Point","coordinates":[],"coordinates":[1,2]}`, nil, false},

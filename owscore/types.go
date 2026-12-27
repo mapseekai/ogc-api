@@ -95,22 +95,19 @@ func Missing(locator string) *Error {
 // The supplied error must be non-nil. For wrapped or joined errors, a copy
 // preserves the full cause chain for diagnostics without changing the original.
 func PublicError(err error) *Error {
-	var e *Error
-	if errors.As(err, &e) {
-		if e != nil {
-			if err == e {
-				return e
-			}
-			public := *e
-			public.Cause = err
-			if first := primaryBranch(err, e); first != nil {
-				public.Cause = &joinedCause{err, first, &public, e.Kind, e.Locator, e.Message}
-			}
-			return &public
-		}
-		err = errors.New("provider returned a typed nil protocol error")
+	e, first, _ := domainError(err)
+	if e == nil {
+		return &Error{Kind: Internal, Message: "The service could not complete the request", Cause: err}
 	}
-	return &Error{Kind: Internal, Message: "The service could not complete the request", Cause: err}
+	if err == e {
+		return e
+	}
+	public := *e
+	public.Cause = err
+	if first != nil {
+		public.Cause = &joinedCause{err, first, &public, e.Kind, e.Locator, e.Message}
+	}
+	return &public
 }
 
 type joinedCause struct {
@@ -132,36 +129,60 @@ func (c *joinedCause) OWSPrimary(e *Error) error {
 	return c.first
 }
 
-// A domain error found by errors.As may belong to a later branch. Preserve
-// the first branch for codecs that distinguish it from cleanup diagnostics.
-func primaryBranch(err error, domain *Error) error {
-	var first error
-	for src := err; src != nil; {
-		if src == domain {
-			if previous, ok := domain.Cause.(*joinedCause); ok {
-				return previous.OWSPrimary(domain)
+// domainError follows errors.As order and records the primary branch only
+// when the public error came from a later branch. Call custom As methods once.
+func domainError(err error) (*Error, error, bool) {
+	for err != nil {
+		domain, matched := err.(*Error)
+		if !matched {
+			if mapper, ok := err.(interface{ As(any) bool }); ok {
+				matched = mapper.As(&domain)
 			}
-			return nil
 		}
-		if group, ok := src.(interface{ Unwrap() []error }); ok {
+		if matched {
+			if domain != nil {
+				if previous, ok := domain.Cause.(*joinedCause); ok {
+					return domain, previous.OWSPrimary(domain), true
+				}
+			}
+			// A typed nil is a match, so a later diagnostic must not replace it.
+			return domain, nil, true
+		}
+		if group, ok := err.(interface{ Unwrap() []error }); ok {
 			branches := group.Unwrap()
 			if len(branches) == 0 {
 				break
 			}
-			first = branches[0]
-			src = first
-			continue
+			if e, first, found := domainError(branches[0]); found {
+				return e, first, true
+			}
+			for _, other := range branches[1:] {
+				if errors.As(other, &domain) {
+					return domain, branches[0], true
+				}
+			}
+			break
 		}
-		src = errors.Unwrap(src)
+		err = errors.Unwrap(err)
 	}
-	return first
+	return nil, nil, false
 }
 
 // Error returns the safe category and message, excluding the private cause.
-func (e *Error) Error() string { return string(e.Kind) + ": " + e.Message }
+func (e *Error) Error() string {
+	if e == nil {
+		return "provider returned a typed nil protocol error"
+	}
+	return string(e.Kind) + ": " + e.Message
+}
 
 // Unwrap exposes the private cause to errors.Is and errors.As, not to protocol encoders.
-func (e *Error) Unwrap() error { return e.Cause }
+func (e *Error) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
+}
 
 // Version compares numeric components, not their textual representation.
 type Version [3]uint32

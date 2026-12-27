@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -13,6 +14,45 @@ import (
 	"github.com/mapseekai/ogc-api/cql2"
 	"github.com/mapseekai/ogc-api/features"
 )
+
+func TestPrepareQuery(t *testing.T) {
+	o := features.Options{FilterProperties: []string{"name"}, Filter: &features.FilterOptions{
+		Queryables: map[string]features.Queryable{"name": {Type: cql2.String}, "geom": {Type: cql2.GeometryType}},
+		Operators:  []cql2.Operator{cql2.SIntersects}, Languages: []cql2.Language{cql2.Text},
+	}}
+	parse, err := o.PrepareQuery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.FilterProperties[0] = "changed"
+	o.Filter.Operators[0] = "changed"
+	o.Filter.Languages[0] = cql2.JSON
+	delete(o.Filter.Queryables, "geom")
+	in := common.Query{"filter": "S_INTERSECTS(geom,POINT(1 2))", "name": "lake"}
+	if _, err := features.ParseQuery(in, o); err == nil {
+		t.Fatal("mutable policy not validated")
+	}
+	if parser, err := o.PrepareQuery(); err == nil || parser != nil {
+		t.Fatal("invalid policy prepared")
+	}
+	if _, err := parse(common.Query{"filter": "unknown=1"}); !errors.Is(err, cql2.ErrUnknownProperty) {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 24 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			q, err := parse(in)
+			if err != nil || q.Filter == nil || q.Properties["name"] != "lake" {
+				t.Errorf("query %v err %v", q, err)
+				return
+			}
+			q.Properties["name"] = "mutated"
+		}()
+	}
+	wg.Wait()
+}
 
 func TestFeatureQueries(t *testing.T) {
 	options := features.Options{DefaultLimit: 2, MaxLimit: 5, FilterProperties: []string{"name"}}
@@ -251,6 +291,18 @@ func TestFilter4096ByteBudgetAfterURLDecoding(t *testing.T) {
 	}
 }
 
+func ExampleParseQuery() {
+	options := features.Options{Filter: &features.FilterOptions{Queryables: map[string]features.Queryable{"population": {Type: cql2.Integer}}}}
+	values, _ := common.ParseQuery("filter=population%3E%3D9007199254740993&limit=5", 65536, 128)
+	query, err := features.ParseQuery(values, options)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(query.Filter.Expression.Operator, query.Filter.Expression.Args[0].Property, query.Filter.Expression.Args[1].Literal.Number, query.Limit)
+	// The external Reader visits this AST and ANDs it with the other Query fields.
+	// Output: >= population 9007199254740993 5
+}
+
 func FuzzParseQuery(f *testing.F) {
 	for _, raw := range []string{"filter=name%3D%27a%27", "filter=%7B%22op%22%3A%22%3D%22%2C%22args%22%3A%5B%7B%22property%22%3A%22name%22%7D%2C%22a%22%5D%7D&filter-lang=cql2-json", "filter=name%20IS%20NULL&bbox=170,-10,-170,10", "filter-lang=cql2-text", "filter=&filter=1", "offset=0", "offset=18446744073709551615&limit=1", "offset=18446744073709551616", "offset=1&cursor=", "offset=1&offset=2"} {
 		f.Add(raw)
@@ -269,16 +321,4 @@ func FuzzParseQuery(f *testing.F) {
 			t.Fatal("explicit offset was dropped")
 		}
 	})
-}
-
-func ExampleParseQuery() {
-	options := features.Options{Filter: &features.FilterOptions{Queryables: map[string]features.Queryable{"population": {Type: cql2.Integer}}}}
-	values, _ := common.ParseQuery("filter=population%3E%3D9007199254740993&limit=5", 65536, 128)
-	query, err := features.ParseQuery(values, options)
-	if err != nil {
-		panic(err)
-	}
-	fmt.Println(query.Filter.Expression.Operator, query.Filter.Expression.Args[0].Property, query.Filter.Expression.Args[1].Literal.Number, query.Limit)
-	// The external Reader visits this AST and ANDs it with the other Query fields.
-	// Output: >= population 9007199254740993 5
 }

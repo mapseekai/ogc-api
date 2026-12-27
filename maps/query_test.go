@@ -6,7 +6,53 @@ import (
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/maps"
+	"github.com/mapseekai/ogc-api/response"
 )
+
+func TestPrepareRejectsThreeDimensionalCRS(t *testing.T) {
+	for _, uri := range []string{common.CRS84h, "http://www.opengis.net/def/crs/EPSG/0/4979"} {
+		for _, def := range []string{common.CRS84, uri} {
+			s := service(t)
+			s.CRS = []string{common.CRS84, uri}
+			s.DefaultCRS = def
+			if _, err := s.Prepare(); err == nil {
+				t.Errorf("published %s with default %s", uri, def)
+			}
+		}
+	}
+}
+
+func TestNativeBounds(t *testing.T) {
+	const latlon = "http://www.opengis.net/def/crs/EPSG/0/4326"
+	for _, tc := range []struct {
+		name, crs, raw string
+		box            []float64
+		valid          bool
+	}{
+		{"crossing", latlon, "-10,170,10,-170", []float64{-10, 170, 10, -170}, true},
+		{"latitude", latlon, "91,0,92,1", []float64{91, 0, 92, 1}, false},
+		{"longitude", latlon, "0,180,1,200", []float64{0, 180, 1, 200}, false},
+		{"3D CRS", common.CRS84h, "0,0,1,1", []float64{0, 0, 1, 1}, false},
+		{"custom projection", "urn:test:custom", "100,400,200,500", []float64{100, 400, 200, 500}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := service(t)
+			s.CRS = append(s.CRS, tc.crs)
+			_, err := maps.ParseQuery(common.Query{"bbox": tc.raw, "bbox-crs": tc.crs}, s)
+			if (err == nil) != tc.valid {
+				t.Errorf("query %v", err)
+			}
+			result := maps.Result{Width: 1, Height: 1, CRS: tc.crs, BBox: tc.box, Content: response.Bytes("image/png", []byte("map"))}
+			err = maps.ValidateResult(maps.Request{Limits: s.Limits, Format: "image/png", CRS: tc.crs}, result)
+			if closeErr := result.Content.Close(); closeErr != nil {
+				t.Error(closeErr)
+			}
+			if (err == nil) != tc.valid {
+				t.Errorf("result %v", err)
+			}
+		})
+	}
+}
 
 func TestMapQueryLimitsAndDefaults(t *testing.T) {
 	s := service(t)

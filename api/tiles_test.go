@@ -16,6 +16,26 @@ import (
 	"github.com/mapseekai/ogc-api/tiles"
 )
 
+func TestResolvedTilesReusePublishedGrid(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	resource := c.Collections[0]
+	c.Collections = nil
+	c.CollectionPaging = &api.CollectionPaging{Provider: directoryProvider{}}
+	c.ResolveCollection = func(context.Context, string, string) (api.Collection, error) { return resource, nil }
+	e := engine(t, c, 1)
+	c.MatrixSets[0].CRS = "changed"
+	c.MatrixSets[0].Matrices[0].MatrixWidth = 1
+	status, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/tiles/local"})
+	var doc tiles.TileSet
+	if status != 200 || json.Unmarshal(data, &doc) != nil || doc.CRS != common.CRS84 {
+		t.Fatal(status, string(data))
+	}
+	status, data, _ = read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/tiles/local/L00/0/1"})
+	if status != 200 || string(data) != "tile" {
+		t.Fatal(status, string(data))
+	}
+}
+
 func TestPublishedTileLimits(t *testing.T) {
 	c := catalog(&memoryFeatures{}, tileReader("tile"))
 	grid := &c.MatrixSets[0]
@@ -47,7 +67,7 @@ func TestPublishedTileLimits(t *testing.T) {
 		} else if err := json.Unmarshal(data, &doc); err != nil {
 			t.Fatal(err)
 		}
-		if status != 200 || !slices.Equal(doc.Limits, want) {
+		if status != 200 || doc.CRS != common.CRS84 || !slices.Equal(doc.Limits, want) {
 			t.Fatal(status, doc.Limits)
 		}
 	}

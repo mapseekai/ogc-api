@@ -2,7 +2,7 @@
 
 [English](dependency-baseline.md) · 简体中文 · [文档目录](README.zh-CN.md)
 
-工作区开发需要 Go 1.25.0 或更高版本。根模块脱离工作区时支持 Go 1.24.0。另需安装带 venv 的 Python 3、Make 和 `xmllint`（Ubuntu 下由 `libxml2-utils` 提供）。
+工作区开发需要 Go 1.25.0 或更高版本。根模块脱离工作区时支持 Go 1.24.0。`make test` 支持 Python 3.8 及以上版本。完整检查还需安装带 venv 的 Python 3.9 或更高版本、Make 和 `xmllint`（Ubuntu 下由 `libxml2-utils` 提供）。
 
 ## Go 模块
 
@@ -29,7 +29,7 @@ CI 在 Ubuntu 上运行 Go 1.25.x、1.26.x 和 1.27.x 完整检查矩阵。仅 G
 | Staticcheck | `honnef.co/go/tools v0.8.2` | 兼容 Go 1.27 导出数据的静态分析 |
 | apidiff | `golang.org/x/exp v0.0.0-20261218190411-d2ce13eaf1d9` | 比较 Go 公开导出声明 |
 | Ruff | 0.9.10 | Python 脚本格式 |
-| Python 3 | `scripts/` | 检查编排、XML 与兼容表校验 |
+| `make test` 需 Python 3.8+，完整检查需 3.9+ | `scripts/` | 检查编排、XML 与兼容表校验 |
 | xmllint | 系统工具 | 本地 DTD 与 XSD 校验 |
 
 传递依赖和校验和记录在各模块的 `go.mod` 与 `go.sum` 中。

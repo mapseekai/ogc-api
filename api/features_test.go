@@ -185,6 +185,21 @@ func TestFeaturePart3TypedRequestAndRetainedIterator(t *testing.T) {
 	}
 }
 
+func TestFeatureFilterEnvelopeBeforeReader(t *testing.T) {
+	reader := &retainedFilterReader{}
+	e := engine(t, filterCatalog(reader), 1)
+	for _, tc := range []struct {
+		bbox          string
+		status, calls int
+	}{{"[]", 400, 0}, {"[1,2,1,2]", 200, 1}} {
+		raw := `{"op":"s_intersects","args":[{"property":"geom"},{"type":"Point","coordinates":[1,2],"bbox":` + tc.bbox + "}]}"
+		status, data, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items", RawQuery: url.Values{"filter-lang": {"cql2-json"}, "filter": {raw}}.Encode()})
+		if status != tc.status || len(reader.retained()) != tc.calls {
+			t.Fatal(tc.bbox, status, string(data), len(reader.retained()))
+		}
+	}
+}
+
 func TestFeaturePart3InvalidRequestsNeverReachReader(t *testing.T) {
 	reader := &retainedFilterReader{}
 	e := engine(t, filterCatalog(reader), 16)
@@ -542,24 +557,31 @@ func TestFeaturePart2RejectsUnacknowledgedOutputAndCloses(t *testing.T) {
 }
 
 func TestFeatureItemInvalidOutputBounds(t *testing.T) {
-	reader := &crsFeatureReader{bbox: []float64{0, 100, 1, 101}}
-	e := engine(t, part2Catalog(reader), 1)
-	plan, err := e.Handle(t.Context(), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items/known"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(plan.Body)
-	if err := plan.Finish(int64(len(body)), err); err != nil {
-		t.Fatal(err)
-	}
-	var cause *common.Error
-	if plan.Status != 500 || !errors.As(common.PublicError(plan.ProtocolError).Cause, &cause) || cause.Status != 400 || strings.Contains(string(body), "bbox") {
-		t.Fatal(plan.Status, plan.ProtocolError, string(body))
+	for _, reader := range []*crsFeatureReader{
+		{bbox: []float64{0, 100, 1, 101}},
+		{geometry: json.RawMessage(`{"type":"Point","coordinates":[1,2],"bbox":[0,100,1,101]}`)},
+	} {
+		e := engine(t, part2Catalog(reader), 1)
+		plan, err := e.Handle(t.Context(), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items/known"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(plan.Body)
+		if err := plan.Finish(int64(len(body)), err); err != nil {
+			t.Fatal(err)
+		}
+		var cause *common.Error
+		if plan.Status != 500 || !errors.As(common.PublicError(plan.ProtocolError).Cause, &cause) || cause.Status != 400 || strings.Contains(string(body), "bbox") {
+			t.Fatal(plan.Status, plan.ProtocolError, string(body))
+		}
 	}
 }
 
 func TestFeaturePart2RejectsInvalidGeometryAndCloses(t *testing.T) {
 	for _, geometry := range []string{
+		`{"type":"Point","coordinates":[1,2],"crs":"EPSG:3857"}`,
+		`{"type":"Point","coordinates":[1,2],"crs":"` + common.CRS84 + `"}`,
+		`{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2],"crs":null}]}`,
 		`{"type":"Point","coordinates":[1,2],"bbox":null}`,
 		`{"type":"Point","coordinates":[1,2],"bbox":null,"BBOX":[0,0,3,4]}`,
 		`{"type":"Point","coordinates":[1,2],"bbox":null,"bbox":[0,0,3,4]}`,
@@ -906,23 +928,21 @@ func TestFeatureFilterReaderRejectionIsSafeOverHTTP(t *testing.T) {
 }
 
 func TestFeatureItemQueryables(t *testing.T) {
-	allocs := func(size int) float64 {
-		t.Helper()
-		e := itemEngine(t, size)
-		in := api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/items/one"}
-		// Average over enough requests to smooth out random sync.Pool drops under -race.
-		return testing.AllocsPerRun(1000, func() {
-			if status, _, _ := read(t, e, in); status != 200 {
-				t.Fatal(status)
-			}
-		})
-	}
-	small, large := allocs(1), allocs(4096)
-	if large > small+2 {
-		t.Fatalf("item allocations depend on queryables: 1 field %.0f, 4096 fields %.0f", small, large)
-	}
+	checkQueryAllocations(t, "/ogc/collections/roads/items/one", "")
 	invalid := features.Options{Filter: &features.FilterOptions{}}
 	if _, err := features.ParseItemQuery(nil, invalid); err == nil {
+		t.Fatal("standalone parser accepted invalid queryables")
+	}
+}
+
+func TestSingleFilterQueryables(t *testing.T) {
+	checkQueryAllocations(t, "/ogc/collections/roads/items", "filter=name%3D%27x%27")
+}
+
+func TestUnfilteredListQueryables(t *testing.T) {
+	checkQueryAllocations(t, "/ogc/collections/roads/items", "")
+	invalid := features.Options{Filter: &features.FilterOptions{}}
+	if _, err := features.ParseQuery(nil, invalid); err == nil {
 		t.Fatal("standalone parser accepted invalid queryables")
 	}
 }
@@ -1306,4 +1326,22 @@ func (r *offsetMetadataReader) Items(_ context.Context, _ features.Request) (fea
 	// A metadata/cleanup probe only. Actual offset execution is covered by the
 	// real HTTP fixture Reader, not this fixed-row response.
 	return features.Page{Items: &featureCursor{owner: &r.memoryFeatures, remaining: 1}, NextOffset: r.next, NextCursor: r.cursor, NumberMatched: r.matched}, nil
+}
+
+func checkQueryAllocations(t *testing.T, path, raw string) {
+	t.Helper()
+	allocs := func(size int) float64 {
+		t.Helper()
+		e := itemEngine(t, size)
+		in := api.Input{Method: "GET", EscapedPath: path, RawQuery: raw}
+		// Average over enough requests to smooth out random sync.Pool drops under -race.
+		return testing.AllocsPerRun(1000, func() {
+			if status, _, _ := read(t, e, in); status != 200 {
+				t.Fatal(status)
+			}
+		})
+	}
+	if small, large := allocs(1), allocs(4096); large > small+2 {
+		t.Fatalf("%s allocations depend on queryables: 1 field %.0f, 4096 fields %.0f", path, small, large)
+	}
 }

@@ -128,6 +128,10 @@ WFS 的 `Timestamp` 字段接受 RFC 3339 时间点，使用大写 `T`，时区�
 
 两个协议包均提供 `EncodeCapabilitiesWithMetadata`。WMS 1.3.0 发布单图层时，启用 `NamedRootLayer` 可直接使用命名根图层。`OnlineResource` 指定服务地址，`OperationEndpoints` 指定各操作地址。WMTS 用 `WGS84Bounds` 设置图层范围。每个 `MatrixOrder` 必须恰好包含对应矩阵集的全部 ID，Limits 按同一顺序输出。
 
+公开 URL 及 WMS 操作地址均不能带片段。末尾的 `#` 也会开始一个片段。路径中的井号应写为 `%23`。
+
+如果限制覆盖矩阵集内每一级的全部瓦片，WMTS 会省略整组限制。对于仅开放部分瓦片的矩阵集，WMTS 1.0 模式要求最大行号和列号为正数。任一上限为零时，编码 `Contents` 会返回错误。瓦片请求仍按目录中的精确范围校验，包括只开放首格的子集。
+
 对于 EPSG:3857，调用 `wmts.NewWebMercator`，指定包含两端的缩放范围及 256 或 512 像素的瓦片边长。用相同的键将返回的矩阵集放入目录，将层级顺序放入 `CapabilitiesMetadata.MatrixOrder`。可通过 `MatrixIDs` 逐级命名。仅当瓦片边长为 256 像素且缩放范围在 [OGC 17-083r4 表 C.4](https://docs.ogc.org/is/17-083r4/17-083r4.html) 的第 0 至 24 级内时，构造器才声明 GoogleMapsCompatible。
 
 已解码的多值参数用 `kvp.FromValues`，已拆分且包含字面逗号的列表用 `kvp.FromDecoded`。宿主应在解码前限制原始输入大小。把结果交给 `ParseParamsWithPolicy`。原始查询串可直接使用 `ParseWithPolicy`。零值策略沿用原解析规则。`exception.EncodeWithPolicy` 可定制报告版本、公开字段、媒体类型和 HTTP 状态。

@@ -24,6 +24,46 @@ import (
 	"github.com/mapseekai/ogc-api/wmts"
 )
 
+func TestFinishCountsReadsOnWriteFailure(t *testing.T) {
+	for _, mode := range []string{"short", "panic"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, err := demo.Config("https://example.test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.MaxConcurrent = 1
+			cfg.Handlers.GetTile = func(context.Context, *wmts.TileRequest) (response.Payload, error) {
+				return response.Bytes("image/png", []byte("tile")), nil
+			}
+			var finish []server.Event
+			cfg.Observer = func(e server.Event) {
+				if e.Stage == "finish" {
+					finish = append(finish, e)
+				}
+			}
+			engine, err := server.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				got := recover()
+				if mode == "short" && got != http.ErrAbortHandler || mode == "panic" && got != "write" {
+					t.Errorf("unexpected panic %v", got)
+				}
+				if len(finish) != 1 || finish[0].BytesRead != 4 || finish[0].Error == nil || mode == "short" && !errors.Is(finish[0].Error, io.ErrClosedPipe) {
+					t.Errorf("finish %+v", finish)
+				}
+				rec := httptest.NewRecorder()
+				nethttp.Handler(engine, server.Endpoint{Protocol: owscore.WMTS})(rec, httptest.NewRequest("GET", "/wmts?"+adaptertest.TileQuery, nil))
+				if rec.Code != 200 || rec.Body.String() != "tile" || len(finish) != 2 {
+					t.Errorf("next request %d %s, finish %+v", rec.Code, rec.Body, finish)
+				}
+			}()
+			nethttp.Handler(engine, server.Endpoint{Protocol: owscore.WMTS})(brokenWriter{httptest.NewRecorder(), mode}, httptest.NewRequest("GET", "/wmts?"+adaptertest.TileQuery, nil))
+		})
+	}
+}
+
 func TestContracts(t *testing.T) { adaptertest.Run(t, start) }
 
 func TestPanickingReaderStillCloses(t *testing.T) {
@@ -162,3 +202,15 @@ type panicBody struct{ closed int }
 func (*panicBody) Read([]byte) (int, error) { panic("reader failed") }
 
 func (b *panicBody) Close() error { b.closed++; return nil }
+
+type brokenWriter struct {
+	http.ResponseWriter
+	mode string
+}
+
+func (w brokenWriter) Write([]byte) (int, error) {
+	if w.mode == "panic" {
+		panic("write")
+	}
+	return 1, io.ErrClosedPipe
+}

@@ -34,8 +34,8 @@ func TestCiteBindingsAndPixelInfo(t *testing.T) {
 		"/wmts/1.0.0/WMTSCapabilities.xml",
 		"/tiles/TransparentNodata/Default_style/TransparentNodata/0/0/0.png",
 		"/info/TransparentNodata/Default_style/TransparentNodata/0/0/0/0/0.json",
-		"/samples/default/2020-01-01/LimitedGrid/0/0/0.png",
-		"/sampleinfo/default/current/LimitedGrid/0/0/0/0/0.json",
+		"/samples/default/2020-01-01/LimitedGrid/1/1/1.png",
+		"/sampleinfo/default/current/LimitedGrid/1/1/1/0/0.json",
 		"/processapi/input",
 		"/wms11?SERVICE=WMS&REQUEST=GetCapabilities&VERSION=1.1.1",
 		"/wms?SERVICE=WMS&REQUEST=GetCapabilities&VERSION=1.3.0&UPDATESEQUENCE=1",
@@ -70,8 +70,9 @@ func TestCiteBindingsAndPixelInfo(t *testing.T) {
 		path, contains string
 		status         int
 	}{
-		{"/samples/default/2020-01-01/LimitedGrid/0/1/0.png", "TileOutOfRange", 404},
-		{"/samples/default/invalid/LimitedGrid/0/0/0.png", "InvalidParameterValue", 404},
+		{"/samples/default/2020-01-01/LimitedGrid/1/1/0.png", "TileOutOfRange", 404},
+		{"/samples/default/2020-01-01/LimitedGrid/0/0/0.png", "InvalidParameterValue", 404},
+		{"/samples/default/invalid/LimitedGrid/1/1/1.png", "InvalidParameterValue", 404},
 		{"/wmts?SERVICE=WMTS&REQUEST=GetFeatureInfo&VERSION=1.0.0&LAYER=NoInfo&STYLE=default&FORMAT=image/png&TILEMATRIXSET=TransparentNodata&TILEMATRIX=0&TILEROW=0&TILECOL=0&I=0&J=0&INFOFORMAT=application/json", "OperationNotSupported", 501},
 		{"/wmts?SERVICE=WMTS&REQUEST=GetCapabilities&SECTIONS=Contents", "<Contents>", 200},
 	} {

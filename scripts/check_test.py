@@ -72,7 +72,11 @@ esac
                         result.returncode == 0, name == "success", result.stderr
                     )
                     self.assertEqual(result.stdout.splitlines(), expected)
-                    if not expected and not code:
+                    if not expected:
+                        report = root / ".artifacts/check/report.json"
+                        if name != "disabled":
+                            report.parent.mkdir(parents=True, exist_ok=True)
+                            report.write_text('{"gates":[{"exit_code":0}]}')
                         full = subprocess.run(
                             [sys.executable, "scripts/check.py", "--consumers"],
                             cwd=root,
@@ -81,7 +85,14 @@ esac
                             env=env,
                         )
                         self.assertNotEqual(full.returncode, 0)
-                        self.assertRegex(full.stderr, r"^Expected .*workspace")
+                        if not code:
+                            self.assertRegex(full.stderr, r"^Expected .*workspace")
+                        failure = json.loads(report.read_text())
+                        self.assertEqual(len(failure["gates"]), 1)
+                        gate = failure["gates"][0]
+                        self.assertEqual(gate["name"], "workspace")
+                        self.assertNotEqual(gate["exit_code"], 0)
+                        self.assertIn("workspace", (root / gate["log"]).read_text())
 
 
 class FuzzPolicyTest(unittest.TestCase):

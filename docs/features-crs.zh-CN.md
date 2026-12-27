@@ -67,7 +67,7 @@ curl -G 'http://localhost:8080/ogc/collections/roads/items' \
 3. 单要素响应必须设置 `Feature.CRS`。API 交付前会检查其与请求一致；缺失或不一致视为后端契约错误，不会把 200 正文误标为请求 CRS。错误页仍须关闭与取消。
 4. 检查成功的 items、item、default 和 HEAD 响应是否包含 `Content-Crs: <URI>`。流开始后的错误由 `Plan.Finish` 记录，不改写已提交的状态码。
 
-`Feature.CRS` 使用 `json:"-"`，GeoJSON 不会输出自定义 `crs` 成员。Part 2 模式校验顶层 geometry 结构、有限数值、轴序范围、维度和 `bbox`，不校验拓扑或转换数值。依据 [Part 2 §6.3.3.2](https://docs.ogc.org/is/18-058r1/18-058r1.html#_output_format_considerations)，显式 `crs` 参数建立 GeoJSON prior arrangement，不禁止投影 GeoJSON，也不添加自造字段。接收方须按 `Content-Crs` 的原生轴序处理；跨域宿主应暴露该响应头。
+`Feature.CRS` 使用 `json:"-"`，GeoJSON 不会输出自定义 `crs` 成员。声明 CRS 后，编码器拒绝几何对象内的任何 `crs` 成员，包括同值、`null` 及嵌套集合中的声明。属性表中的同名字段仍是普通业务数据。Part 2 模式校验顶层 geometry 结构、有限数值、轴序范围、维度和 `bbox`，不校验拓扑或转换数值。依据 [Part 2 §6.3.3.2](https://docs.ogc.org/is/18-058r1/18-058r1.html#_output_format_considerations)，显式 `crs` 参数建立 GeoJSON prior arrangement，不禁止投影 GeoJSON，也不添加自造字段。接收方须按 `Content-Crs` 的原生轴序处理；跨域宿主应暴露该响应头。
 
 `self` 和 `next` 链接保留 `crs`、`bbox-crs`、`filter-crs`、筛选和格式参数；元数据集合链接不继承要素参数。请求和 AST 不使用公共对象池，可长期保留；快照复制 `Supported`、`AdditionalCRS` 切片和 epoch 指针。
 

@@ -9,6 +9,22 @@ import (
 	"github.com/mapseekai/ogc-api/cql2"
 )
 
+func TestGeometryEnvelopePresence(t *testing.T) {
+	for _, tc := range []struct {
+		extra string
+		valid bool
+	}{
+		{"", true}, {`,"bbox":[]`, false}, {`,"bbox":null`, false}, {`,"bbox":[0]`, false}, {`,"bbox":[0,0,1,2]`, true},
+	} {
+		t.Run(tc.extra, func(t *testing.T) {
+			_, err := cql2.Parse(`{"op":"s_intersects","args":[{"property":"geom"},{"type":"Point","coordinates":[1,2]`+tc.extra+`}]}`, cql2.JSON, profile())
+			if (err == nil) != tc.valid || !tc.valid && !errors.Is(err, cql2.ErrInvalid) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestGeometryLiteralParity(t *testing.T) {
 	cases := []struct{ name, text, json string }{
 		{"point3d", `POINT Z (1 2 3.00)`, `{"type":"Point","coordinates":[1,2,3]}`},

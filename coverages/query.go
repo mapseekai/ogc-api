@@ -31,7 +31,16 @@ func ParseQuery(values common.Query, service Service) (Request, error) {
 		}
 	}
 	if value, ok := values["bbox"]; ok {
-		bbox, err := common.ParseBBox(value, request.BBoxCRS == common.CRS84)
+		var bbox []float64
+		var err error
+		if _, explicit := values["bbox-crs"]; !explicit {
+			// The default geographic profile accepts four or six coordinates.
+			bbox, err = common.ParseBBox(value, true)
+		} else if crs, known := common.CRSByURI(request.BBoxCRS); known {
+			bbox, err = crs.ParseBBox(value)
+		} else {
+			bbox, err = common.ParseBBox(value, false)
+		}
 		if err != nil {
 			return Request{}, err
 		}

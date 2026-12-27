@@ -103,6 +103,7 @@ func ApplyConditions(plan *Plan, conditions Conditions) error {
 		return nil
 	}
 	if plan.Body != nil {
+		plan.Body = guardClose(plan.Body)
 		if err := plan.Body.Close(); err != nil {
 			return err
 		}
@@ -176,17 +177,19 @@ func MatchesETag(raw, etag string) bool {
 }
 
 // BindLifetime chains protected completion callbacks and cancels after they finish, even on panic.
+// Notifications run in binding order, each followed by its cancellation.
+// A panic propagates after the remaining callbacks run under Go's defer rules.
 // Host OnFinish callbacks cannot overwrite this resource lifetime.
 // Call it before handing off a plan, never concurrently with Finish. Cancel must be non-nil.
 func (p *Plan) BindLifetime(cancel context.CancelFunc, finished func(int64, error)) {
 	previous := p.lifetime
 	p.lifetime = func(n int64, err error) {
 		defer cancel()
+		if finished != nil {
+			defer finished(n, err)
+		}
 		if previous != nil {
 			previous(n, err)
-		}
-		if finished != nil {
-			finished(n, err)
 		}
 	}
 }

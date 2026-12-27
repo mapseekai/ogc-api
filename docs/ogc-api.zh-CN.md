@@ -58,6 +58,8 @@ func NewFeatureAPI(publicURL string, reader features.Reader) (*api.Engine, error
 - 设置 `features.Options.CRS` 可启用 Part 2 的 `bbox-crs` 和 `crs`。请在 `Page.CRS` 或 `Feature.CRS` 中返回实际输出 CRS，以便响应携带 `Content-Crs`。详见[配置 Features 多坐标系请求](features-crs.zh-CN.md)。
 - 配置 `features.Options.Filter` 可启用 Part 3 的 `filter`、`filter-lang`、`filter-crs` 和 `/queryables`。引擎将 CQL2 Text 和 JSON 解析为 `Query.Filter.Expression` 中的类型化 AST，并用 AND 与既有条件组合。详见[使用 CQL2 过滤要素](features-filtering.zh-CN.md)。
 
+重复解析列表请求时，先调用 `parse, err := options.PrepareQuery()`，检查错误后再使用 `parse(values)`。该函数保留配置快照，支持并发调用。API 引擎绑定集合时会完成准备。若要逐次校验传入的配置，可调用 `features.ParseQuery`。
+
 `Next(ctx)` 每次返回一个独占要素，结束时返回 `io.EOF`。`features.Feature.ID` 接受字符串、`json.Number` 以及 Go 内建整数或浮点类型。引擎逐项流式编码，不缓存整页，并在结束后关闭迭代器。参考[可运行的 Reader 示例](../api/config_test.go)。
 
 ## 按时间筛选
@@ -116,9 +118,9 @@ handlers.GetMap = maps.WMS(mapRenderer, limits)
 
 `tiles.Reader.ReadTile` 接收字符串矩阵 ID、`uint64` 行列、格式和资源 ID，返回 `response.Bytes` 或 `response.Stream`。调用 `tiles.FromWMTS` 转换规则矩阵元数据时，必须为 CRS 显式传入 `metersPerUnit`。矩阵 ID 不会隐式转换为数字 zoom。
 
-WMS 桥接保留图层顺序、样式、维度以及归一化后的 XY 坐标范围。要发布 `/map`，请设置 `Catalog.Map` 并发布集合地图。默认 `bbox` 用于首页的 CRS84 范围，CRS 列表来自该服务。
+WMS 桥接保留图层顺序、样式、维度以及归一化后的 XY 坐标范围。要发布 `/map`，请设置 `Catalog.Map` 并发布集合地图。默认 `bbox` 用于首页的 CRS84 范围，CRS 列表来自该服务。地图范围为二维。服务在发布时拒绝已知的三维 CRS，并按已知地理 CRS 的原生轴序校验范围。
 
-请求 `/map` 时，可通过 `collections` 传入有序的本地集合 ID 或当前快照的完整集合 URL，它们会按顺序进入 `Request.Layers`。省略该参数时按 ID 顺序绘制全部集合地图。空选择、重复、未知或超过 `MaxLayers` 的请求返回 400，外部 URL 不会被抓取。集合地图不接受 `collections`。
+请求 `/map` 时，可通过 `collections` 传入有序的本地集合 ID 或当前快照的完整集合 URL，它们会按顺序进入 `Request.Layers`。原始查询使用字面逗号分层，ID 内的逗号编码为 `%2C`。原来整体转义列表的客户端需改为逐项转义。`DecodedQuery` 中的逗号已是分隔符，含逗号的 ID 可使用路径段已转义的本地集合完整 URL。省略该参数时按 ID 顺序绘制全部集合地图。空选择、重复、未知或超过 `MaxLayers` 的请求返回 400，外部 URL 不会被抓取。集合地图不接受 `collections`。
 
 集合和数据集地图链接都使用可协商 URL，调用者可通过 `Accept` 选择格式，`f` 参数也继续有效。如果客户端只指定 `width` 或 `height`，请在分配像素前按比例计算另一维度、执行尺寸预算，并返回实际尺寸、范围和 CRS。`Content-Bbox` 描述实际渲染范围。默认 CRS84 响应可以省略 `Content-Crs`。
 
@@ -130,6 +132,8 @@ WMS 桥接保留图层顺序、样式、维度以及归一化后的 XY 坐标范
 curl --fail \
   'http://127.0.0.1:8080/ogc/collections/world/coverage?subset=x(0:1),y(0:1)&properties=temperature'
 ```
+
+覆盖查询省略 `bbox-crs` 时可传入按经纬度排列的四值或六值范围。显式选择已知 CRS 时，须使用对应的维度和原生轴序。
 
 读取 profile 依据 draft 19-087 版本 `1.0.0rc4`。请先在服务中声明轴和字段。引擎解析 `bbox`、`bbox-crs`、`datetime`、`subset`、`subset-crs`、`properties`、`crs` 和 `f`，数据解码和重采样由后端完成。区间和切片可组合写作 `subset=x(1:10),time("2026-10-14T00:00:00Z")`。
 

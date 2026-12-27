@@ -159,7 +159,7 @@ Use `owscore.Fail(kind, locator, safeMessage)` for client-facing errors. The eng
 | --- | --- |
 | `reject` | No concurrency slot was available |
 | `start` | The engine admitted the request |
-| `business` | Provider callback finished |
+| `business` | Protocol dispatch finished. Validation can end this stage before the content callback runs. |
 | `handoff` | Response plan passed to the adapter |
 | `finish` | Server-side transfer and cleanup finished |
 

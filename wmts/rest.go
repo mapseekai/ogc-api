@@ -132,6 +132,11 @@ func (router *Router) Resources(layerID string, catalog Catalog, baseURL string,
 	if !router.validBase(baseURL) {
 		return nil
 	}
+	return router.resources(layerID, catalog, baseURL, featureInfo)
+}
+
+// resources uses the base URL already checked by Resources or the capabilities encoder.
+func (router *Router) resources(layerID string, catalog Catalog, baseURL string, featureInfo bool) []ResourceURL {
 	layer, ok := catalog.Layers[layerID]
 	if !ok {
 		return nil
@@ -277,7 +282,7 @@ func compile(t Template, limits owscore.Limits) (route, error) {
 			}
 		}
 	}
-	r.template.Fixed = maps.Clone(t.Fixed)
+	r.template.Fixed = nil
 	r.template.Dimensions = slices.Clone(t.Dimensions)
 	return r, nil
 }

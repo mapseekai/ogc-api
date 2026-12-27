@@ -5,9 +5,36 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/mapseekai/ogc-api/examples/demo"
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/wms"
 )
+
+func TestCapabilitiesFragment(t *testing.T) {
+	c, _ := demo.Catalogs()
+	for _, version := range wms.Versions() {
+		t.Run(version, func(t *testing.T) {
+			const base = "https://example.test/wms"
+			for _, suffix := range []string{"#", "#part", "%23"} {
+				for _, field := range []string{"default", "online", "map"} {
+					options := wms.CapabilitiesOptions{Version: version, Endpoint: base}
+					var metadata wms.CapabilitiesMetadata
+					switch field {
+					case "default":
+						options.Endpoint += suffix
+					case "online":
+						metadata.OnlineResource = base + suffix
+					case "map":
+						metadata.OperationEndpoints = map[owscore.Operation]string{owscore.GetMap: base + suffix}
+					}
+					if _, err := wms.EncodeCapabilitiesWithMetadata(c, options, metadata); (err == nil) != (suffix == "%23") {
+						t.Errorf("%s %q: %v", field, suffix, err)
+					}
+				}
+			}
+		})
+	}
+}
 
 func TestCapabilitiesExtents(t *testing.T) {
 	c := wms.Catalog{Service: owscore.Service{Title: "Survey"}, Formats: []string{"image/png"}, Layers: map[string]wms.Layer{

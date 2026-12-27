@@ -57,9 +57,7 @@ func Bytes(contentType string, data []byte) Payload {
 // Stream never buffers the reader. Length is -1 for unknown, and 0 for empty.
 // The caller must not read, close or mutate the content after transferring it.
 func Stream(contentType string, body io.ReadCloser, length int64) Payload {
-	if body != nil {
-		body = &onceCloser{ReadCloser: body}
-	}
+	body = guardClose(body)
 	return Payload{Body: body, ContentType: contentType, Length: length}
 }
 
@@ -137,6 +135,13 @@ type Cache struct {
 	ETag         string
 	LastModified time.Time
 	CacheControl string
+}
+
+func guardClose(body io.ReadCloser) io.ReadCloser {
+	if _, ok := body.(*onceCloser); ok || body == nil {
+		return body
+	}
+	return &onceCloser{ReadCloser: body}
 }
 
 type onceCloser struct {

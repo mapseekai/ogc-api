@@ -139,23 +139,6 @@ func TestQueryValidation(t *testing.T) {
 	}
 }
 
-func FuzzParse(f *testing.F) {
-	for _, raw := range []string{"bbox=170,-10,-170,10", "limit=10", "a=%ff", "datetime=../2026-01-01T00:00:00Z"} {
-		f.Add(raw)
-	}
-	f.Fuzz(func(t *testing.T, raw string) {
-		q, err := common.ParseQuery(raw, 1024, 32)
-		if err == nil {
-			if value, ok := q["bbox"]; ok {
-				_, _ = common.ParseBBox(value, true)
-			}
-			if value, ok := q["datetime"]; ok {
-				_, _ = common.ParseDatetime(value)
-			}
-		}
-	})
-}
-
 func TestStrictDatetime(t *testing.T) {
 	o := common.DatetimeOptions{AllowLeapSecond: true}
 	for _, raw := range []string{"2016-12-31t23:59:60.5z", "2017-01-01T00:59:60.5+01:00", "2017-01-01T00:00:00.5Z"} {
@@ -181,4 +164,21 @@ func TestStrictDatetime(t *testing.T) {
 	if _, err := common.ParseDatetime("2016-12-31t23:59:60z"); err == nil {
 		t.Fatal("legacy behavior changed")
 	}
+}
+
+func FuzzParse(f *testing.F) {
+	for _, raw := range []string{"bbox=170,-10,-170,10", "limit=10", "a=%ff", "datetime=../2026-01-01T00:00:00Z"} {
+		f.Add(raw)
+	}
+	f.Fuzz(func(t *testing.T, raw string) {
+		q, err := common.ParseQuery(raw, 1024, 32)
+		if err == nil {
+			if value, ok := q["bbox"]; ok {
+				_, _ = common.ParseBBox(value, true)
+			}
+			if value, ok := q["datetime"]; ok {
+				_, _ = common.ParseDatetime(value)
+			}
+		}
+	})
 }

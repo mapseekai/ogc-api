@@ -19,7 +19,86 @@ import (
 	"github.com/mapseekai/ogc-api/owscore"
 	"github.com/mapseekai/ogc-api/response"
 	"github.com/mapseekai/ogc-api/server"
+	"github.com/mapseekai/ogc-api/tiles"
 )
+
+func TestDatasetMapEncodedLayerLimit(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	calls := 0
+	service := &maps.Service{Formats: []string{"image/png"}, Renderer: maps.RendererFunc(func(_ context.Context, r maps.Request) (maps.Result, error) {
+		calls++
+		if len(r.Layers) != 1 || r.Layers[0].ID != "a,b" {
+			t.Fatal(r.Layers)
+		}
+		return maps.Result{Content: response.Bytes(r.Format, []byte("map")), Width: r.Width, Height: r.Height, BBox: r.BBox, CRS: r.CRS}, nil
+	})}
+	service.Limits.MaxLayers = 1
+	c.Map = service
+	c.Collections = []api.Collection{{Metadata: common.Collection{ID: "a,b"}, Map: service}}
+	e := engine(t, c, 1)
+	for _, tc := range []struct {
+		raw    string
+		status int
+	}{{"a%2Cb", 200}, {"a,b", 400}, {"a%2Cb,a%2Cb", 400}} {
+		status, _, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/map", RawQuery: "collections=" + tc.raw})
+		if status != tc.status || calls != 1 {
+			t.Fatal(tc.raw, status, calls)
+		}
+	}
+}
+
+func TestConditionalDiscardOwnership(t *testing.T) {
+	for _, path := range []string{"tiles/local/L00/0/0", "coverage"} {
+		for _, mode := range []string{"error", "panic", "guarded error", "guarded panic"} {
+			t.Run(path+"/"+mode, func(t *testing.T) {
+				failure := errors.New("discard")
+				var closes int
+				source := strings.NewReader("tile")
+				payload := func(media string) response.Payload {
+					body := &conditionalCloseBody{Reader: source, close: func() error {
+						closes++
+						if strings.HasSuffix(mode, "panic") {
+							panic(failure)
+						}
+						return failure
+					}}
+					if strings.HasPrefix(mode, "guarded") {
+						return response.Stream(media, body, 4)
+					}
+					return response.Payload{ContentType: media, Body: body, Length: 4}
+				}
+				c := catalog(&memoryFeatures{}, tiles.ReaderFunc(func(context.Context, tiles.Request) (response.Payload, error) {
+					return payload("application/vnd.mapbox-vector-tile"), nil
+				}))
+				c.Collections[0].Coverage = &coverages.Service{Formats: []string{"image/tiff"}, Axes: []string{"x"}, Reader: coverages.ReaderFunc(func(context.Context, coverages.Request) (response.Payload, error) { return payload("image/tiff"), nil })}
+				e := engine(t, c, 1)
+				func() {
+					if strings.HasSuffix(mode, "panic") {
+						defer func() {
+							if recover() != failure {
+								t.Error("missing discard panic")
+							}
+						}()
+					}
+					p, err := e.Handle(t.Context(), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/" + path, IfNoneMatch: "*"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := p.Finish(0, nil); err != nil {
+						t.Fatal(err)
+					}
+					if p.Status != 500 || !errors.Is(p.ProtocolError, failure) {
+						t.Fatal(p.Status, p.ProtocolError)
+					}
+				}()
+				st, _, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/"})
+				if st != 200 || closes != 1 || source.Len() != 4 {
+					t.Fatal(st, closes, source.Len())
+				}
+			})
+		}
+	}
+}
 
 func TestMapRoutesSelectOnlyExactResource(t *testing.T) {
 	for _, setup := range []struct {
@@ -253,14 +332,19 @@ func TestDatasetMapSelection(t *testing.T) {
 	})}
 	c.Map = service
 	c.Collections[0].Map = service
-	c.Collections = append(c.Collections, api.Collection{Metadata: common.Collection{ID: "buildings"}, Map: service})
+	c.Collections = append(c.Collections, api.Collection{Metadata: common.Collection{ID: "buildings"}, Map: service}, api.Collection{Metadata: common.Collection{ID: "roads,buildings"}, Map: service})
 	e := engine(t, c, 1)
 	for _, tc := range []struct {
 		query  string
 		ids    []string
 		status int
 	}{
-		{"", []string{"buildings", "roads"}, 200},
+		{"", []string{"buildings", "roads", "roads,buildings"}, 200},
+		{"collections=roads%2Cbuildings", []string{"roads,buildings"}, 200},
+		{"%63ollections=roads%2cbuildings,roads", []string{"roads,buildings", "roads"}, 200},
+		{"collections=" + url.QueryEscape("https://example.test/ogc/collections/roads%2Cbuildings"), []string{"roads,buildings"}, 200},
+		{"collections=roads%2Cbuildings,roads%2Cbuildings", nil, 400},
+		{"collections=roads,,buildings", nil, 400},
 		{"collections=roads,buildings", []string{"roads", "buildings"}, 200},
 		{"collections=" + url.QueryEscape("https://example.test/ogc/collections/roads"), []string{"roads"}, 200},
 		{"collections=missing", nil, 400}, {"collections=", nil, 400},
@@ -283,6 +367,11 @@ func TestDatasetMapSelection(t *testing.T) {
 		} else if !strings.Contains(string(data), "InvalidParameterValue") {
 			t.Fatal(string(data))
 		}
+	}
+	decoded := url.Values{"collections": {"roads,buildings"}}
+	status, _, _ := read(t, e, api.Input{Method: "GET", EscapedPath: "/ogc/map", DecodedQuery: &decoded})
+	if status != 200 || len(rendered.Layers) != 2 || rendered.Layers[0].ID != "roads" || rendered.Layers[1].ID != "buildings" {
+		t.Fatal(status, rendered.Layers)
 	}
 	status, _, headers := read(t, e, api.Input{Method: "POST", EscapedPath: "/ogc/map"})
 	if status != 405 || headers["Allow"] != "GET, HEAD" {

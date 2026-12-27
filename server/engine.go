@@ -57,6 +57,11 @@ func (e *Engine) handle(parent context.Context, input Input, decoded *kvp.Params
 			status = plan.Status
 		}
 		e.observe(Event{Stage: "reject", Meta: owscore.Meta{Protocol: input.Protocol, Binding: input.Binding}, Status: status, Error: failure})
+		if plan != nil {
+			ctx, cancel := context.WithTimeout(parent, errorResponseTimeout)
+			plan.Body = &contextBody{Reader: response.Reader{Context: ctx, Source: plan.Body, Length: plan.Length}, Closer: plan.Body}
+			plan.BindLifetime(cancel, nil)
+		}
 		return plan, err
 	}
 	ctx, cancel := response.Timeout(parent, e.config.Timeout)

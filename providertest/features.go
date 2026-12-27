@@ -6,10 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 
 	"github.com/mapseekai/ogc-api/common"
 	"github.com/mapseekai/ogc-api/features"
+	"github.com/mapseekai/ogc-api/internal/errutil"
 )
 
 // CheckFeatures compares a stable fixture's complete ordered result with wantIDs.
@@ -126,7 +126,7 @@ func checkPage(ctx context.Context, page features.Page, limit uint64, crs common
 	}
 	for {
 		item, err := page.Items.Next(ctx)
-		if errors.Is(err, io.EOF) {
+		if errutil.IsEOF(err) {
 			return n, nil
 		}
 		if err != nil {

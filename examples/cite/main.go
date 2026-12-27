@@ -61,12 +61,13 @@ func citeHandler(base string, raster rasterProvider, tile []byte) (http.Handler,
 		Layers:     map[string]wmts.Layer{"TransparentNodata": {Title: "TransparentNodata", DefaultStyle: "Default_style", Styles: map[string]owscore.Style{"Default_style": {Title: "Default_style"}}, Formats: []string{"image/png"}, InfoFormats: []string{"application/json"}, MatrixSets: map[string]wmts.MatrixLink{"TransparentNodata": {}}}},
 		MatrixSets: map[string]wmts.MatrixSet{"TransparentNodata": {CRS: "urn:ogc:def:crs:OGC:1.3:CRS84", Matrices: map[string]wmts.Matrix{"0": {ScaleDenominator: 559082264.0287178, TopLeftCorner: [2]float64{-180, 90}, TileWidth: 256, TileHeight: 256, MatrixWidth: 1, MatrixHeight: 1}}}},
 	}
+	// Use single-tile subsets with positive maxima as required by the WMTS schema.
 	tileCatalog.MatrixSets["LimitedGrid"] = wmts.MatrixSet{CRS: "urn:ogc:def:crs:OGC:1.3:CRS84", Matrices: map[string]wmts.Matrix{
-		"0": {ScaleDenominator: 279541132.0143589, TopLeftCorner: [2]float64{-180, 90}, TileWidth: 256, TileHeight: 256, MatrixWidth: 2, MatrixHeight: 2},
+
 		"1": {ScaleDenominator: 139770566.00717945, TopLeftCorner: [2]float64{-180, 90}, TileWidth: 256, TileHeight: 256, MatrixWidth: 4, MatrixHeight: 4},
 		"2": {ScaleDenominator: 69885283.00358973, TopLeftCorner: [2]float64{-180, 90}, TileWidth: 256, TileHeight: 256, MatrixWidth: 8, MatrixHeight: 8},
 	}}
-	tileCatalog.Layers["Samples"] = wmts.Layer{Title: "Repeated tile samples", DefaultStyle: "default", Styles: map[string]owscore.Style{"default": {Title: "Default"}}, Formats: []string{"image/png"}, InfoFormats: []string{"application/json"}, MatrixSets: map[string]wmts.MatrixLink{"LimitedGrid": {Limits: map[string]wmts.MatrixLimits{"0": {MinTileRow: 0, MaxTileRow: 0, MinTileCol: 0, MaxTileCol: 0}, "1": {MinTileRow: 1, MaxTileRow: 1, MinTileCol: 1, MaxTileCol: 1}, "2": {MinTileRow: 2, MaxTileRow: 2, MinTileCol: 2, MaxTileCol: 2}}}}, Dimensions: map[string]owscore.Dimension{"Time": {Default: "2020-01-01", Current: true, Values: []string{"2020-01-01", "2020-01-02"}}}}
+	tileCatalog.Layers["Samples"] = wmts.Layer{Title: "Repeated tile samples", DefaultStyle: "default", Styles: map[string]owscore.Style{"default": {Title: "Default"}}, Formats: []string{"image/png"}, InfoFormats: []string{"application/json"}, MatrixSets: map[string]wmts.MatrixLink{"LimitedGrid": {Limits: map[string]wmts.MatrixLimits{"1": {MinTileRow: 1, MaxTileRow: 1, MinTileCol: 1, MaxTileCol: 1}, "2": {MinTileRow: 2, MaxTileRow: 2, MinTileCol: 2, MaxTileCol: 2}}}}, Dimensions: map[string]owscore.Dimension{"Time": {Default: "2020-01-01", Current: true, Values: []string{"2020-01-01", "2020-01-02"}}}}
 	tileCatalog.Layers["NoInfo"] = wmts.Layer{Title: "Nonqueryable sample", DefaultStyle: "default", Styles: map[string]owscore.Style{"default": {Title: "Default"}}, Formats: []string{"image/png"}, MatrixSets: map[string]wmts.MatrixLink{"TransparentNodata": {}}}
 	snapshot, err := server.NewSnapshot(&mapCatalog, &tileCatalog)
 	if err != nil {

@@ -180,6 +180,23 @@ func TestRESTCandidateCountDoesNotIncreaseAllocations(t *testing.T) {
 	}
 }
 
+func FuzzRESTMatch(f *testing.F) {
+	router, err := wmts.NewRouter([]wmts.Template{{Pattern: "/tiles/pre-{Layer}-end/{TileMatrix}/{TileCol}/{TileRow}.png", Operation: owscore.GetTile, Fixed: map[string]string{"STYLE": "default", "TILEMATRIXSET": "local", "FORMAT": "image/png"}}}, owscore.Limits{MaxQueryBytes: 4096, MaxPathBytes: 4096})
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, path := range []string{"/tiles/pre-A%2FB+C-end/L00/0/0.png", "/tiles/pre-%-end/L00/0/0.png", "/tiles/pre--end/L00/0/0.png", ""} {
+		f.Add(path, "")
+	}
+	f.Add("/tiles/pre-world-end/L00/0/0.png", "style=default&rev=42")
+	f.Fuzz(func(t *testing.T, path, query string) {
+		r, err := router.Match(path, query)
+		if err == nil && (r.Tile == nil || r.Tile.Layer == "") {
+			t.Fatal("matched without tile identity")
+		}
+	})
+}
+
 func BenchmarkRESTRouteScale(b *testing.B) {
 	for _, count := range []int{1, 16, 256} {
 		b.Run(fmt.Sprint(count), func(b *testing.B) {
@@ -203,21 +220,4 @@ func BenchmarkRESTRouteScale(b *testing.B) {
 			}
 		})
 	}
-}
-
-func FuzzRESTMatch(f *testing.F) {
-	router, err := wmts.NewRouter([]wmts.Template{{Pattern: "/tiles/pre-{Layer}-end/{TileMatrix}/{TileCol}/{TileRow}.png", Operation: owscore.GetTile, Fixed: map[string]string{"STYLE": "default", "TILEMATRIXSET": "local", "FORMAT": "image/png"}}}, owscore.Limits{MaxQueryBytes: 4096, MaxPathBytes: 4096})
-	if err != nil {
-		f.Fatal(err)
-	}
-	for _, path := range []string{"/tiles/pre-A%2FB+C-end/L00/0/0.png", "/tiles/pre-%-end/L00/0/0.png", "/tiles/pre--end/L00/0/0.png", ""} {
-		f.Add(path, "")
-	}
-	f.Add("/tiles/pre-world-end/L00/0/0.png", "style=default&rev=42")
-	f.Fuzz(func(t *testing.T, path, query string) {
-		r, err := router.Match(path, query)
-		if err == nil && (r.Tile == nil || r.Tile.Layer == "") {
-			t.Fatal("matched without tile identity")
-		}
-	})
 }

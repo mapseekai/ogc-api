@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run all module gates and retain the real outputs in .artifacts/check/."""
 
+from __future__ import annotations
+
 import argparse
 import datetime
 import functools
@@ -183,21 +185,37 @@ def main() -> None:
         help="Also test a clean independent consumer.",
     )
     args = parser.parse_args()
-    modules = workspace_modules()
     if args.test_only:
-        for directory in modules:
+        for directory in workspace_modules():
             subprocess.run(["go", "test", "./..."], cwd=directory, check=True)
         return
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     report = {
         "started_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "platform": platform.platform(),
-        "go": subprocess.check_output(["go", "version"], text=True).strip(),
-        "analysis_toolchain": subprocess.check_output(
-            ["go", "env", "GOVERSION"], text=True
-        ).strip(),
         "gates": [],
     }
+    try:
+        modules = workspace_modules()
+    except (SystemExit, OSError, subprocess.CalledProcessError) as error:
+        message = f"Repository workspace preflight failed: {error}"
+        log = ARTIFACTS / "workspace.log"
+        log.write_text(message + "\n")
+        report["gates"].append(
+            {
+                "name": "workspace",
+                "exit_code": 1,
+                "log": str(log.relative_to(ROOT)),
+            }
+        )
+        report["finished_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        (ARTIFACTS / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        raise SystemExit(str(error)) from error
+
+    report["go"] = subprocess.check_output(["go", "version"], text=True).strip()
+    report["analysis_toolchain"] = subprocess.check_output(
+        ["go", "env", "GOVERSION"], text=True
+    ).strip()
 
     run = functools.partial(run_gate, report)
     run("format", ["python3", "scripts/format.py", "--check"])

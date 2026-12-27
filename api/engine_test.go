@@ -22,6 +22,74 @@ import (
 	"github.com/mapseekai/ogc-api/tiles"
 )
 
+func TestUnboundResourceMethods(t *testing.T) {
+	c := catalog(&memoryFeatures{}, tileReader("tile"))
+	c.Collections = append(c.Collections, api.Collection{Metadata: common.Collection{ID: "plain"}})
+	e := engine(t, c, 1)
+	for _, suffix := range []string{"plain/items", "plain/items/id", "plain/map", "plain/coverage", "plain/tiles/local/L00/0/0", "roads/tiles/missing/L00/0/0", "absent/items"} {
+		t.Run(suffix, func(t *testing.T) {
+			for _, method := range []string{"GET", "POST"} {
+				status, _, h := read(t, e, api.Input{Method: method, EscapedPath: "/ogc/collections/" + suffix})
+				if status != 404 || h["Allow"] != "" {
+					t.Errorf("%s %d %v", method, status, h)
+				}
+			}
+		})
+	}
+	for _, path := range []string{"roads/items", "roads/tiles/local/L00/0/0"} {
+		status, _, h := read(t, e, api.Input{Method: "POST", EscapedPath: "/ogc/collections/" + path})
+		if status != 405 || h["Allow"] != "GET, HEAD" {
+			t.Fatal(path, status, h)
+		}
+	}
+}
+
+func TestCleanupKeepsPrimaryResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		primary, cleanup error
+		status           int
+		retry            string
+	}{
+		{"not found", common.ErrUnavailable, common.ErrNotFound, 503, "1"},
+		{"invalid", common.ErrUnavailable, common.Invalid("cleanup"), 503, "1"},
+		{"unavailable", common.ErrConflict, common.ErrUnavailable, 409, ""},
+	} {
+		for _, stage := range []string{"reader", "recheck"} {
+			t.Run(stage+"/"+tc.name, func(t *testing.T) {
+				closes := 0
+				c := catalog(&memoryFeatures{}, tiles.ReaderFunc(func(context.Context, tiles.Request) (response.Payload, error) {
+					p := response.Stream("application/vnd.mapbox-vector-tile", &conditionalCloseBody{Reader: strings.NewReader("tile"), close: func() error { closes++; return tc.cleanup }}, 4)
+					if stage == "reader" {
+						return p, tc.primary
+					}
+					return p, nil
+				}))
+				s, err := api.NewSnapshot(c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e, err := api.New(api.Config{Catalog: api.Static(s), BeforeResponse: func(context.Context, api.Input) error { return tc.primary }})
+				if err != nil {
+					t.Fatal(err)
+				}
+				p, err := e.Handle(t.Context(), api.Input{Method: "GET", EscapedPath: "/ogc/collections/roads/tiles/local/L00/0/0"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := io.ReadAll(p.Body)
+				if err := p.Finish(int64(len(data)), err); err != nil {
+					t.Fatal(err)
+				}
+				var problem common.Problem
+				if json.Unmarshal(data, &problem) != nil || problem != common.PublicError(tc.primary).Problem() || p.Status != tc.status || p.Headers["Retry-After"] != tc.retry || !errors.Is(p.ProtocolError, tc.primary) || !errors.Is(p.ProtocolError, tc.cleanup) || closes != 1 {
+					t.Fatal(p.Status, p.Headers, string(data), p.ProtocolError, closes)
+				}
+			})
+		}
+	}
+}
+
 func TestMethodErrorNegotiation(t *testing.T) {
 	var unexpected string
 	jobs := &jobService{}

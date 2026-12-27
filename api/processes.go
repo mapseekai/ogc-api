@@ -10,6 +10,7 @@ import (
 	"strconv"
 
 	"github.com/mapseekai/ogc-api/common"
+	"github.com/mapseekai/ogc-api/internal/errutil"
 	"github.com/mapseekai/ogc-api/internal/jsonutil"
 	"github.com/mapseekai/ogc-api/internal/prefer"
 	"github.com/mapseekai/ogc-api/processes"
@@ -136,7 +137,7 @@ func (e *Engine) executeProcess(ctx context.Context, input Input, snapshot *Snap
 	}
 	results, err := service.Executor.Execute(ctx, request)
 	if err != nil {
-		return nil, operation, errors.Join(err, results.Close())
+		return nil, operation, errutil.WithCleanup(err, results.Close())
 	}
 	plan, err := e.processResults(ctx, input.Accept, request, results)
 	return plan, operation, err
@@ -211,10 +212,10 @@ func (e *Engine) jobResponse(ctx context.Context, input Input, snapshot *Snapsho
 	}
 	result, err := snapshot.jobs.Reader.Results(ctx, parts[1])
 	if err != nil {
-		return nil, operation, errors.Join(err, result.Results.Close())
+		return nil, operation, errutil.WithCleanup(err, result.Results.Close())
 	}
 	if status.Status == "failed" {
-		return nil, operation, errors.Join(fmt.Errorf("failed job returned results without its diagnostic error"), result.Results.Close())
+		return nil, operation, errutil.WithCleanup(fmt.Errorf("failed job returned results without its diagnostic error"), result.Results.Close())
 	}
 	service := snapshot.processes[status.ProcessID]
 	// The persisted selection is checked without requiring execution inputs on a result read.
@@ -300,7 +301,7 @@ func (e *Engine) processResults(ctx context.Context, accept string, request proc
 	plan, err := processes.EncodeResults(ctx, request, results, e.config.Limits.MaxDocumentBytes)
 	if err != nil {
 		if plan != nil {
-			err = errors.Join(err, plan.Finish(0, err))
+			err = errutil.WithCleanup(err, plan.Finish(0, err))
 		}
 		return nil, err
 	}
@@ -308,7 +309,7 @@ func (e *Engine) processResults(ctx context.Context, accept string, request proc
 	// selected per output in the execute document, rather than by outer Accept.
 	if plan.Status != 204 && !(request.Response == "raw" && len(request.Outputs) > 1) {
 		if _, err := common.Negotiate(accept, "", []string{plan.Headers["Content-Type"]}); err != nil {
-			return nil, errors.Join(err, plan.Finish(0, err))
+			return nil, errutil.WithCleanup(err, plan.Finish(0, err))
 		}
 	}
 	return plan, nil

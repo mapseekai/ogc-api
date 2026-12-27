@@ -16,6 +16,59 @@ import (
 	"github.com/mapseekai/ogc-api/features"
 )
 
+func TestPageGeometryCRSMember(t *testing.T) {
+	for _, member := range []string{"", `,"crs":null`, `,"crs":"` + common.CRS84 + `"`, `,"crs":"EPSG:3857"`} {
+		t.Run(member, func(t *testing.T) {
+			raw := `{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]` + member + "}]}"
+			it := &crsStreamCursor{feature: features.Feature{Geometry: json.RawMessage(raw), Properties: json.RawMessage(`{"crs":"user"}`)}}
+			p, err := features.Stream(t.Context(), features.Page{CRS: featureCRS(t, common.CRS84), Items: it}, nil, 1, 4096)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, readErr := io.ReadAll(p.Body)
+			if err := p.Close(); err != nil || it.closed != 1 || (readErr == nil) != (member == "") || member == "" && !strings.Contains(string(data), `"crs":"user"`) {
+				t.Fatal(string(data), err, readErr, it.closed)
+			}
+		})
+	}
+}
+
+func TestIteratorTermination(t *testing.T) {
+	failure := errors.New("backend")
+	for _, tc := range []struct {
+		name   string
+		end    error
+		failed bool
+	}{
+		{"EOF", io.EOF, false}, {"wrapped", fmt.Errorf("iteration: %w", io.EOF), false},
+		{"failure first", errors.Join(failure, io.EOF), true}, {"EOF first", errors.Join(io.EOF, failure), true},
+	} {
+		for _, mode := range []string{"page", "stream"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				it := &pageCursor{end: tc.end, values: []features.Feature{{ID: "one", Geometry: json.RawMessage("null"), Properties: json.RawMessage("{}")}}}
+				page := features.Page{Items: it}
+				var data []byte
+				var err error
+				if mode == "page" {
+					data, err = features.EncodeCollection(t.Context(), page, nil, 2, 2048, 4096)
+				} else {
+					payload, openErr := features.Stream(t.Context(), page, nil, 2, 2048)
+					if openErr != nil {
+						t.Fatal(openErr)
+					}
+					data, err = io.ReadAll(payload.Body)
+					if closeErr := payload.Close(); closeErr != nil {
+						t.Fatal(closeErr)
+					}
+				}
+				if it.closed != 1 || errors.Is(err, failure) != tc.failed || json.Valid(data) == tc.failed || !tc.failed && err != nil || tc.failed && mode == "page" && len(data) != 0 {
+					t.Fatal(string(data), err, it.closed)
+				}
+			})
+		}
+	}
+}
+
 func TestFeatureBudgetMatchesWireEncoding(t *testing.T) {
 	for _, id := range []any{nil, "", "quoted\"\\<>&中文\u2028", json.Number("1.25"), int64(-7), uint64(math.MaxUint64), 0.00001} {
 		t.Run(fmt.Sprintf("%T_%v", id, id), func(t *testing.T) {
@@ -209,30 +262,6 @@ func TestCollectionHeadAndCancellation(t *testing.T) {
 	}
 }
 
-func BenchmarkRejectOversizedFeature(b *testing.B) {
-	text := strings.Repeat("x", 4<<20)
-	for _, which := range []string{"id", "link", "properties"} {
-		b.Run(which, func(b *testing.B) {
-			f := features.Feature{}
-			switch which {
-			case "id":
-				f.ID = text
-			case "link":
-				f.Links = []common.Link{{Href: text, Rel: "related"}}
-			case "properties":
-				f.Properties = json.RawMessage(`{"x":"` + text + `"}`)
-			}
-			b.ReportAllocs()
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				if _, err := features.EncodeFeature(f, 1024); err == nil {
-					b.Fatal("budget should reject fixture")
-				}
-			}
-		})
-	}
-}
-
 func TestStreamCRSScope(t *testing.T) {
 	pageCRS := common.CRS{URI: "https://example.org/custom", Dimensions: 2, AxisOrder: common.XY}
 	invalid := pageCRS
@@ -284,60 +313,6 @@ func TestCollectionExactRingClosure(t *testing.T) {
 			}
 		})
 	}
-}
-
-func BenchmarkPointPage(b *testing.B) {
-	crs, _ := common.CRSByURI(common.CRS84)
-	for _, tc := range []struct {
-		name string
-		crs  common.CRS
-	}{
-		{"none", common.CRS{}}, {"CRS84", crs}, {"custom", common.CRS{URI: "https://example.org/custom", Dimensions: 2, AxisOrder: common.XY}},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
-			b.ReportAllocs()
-			for i := 0; i < b.N; i++ {
-				items := &cursor{count: 100}
-				payload, err := features.Stream(b.Context(), features.Page{Items: items, CRS: tc.crs}, []common.Link{}, 100, 1024)
-				if err != nil {
-					b.Fatal(err)
-				}
-				_, err = io.Copy(io.Discard, payload.Body)
-				if closeErr := payload.Close(); err != nil || closeErr != nil || items.closed != 1 {
-					b.Fatal(err, closeErr, items.closed)
-				}
-			}
-		})
-	}
-}
-
-func BenchmarkCollectionStream(b *testing.B) {
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		c := &cursor{count: 100}
-		content, err := features.Stream(context.Background(), features.Page{Items: c}, []common.Link{}, 100, 1024)
-		if err != nil {
-			b.Fatal(err)
-		}
-		if _, err := io.Copy(io.Discard, content.Body); err != nil {
-			b.Fatal(err)
-		}
-		if err := content.Close(); err != nil {
-			b.Fatal(err)
-		}
-	}
-}
-
-func FuzzFeature(f *testing.F) {
-	for _, seed := range []string{`{}`, `null`, `{"name":"road"}`, strings.Repeat("a", 100)} {
-		f.Add(seed)
-	}
-	f.Fuzz(func(t *testing.T, raw string) {
-		data, err := features.EncodeFeature(features.Feature{Properties: json.RawMessage(raw)}, 4096)
-		if err == nil && !json.Valid(data) {
-			t.Fatal("invalid output")
-		}
-	})
 }
 
 func TestStreamUsesPageCRSAndRejectsMismatchedFeatures(t *testing.T) {
@@ -464,13 +439,95 @@ func TestEncodeCollectionAtomicFailures(t *testing.T) {
 	}
 }
 
+func FuzzFeature(f *testing.F) {
+	for _, seed := range []string{`{}`, `null`, `{"name":"road"}`, strings.Repeat("a", 100)} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, raw string) {
+		data, err := features.EncodeFeature(features.Feature{Properties: json.RawMessage(raw)}, 4096)
+		if err == nil && !json.Valid(data) {
+			t.Fatal("invalid output")
+		}
+	})
+}
+
+func BenchmarkRejectOversizedFeature(b *testing.B) {
+	text := strings.Repeat("x", 4<<20)
+	for _, which := range []string{"id", "link", "properties"} {
+		b.Run(which, func(b *testing.B) {
+			f := features.Feature{}
+			switch which {
+			case "id":
+				f.ID = text
+			case "link":
+				f.Links = []common.Link{{Href: text, Rel: "related"}}
+			case "properties":
+				f.Properties = json.RawMessage(`{"x":"` + text + `"}`)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := features.EncodeFeature(f, 1024); err == nil {
+					b.Fatal("budget should reject fixture")
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkPointPage(b *testing.B) {
+	crs, _ := common.CRSByURI(common.CRS84)
+	for _, tc := range []struct {
+		name string
+		crs  common.CRS
+	}{
+		{"none", common.CRS{}}, {"CRS84", crs}, {"custom", common.CRS{URI: "https://example.org/custom", Dimensions: 2, AxisOrder: common.XY}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				items := &cursor{count: 100}
+				payload, err := features.Stream(b.Context(), features.Page{Items: items, CRS: tc.crs}, []common.Link{}, 100, 1024)
+				if err != nil {
+					b.Fatal(err)
+				}
+				_, err = io.Copy(io.Discard, payload.Body)
+				if closeErr := payload.Close(); err != nil || closeErr != nil || items.closed != 1 {
+					b.Fatal(err, closeErr, items.closed)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkCollectionStream(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		c := &cursor{count: 100}
+		content, err := features.Stream(context.Background(), features.Page{Items: c}, []common.Link{}, 100, 1024)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := io.Copy(io.Discard, content.Body); err != nil {
+			b.Fatal(err)
+		}
+		if err := content.Close(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 type pageCursor struct {
+	end    error
 	values []features.Feature
 	closed int
 }
 
 func (p *pageCursor) Next(context.Context) (features.Feature, error) {
 	if len(p.values) == 0 {
+		if p.end != nil {
+			return features.Feature{}, p.end
+		}
 		return features.Feature{}, io.EOF
 	}
 	v := p.values[0]
