@@ -42,6 +42,8 @@ For WMS 1.3.0, `CRS:84` uses longitude first. [The parser](../wms/request.go) ke
 
 Split layer and style lists on literal commas before decoding. An encoded `%2C` belongs to the identifier. Preserve empty style positions. Parameter names use ASCII case folding, and values retain their case.
 
+WMS GET operation links in the capabilities document include the separator for the next parameter. Append parameters directly to the XML-decoded link. For example, `/wms&` becomes `/wms&?` and `/wms?tenant=a?` becomes `/wms?tenant=a?&`.
+
 ## WMTS requests
 
 `GetCapabilities` accepts `AcceptVersions`, `Sections`, `AcceptFormats`, and `UpdateSequence`. The server accepts `all` as an alias for `All`. Other section names use the standard spelling.

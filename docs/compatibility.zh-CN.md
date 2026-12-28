@@ -42,6 +42,8 @@ WMS 1.3.0 的 `CRS:84` 采用经度在前。[解析器](../wms/request.go)将原
 
 图层和样式列表先按原始字面逗号切分，再逐项解码。编码后的 `%2C` 属于标识符本身。样式列表保留空项位置。参数名进行 ASCII 大小写折叠，值保留原样。
 
+WMS 能力文档中的 GET 操作链接已包含追加参数所需的分隔符。直接在 XML 解码后的链接后追加参数。例如，端点 `/wms&` 对应 `/wms&?`，端点 `/wms?tenant=a?` 对应 `/wms?tenant=a?&`。
+
 ## WMTS 请求
 
 `GetCapabilities` 支持 `AcceptVersions`、`Sections`、`AcceptFormats` 和 `UpdateSequence`。服务端接受 `all` 作为 `All` 的兼容别名，其他节名按规范拼写校验。

@@ -1,6 +1,6 @@
-# Known issues in v0.2.6
+# Known issues in v0.2.7
 
-English · [简体中文](KNOWN_ISSUES.zh-CN.md) · [Release notes](docs/release-v0.2.6.md)
+English · [简体中文](KNOWN_ISSUES.zh-CN.md) · [Release notes](docs/release-v0.2.7.md)
 
 Use the [protocol matrix](docs/compatibility.md) to select operations. The suite results below are historical. The release checks exercise the Go library and examples. They do not certify an OGC service.
 
@@ -11,6 +11,10 @@ These three code defects are fixed in v0.2.1. This section applies only while ru
 Send `Accept: application/json` when dismissing a job. A server running v0.2.0 can dismiss a job even when the client excludes plain JSON. Check the job status before retrying. Keep the default 8 MiB document limit or set a practical limit below `math.MaxInt` on 64-bit hosts to avoid empty streamed values.
 
 If your store serializes `processes.Execute` with `encoding/json`, v0.2.0 drops an explicit `"outputs":{}`. Record the original request separately if clients select no outputs. See the [v0.2.1 fixes and migration steps](docs/release-v0.2.1.md) before updating your store.
+
+## WMTS tile limits in capabilities
+
+The encoder omits limits that expose every tile in a matrix set. For restricted sets, the WMTS 1.0 schema requires positive maximum row and column indices. Encoding `Contents` fails if either maximum is zero. Generate capabilities with your actual catalog before rollout and keep access limits intact. Tile requests still enforce the exact catalog ranges.
 
 ## WFS and WCS interoperability
 

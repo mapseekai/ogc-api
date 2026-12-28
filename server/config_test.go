@@ -13,12 +13,21 @@ import (
 )
 
 func TestPublishedWMSQuery(t *testing.T) {
-	for _, suffix := range []string{"", "%23", "?", "?tenant=az"} {
+	for _, tc := range []struct{ suffix, separator, tenant string }{
+		{"", "?", ""},
+		{"%23", "?", ""},
+		{"&", "?", ""},
+		{"?", "", ""},
+		{"?tenant=az", "&", "az"},
+		{"?tenant=az&", "", "az"},
+		{"?tenant=a?", "&", "a?"},
+		{"?tenant=a%26", "&", "a&"},
+	} {
 		cfg := makeConfig(t)
-		cfg.WMSURL += suffix
+		cfg.WMSURL += tc.suffix
 		e := engine(t, cfg)
 		for _, version := range []string{"1.0.0", "1.1.0", "1.1.1", "1.3.0"} {
-			t.Run(version+"/"+suffix, func(t *testing.T) {
+			t.Run(version+"/"+tc.suffix, func(t *testing.T) {
 				status, data := call(t, e, capabilities(owscore.WMS, version))
 				var doc struct {
 					Map struct {
@@ -35,9 +44,16 @@ func TestPublishedWMSQuery(t *testing.T) {
 				if version == "1.0.0" {
 					raw = doc.Map.URL
 				}
+				if want := cfg.WMSURL + tc.separator; raw != want {
+					t.Errorf("operation URL = %q, want %q", raw, want)
+				}
 				u, err := url.Parse(raw + "SERVICE=WMS&REQUEST=GetMap")
-				if err != nil || !strings.HasPrefix(raw, cfg.WMSURL) || u.Query().Get("REQUEST") != "GetMap" || u.Query().Get("SERVICE") != "WMS" || (suffix == "?tenant=az" && u.Query().Get("tenant") != "az") {
-					t.Fatalf("operation URL %q: %v", raw, err)
+				if err != nil {
+					t.Fatal(err)
+				}
+				q := u.Query()
+				if q.Get("REQUEST") != "GetMap" || q.Get("SERVICE") != "WMS" || q.Get("tenant") != tc.tenant {
+					t.Errorf("unexpected parameters in %q: %v", u, q)
 				}
 			})
 		}

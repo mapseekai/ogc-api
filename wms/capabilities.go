@@ -379,13 +379,14 @@ func onlineResource(w *xmlutil.Writer, endpoint string) {
 }
 
 func queryPrefix(endpoint string) string {
-	if strings.HasSuffix(endpoint, "?") || strings.HasSuffix(endpoint, "&") {
+	_, query, found := strings.Cut(endpoint, "?")
+	if !found {
+		return endpoint + "?"
+	}
+	if query == "" || strings.HasSuffix(query, "&") {
 		return endpoint
 	}
-	if strings.Contains(endpoint, "?") {
-		return endpoint + "&"
-	}
-	return endpoint + "?"
+	return endpoint + "&"
 }
 
 func orNone(value string) string {
