@@ -1010,13 +1010,15 @@ func TestFeatureNegotiationAllocations(t *testing.T) {
 		in := api.Input{Method: "GET", EscapedPath: path}
 		allocs := func(accept string) float64 {
 			in.Accept = accept
-			return testing.AllocsPerRun(50, func() {
+			// Average out random sync.Pool drops under -race.
+			return testing.AllocsPerRun(200, func() {
 				if status, _, _ := read(t, e, in); status != 200 {
 					t.Fatal(status)
 				}
 			})
 		}
-		return allocs("text/plain, application/json, application/geo+json") - allocs("")
+		// Weighted ranges make a second parse stand out above response allocation noise.
+		return allocs("text/plain;q=0.2, application/json;q=0.5, application/geo+json;q=1") - allocs("")
 	}
 	for _, path := range []string{"/ogc/collections/roads/items", "/ogc/collections/roads/items/one"} {
 		static, dynamic := extra(false, path), extra(true, path)
