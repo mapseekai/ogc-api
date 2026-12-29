@@ -2,6 +2,13 @@
 
 English · [简体中文](CHANGELOG.zh-CN.md)
 
+## [v0.2.7](docs/release-v0.2.7.md), December 29, 2026
+
+- Fix operation links in all four WMS versions when a path ends in `&` or a query value ends in `?`.
+- Validate native axis order, geometry bounds and layer separators. Report WMTS limits that cannot be represented accurately.
+- Preserve primary and cleanup errors, close streams once and distinguish backend failures from end of input.
+- Add `features.Options.PrepareQuery`. The API engine prepares query rules when binding a collection and reuses them across requests.
+
 ## [v0.2.6](docs/release-v0.2.6.md), December 21, 2026
 
 - Allow multiple JSON shapes per raw GeoJSON field and approve extra properties per WFS collection.
